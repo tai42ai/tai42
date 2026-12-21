@@ -203,13 +203,13 @@ def served(plan: HolderPlan, compute: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 async def test_both_lists_are_restored_whole_and_answered(served: Path) -> None:
     lists = RuleLists("*filter\nCOMMIT\n", "*filter\n:OUTPUT ACCEPT [0:0]\nCOMMIT\n")
-    await write_rule_lists(served, lists)
+    await write_rule_lists(served, lists, owner="session sbx-ws")
     assert ((served / "v4").read_text(), (served / "v6").read_text()) == (lists.v4, lists.v6)
 
 
 async def test_lists_larger_than_the_fifo_holds_go_through(served: Path) -> None:
     lists = RuleLists("# a line of a long list\n" * 20_000, "")
-    await write_rule_lists(served, lists)
+    await write_rule_lists(served, lists, owner="session sbx-ws")
     assert (served / "v4").read_text() == lists.v4
 
 
@@ -220,8 +220,8 @@ async def test_a_refused_list_answers_the_restores_error_and_the_door_goes_on(
     served: Path, lists: RuleLists, tool: str
 ) -> None:
     with pytest.raises(SandboxError, match=f"could not apply the rules: {tool} ended with 2: line 2 failed"):
-        await write_rule_lists(served, lists)
-    await write_rule_lists(served, RuleLists("good", "good"))
+        await write_rule_lists(served, lists, owner="session sbx-ws")
+    await write_rule_lists(served, RuleLists("good", "good"), owner="session sbx-ws")
 
 
 async def test_a_writer_that_stopped_spoils_nothing_for_the_next(served: Path) -> None:
@@ -230,7 +230,7 @@ async def test_a_writer_that_stopped_spoils_nothing_for_the_next(served: Path) -
         rules.write(whole)
         rules.write(RuleLists("stopped in its request", "").request("2")[:20])
         rules.write(b"\n[1]\n")
-    await write_rule_lists(served, RuleLists("next", "next"))
+    await write_rule_lists(served, RuleLists("next", "next"), owner="session sbx-ws")
     assert (served / "v4").read_text() == "next"
 
 
@@ -260,7 +260,7 @@ def test_what_a_command_leaves_behind_is_reaped(plan: HolderPlan, compute: Path)
         children = Path(f"/proc/{serving.pid}/task/{serving.pid}/children")
         assert len(children.read_text().split()) == 3
         poll_until_blocking(lambda: len(children.read_text().split()) == 1)
-        asyncio.run(write_rule_lists(compute, RuleLists("still", "served")))
+        asyncio.run(write_rule_lists(compute, RuleLists("still", "served"), owner="session sbx-ws"))
         os.kill(int(children.read_text()), signal.SIGKILL)
         poll_until_blocking(lambda: children.read_text() == "")
         serving.kill()

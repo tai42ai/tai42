@@ -31,6 +31,8 @@ from tai42_sandbox_local.sessions import LocalSandboxSession
 from .conftest import local_sandbox
 
 _SESSION = "/root/.tai-sandbox/ws.0a1b2c3d"
+# The id of the session whose runtime it is, which its namespace entry names.
+_ROW = "sbx-ws"
 
 # Reports, as one line of JSON, its argv, its directory, the environment it was started with and what each
 # namespace descriptor it was handed names.
@@ -67,7 +69,7 @@ def _runtime(disk: Path, nsenter: str, holder: RecordedHolder | None = None) -> 
     return LocalSandboxSession(
         sandbox=local_sandbox(),
         session_id=_SESSION,
-        entry=NamespaceEntry(owner=f"session {_SESSION}", holder=standing, nsenter=nsenter, setpriv="/usr/bin/setpriv"),
+        entry=NamespaceEntry(owner=f"session {_ROW}", holder=standing, nsenter=nsenter, setpriv="/usr/bin/setpriv"),
         workspace_disk=str(disk),
         home_path="/home/user",
         base_path="/opt/session/bin",
@@ -168,7 +170,7 @@ async def test_an_exec_in_a_session_whose_holder_is_gone_fails_and_starts_nothin
         process=ComputeHolder(pid=standing.pid, start_time=standing.start_time + 1), boot_id=current_boot_id()
     )
     runtime = _runtime(disk, str(nsenter), gone)
-    with pytest.raises(SandboxError, match=f"^{re.escape(f'the namespace holder of session {_SESSION} is gone')}$"):
+    with pytest.raises(SandboxError, match=f"^{re.escape(f'the namespace holder of session {_ROW} is gone')}$"):
         await runtime._exec(["true"], cwd="/workspace", timeout_seconds=30, max_output_bytes=1 << 20)
     with pytest.raises(SandboxError, match=r"is gone$"):
         await runtime._exec_start(["true"], cwd="/workspace", timeout_seconds=30)

@@ -64,16 +64,18 @@ def make_rule_door(compute_directory: Path) -> None:
             raise SandboxError(f"the fifo {compute_directory / name} cannot be made: {exc}") from exc
 
 
-async def write_rule_lists(compute_directory: Path, lists: RuleLists) -> None:
+async def write_rule_lists(compute_directory: Path, lists: RuleLists, *, owner: str) -> None:
     """Have the holder of ``compute_directory`` replace its namespace's rules with ``lists``.
+
+    ``owner`` names whose namespace it is, in the words a failure names it by.
 
     One writer at a time, whichever process it is in: the caller holds the host's lock. Raises
     :class:`SandboxError` where the holder is gone, refuses the lists or does not answer.
     """
     request_id = uuid.uuid4().hex
-    rules = _open_fifo(compute_directory, RULES_FIFO, os.O_WRONLY)
+    rules = _open_fifo(compute_directory, RULES_FIFO, os.O_WRONLY, owner)
     try:
-        result = _open_fifo(compute_directory, RESULT_FIFO, os.O_RDONLY)
+        result = _open_fifo(compute_directory, RESULT_FIFO, os.O_RDONLY, owner)
         try:
             async with asyncio.timeout(ANSWER_SECONDS):
                 await _write(rules, lists.request(request_id))
@@ -81,28 +83,26 @@ async def write_rule_lists(compute_directory: Path, lists: RuleLists) -> None:
         finally:
             os.close(result)
     except (BrokenPipeError, EOFError) as exc:
-        raise _gone(compute_directory) from exc
+        raise _gone(owner) from exc
     except TimeoutError as exc:
-        raise SandboxError(
-            f"the namespace holder of {compute_directory} did not answer within {ANSWER_SECONDS:g} s"
-        ) from exc
+        raise SandboxError(f"the namespace holder of {owner} did not answer within {ANSWER_SECONDS:g} s") from exc
     finally:
         os.close(rules)
     if answer.error is not None:
-        raise SandboxError(f"the namespace holder of {compute_directory} could not apply the rules: {answer.error}")
+        raise SandboxError(f"the namespace holder of {owner} could not apply the rules: {answer.error}")
 
 
-def _gone(compute_directory: Path) -> SandboxError:
-    return SandboxError(f"the namespace holder of {compute_directory} is gone")
+def _gone(owner: str) -> SandboxError:
+    return SandboxError(f"the namespace holder of {owner} is gone")
 
 
-def _open_fifo(compute_directory: Path, name: str, way: int) -> int:
+def _open_fifo(compute_directory: Path, name: str, way: int, owner: str) -> int:
     try:
         return os.open(compute_directory / name, way | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
         # A fifo no process reads answers ENXIO to a writer; a directory removed has none.
         if exc.errno in (errno.ENXIO, errno.ENOENT):
-            raise _gone(compute_directory) from exc
+            raise _gone(owner) from exc
         raise SandboxError(f"the fifo {compute_directory / name} cannot be opened: {exc}") from exc
 
 

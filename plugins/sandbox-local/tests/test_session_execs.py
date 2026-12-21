@@ -96,7 +96,7 @@ async def test_an_exec_in_a_compute_whose_holder_is_gone_is_a_failure_naming_it(
     ref = await create_compute(sandbox)
     runtime = await _runtime(sandbox, ref)
     await end_compute(ref)
-    with pytest.raises(SandboxError, match=f"^the namespace holder of session {compute_directory_of(ref)} is gone$"):
+    with pytest.raises(SandboxError, match=f"^the namespace holder of session {session_row().id} is gone$"):
         await runtime._exec(["true"], cwd=runtime.workspace_path, timeout_seconds=30, max_output_bytes=1000)
 
 

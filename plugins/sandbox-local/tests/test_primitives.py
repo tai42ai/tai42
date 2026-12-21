@@ -320,7 +320,7 @@ async def test_a_persistent_session_over_a_disk_that_does_not_stand_raises_its_c
         ),
         (
             lambda host: host.fail("iptables"),
-            "write the namespace's rules: the namespace holder of .* could not apply the rules: "
+            "write the namespace's rules: the namespace holder of session sbx-ws could not apply the rules: "
             "iptables-restore ended with 1: iptables-restore: line 2 failed",
         ),
     ],

@@ -84,9 +84,9 @@ def written_rules(monkeypatch: pytest.MonkeyPatch) -> list[RuleLists]:
     written: list[RuleLists] = []
     write = write_rule_lists
 
-    async def recording(directory: Path, lists: RuleLists) -> None:
+    async def recording(directory: Path, lists: RuleLists, *, owner: str) -> None:
         written.append(lists)
-        await write(directory, lists)
+        await write(directory, lists, owner=owner)
 
     monkeypatch.setattr(provider, "write_rule_lists", recording)
     return written

@@ -73,6 +73,9 @@ def test_an_empty_allow_list_reaches_everything_public() -> None:
 
 _LISTS = RuleLists("v4", "v6")
 
+# Whose namespace the door serves, in the words a failure names it by.
+_OWNER = "session sbx-ws"
+
 
 @pytest.fixture
 def door(tmp_path: Path) -> Path:
@@ -88,19 +91,19 @@ def test_a_door_is_two_fifos(door: Path) -> None:
 
 async def test_a_door_no_holder_reads_is_a_holder_gone(door: Path) -> None:
     with pytest.raises(SandboxError) as failed:
-        await write_rule_lists(door, _LISTS)
-    assert str(failed.value) == f"the namespace holder of {door} is gone"
+        await write_rule_lists(door, _LISTS, owner=_OWNER)
+    assert str(failed.value) == f"the namespace holder of {_OWNER} is gone"
 
 
 async def test_a_door_removed_is_a_holder_gone(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match="is gone"):
-        await write_rule_lists(tmp_path / "removed", _LISTS)
+        await write_rule_lists(tmp_path / "removed", _LISTS, owner=_OWNER)
 
 
 async def test_a_door_that_cannot_be_opened_is_its_own_error(tmp_path: Path) -> None:
     (tmp_path / "rules").symlink_to("rules")
     with pytest.raises(SandboxError, match=r"rules cannot be opened: .*symbolic links"):
-        await write_rule_lists(tmp_path, _LISTS)
+        await write_rule_lists(tmp_path, _LISTS, owner=_OWNER)
 
 
 @asynccontextmanager
@@ -136,7 +139,7 @@ async def test_a_holder_that_ends_before_it_answers_is_gone(door: Path) -> None:
 
     async with _answering(door, end):
         with pytest.raises(SandboxError, match="is gone"):
-            await write_rule_lists(door, _LISTS)
+            await write_rule_lists(door, _LISTS, owner=_OWNER)
 
 
 async def test_a_holder_that_ends_while_the_lists_are_written_is_gone(door: Path) -> None:
@@ -146,7 +149,7 @@ async def test_a_holder_that_ends_while_the_lists_are_written_is_gone(door: Path
 
     async with _answering(door, end):
         with pytest.raises(SandboxError, match="is gone"):
-            await write_rule_lists(door, RuleLists("x" * 1_000_000, ""))
+            await write_rule_lists(door, RuleLists("x" * 1_000_000, ""), owner=_OWNER)
 
 
 async def test_a_holder_that_never_answers_is_not_waited_for_for_ever(
@@ -156,14 +159,14 @@ async def test_a_holder_that_never_answers_is_not_waited_for_for_ever(
     async with _answering(door, lambda rules, result: None):
         before = _open_descriptors()
         with pytest.raises(SandboxError, match=r"did not answer within 0\.05 s"):
-            await write_rule_lists(door, _LISTS)
+            await write_rule_lists(door, _LISTS, owner=_OWNER)
         assert _open_descriptors() == before
 
 
 async def test_a_cancelled_write_is_cancelled_and_lets_the_door_go(door: Path) -> None:
     async with _answering(door, lambda rules, result: None):
         before = _open_descriptors()
-        writing = asyncio.create_task(write_rule_lists(door, _LISTS))
+        writing = asyncio.create_task(write_rule_lists(door, _LISTS, owner=_OWNER))
         await asyncio.sleep(0.05)
         writing.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -182,7 +185,7 @@ async def test_an_answer_in_pieces_after_a_strangers_is_read_whole(door: Path) -
 
     async with _answering(door, answer):
         with pytest.raises(SandboxError, match="could not apply the rules: its own"):
-            await write_rule_lists(door, _LISTS)
+            await write_rule_lists(door, _LISTS, owner=_OWNER)
 
 
 def test_pasta_joins_nothing_of_the_namespace_to_the_hosts_loopback() -> None:

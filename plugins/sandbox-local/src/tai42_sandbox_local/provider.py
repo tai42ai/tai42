@@ -261,7 +261,7 @@ class LocalSandbox(ManagedSandbox):
                 started.keep()
             with _step("attach pasta"):
                 await attach_pasta(tools.pasta, started.pid)
-            await self._write_first_rules(computes, directory, tier, way_hosts, check)
+            await self._write_first_rules(computes, directory, _owner_of(directory, markers), tier, way_hosts, check)
         except BaseException as failed:
             try:
                 if started is not None and RecordedHolder.of_ref(ref) is None:
@@ -276,11 +276,15 @@ class LocalSandbox(ManagedSandbox):
         self,
         computes: HostComputes,
         directory: Path,
+        owner: str,
         tier: SandboxNetwork,
         way_hosts: Sequence[str],
         check: Callable[[ReachPolicy], None],
     ) -> None:
-        """Write the compute's rules under the reach in force, read holding the host's lock a reload writes under."""
+        """Write the compute's rules under the reach in force, read holding the host's lock a reload writes under.
+
+        ``owner`` names whose namespace it is, in the words a failure names it by.
+        """
         async with computes.lock():
             reach = reach_in_force()
             check(reach)
@@ -288,7 +292,7 @@ class LocalSandbox(ManagedSandbox):
                 tier, way_hosts=way_hosts, internal_cidrs=self.sandbox_settings().internal_cidrs, reach=reach
             )
             with _step("write the namespace's rules"):
-                await write_rule_lists(directory, lists)
+                await write_rule_lists(directory, lists, owner=owner)
 
     async def _describe_compute(
         self, provider_ref: ProviderRef
@@ -303,7 +307,7 @@ class LocalSandbox(ManagedSandbox):
         return LocalSandboxSession(
             sandbox=self,
             session_id=str(directory),
-            entry=_entry_of(provider_ref, f"session {directory}", nsenter, setpriv),
+            entry=_entry_of(provider_ref, _session_owner(row.id), nsenter, setpriv),
             workspace_disk=os.path.realpath(workspace),
             home_path=row.home_path,
             base_path=self._settings().base_path,
@@ -363,17 +367,18 @@ class LocalSandbox(ManagedSandbox):
         renew: ClaimRenewal,
     ) -> None:
         """Run ``commands`` in a preparation namespace of ``cache_key`` over ``directory``, ended once they end."""
+        markers = EnvironmentMarkers(cache_key=cache_key)
         ref = await self._bring_up(
             computes,
             tools,
-            EnvironmentMarkers(cache_key=cache_key),
+            markers,
             disks=lambda _compute: (DiskMount(str(directory), str(directory)),),
             tier=_PREPARATION_TIER,
             way_hosts=(),
             check=lambda reach: check_prepare_reach(definition, reach),
         )
         try:
-            entry = _entry_of(ref, f"the preparation of {cache_key}", tools.nsenter, tools.setpriv)
+            entry = _entry_of(ref, _owner_of(compute_directory_of(ref), markers), tools.nsenter, tools.setpriv)
             await materialise(entry, commands, directory=str(directory), path=self._settings().base_path, renew=renew)
         except BaseException as failed:
             try:
@@ -420,7 +425,7 @@ class LocalSandbox(ManagedSandbox):
                     markers.network, way_hosts=markers.way_hosts, internal_cidrs=internal_cidrs, reach=reach
                 )
                 try:
-                    await write_rule_lists(directory, lists)
+                    await write_rule_lists(directory, lists, owner=_owner_of(directory, markers))
                 except SandboxError as failed:
                     logger.warning("the compute %s did not take the reach in force: %s", directory, failed)
                     if markers.row_id is not None:
@@ -443,6 +448,20 @@ def _holder_plan(directory: Path, root: Path, tools: HostTools, *, disks: tuple[
         iptables_restore=tools.iptables_restore,
         ip6tables_restore=tools.ip6tables_restore,
     )
+
+
+def _owner_of(directory: Path, markers: ComputeMarkers | EnvironmentMarkers) -> str:
+    """Whose the namespaces of the compute ``directory`` of ``markers`` are, in the words a failure names them by."""
+    if isinstance(markers, EnvironmentMarkers):
+        return f"the preparation of {markers.cache_key}"
+    if markers.row_id is None:
+        return f"the compute {directory}"
+    return _session_owner(markers.row_id)
+
+
+def _session_owner(row_id: str) -> str:
+    """Whose the namespaces of the session ``row_id`` are, in the words a failure names them by."""
+    return f"session {row_id}"
 
 
 def _entry_of(provider_ref: ProviderRef, owner: str, nsenter: str, setpriv: str) -> NamespaceEntry:

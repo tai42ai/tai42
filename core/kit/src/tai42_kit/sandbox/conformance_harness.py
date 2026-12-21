@@ -94,7 +94,8 @@ class EnvironmentTemplate:
 class SandboxConformanceConfig:
     """What a provider tells the suite about its own runtime.
 
-    ``image`` is any reference the provider accepts. ``make_peer`` builds a second instance of
+    ``image`` is any reference the provider accepts, ``home_path`` the home of its user, at which
+    every spec of the suite puts the session's home. ``make_peer`` builds a second instance of
     the provider — a second worker —, whose ledger the suite puts on ``redis_url``, the Redis the
     provider under test keeps its own on. ``supports`` is what the provider's
     :meth:`~tai42_kit.sandbox.provider_seam.ProviderPrimitives.capabilities` answer: the suite
@@ -113,10 +114,10 @@ class SandboxConformanceConfig:
     sets it False and lists a persistent spec in ``reject_specs`` instead. ``refused_verbs`` names
     the verbs of :data:`REFUSABLE_VERBS` the provider answers with the refusal of a verb it lacks:
     the suite asserts that refusal in each such item's place. ``network_probe`` turns the items that
-    probe a session's reach on, and is how they probe it. A provider that cannot
-    put a home at the path its spec names, every process of it on the host's own filesystem, sets
-    ``check_home_path`` False. ``environment_template`` is the one environment every item that
-    prepares one prepares: a provider that prepares environments names one.
+    probe a session's reach on, and is how they probe it. A provider that cannot put a home at any
+    path a spec names — one whose home is mounted at one path, or whose every process is on the
+    host's own filesystem — sets ``check_home_path`` False. ``environment_template`` is the one
+    environment every item that prepares one prepares: a provider that prepares environments names one.
     """
 
     image: str
@@ -128,6 +129,7 @@ class SandboxConformanceConfig:
     check_persistent_survives: bool = True
     refused_verbs: frozenset[str] = frozenset()
     network_probe: NetworkProbe | None = None
+    home_path: str = "/home/conformance"
     check_home_path: bool = True
     environment_template: EnvironmentTemplate | None = None
 
@@ -207,9 +209,12 @@ def conformance_spec(
     ttl_seconds: int | None = 300,
     env: dict[str, SecretStr] | None = None,
     labels: dict[str, str] | None = None,
-    home_path: str = "/home/conformance",
+    home_path: str | None = None,
 ) -> SandboxSessionSpec:
-    """A conformance spec with ``network`` pinned to ``egress``."""
+    """A conformance spec with ``network`` pinned to ``egress``.
+
+    Its home is the config's where ``home_path`` names none.
+    """
     return SandboxSessionSpec(
         image=config.image,
         workspace_key=workspace_key,
@@ -218,7 +223,7 @@ def conformance_spec(
         ttl_seconds=ttl_seconds,
         env=env or {},
         labels=labels or {},
-        home_path=home_path,
+        home_path=config.home_path if home_path is None else home_path,
     )
 
 

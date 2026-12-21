@@ -41,6 +41,9 @@ pytestmark = pytest.mark.backendless
 
 _EVERYTHING_PUBLIC = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
 
+# Whose namespace the holder holds, in the words a failure names it by.
+_OWNER = "session sbx-holder"
+
 
 @dataclass
 class _Host:
@@ -121,7 +124,9 @@ class _Held:
     async def confine(
         self, tier: SandboxNetwork, *, cidrs: tuple[str, ...] = (), reach: ReachPolicy = _EVERYTHING_PUBLIC
     ) -> None:
-        await write_rule_lists(self.host.compute, rule_lists(tier, way_hosts=(), internal_cidrs=cidrs, reach=reach))
+        await write_rule_lists(
+            self.host.compute, rule_lists(tier, way_hosts=(), internal_cidrs=cidrs, reach=reach), owner=_OWNER
+        )
 
 
 @contextlib.asynccontextmanager
@@ -298,7 +303,9 @@ async def test_lists_the_namespace_refuses_are_answered_and_the_rules_stand(host
         async with _held(host) as held:
             await held.confine("internal", cidrs=(f"{private_address}/32",))
             with pytest.raises(SandboxError, match=r"could not apply the rules: .*iptables"):
-                await write_rule_lists(host.compute, RuleLists("*filter\n-A NOWHERE -j DROP\nCOMMIT\n", ""))
+                await write_rule_lists(
+                    host.compute, RuleLists("*filter\n-A NOWHERE -j DROP\nCOMMIT\n", ""), owner=_OWNER
+                )
             assert held.connects(private_address, port)
 
 
