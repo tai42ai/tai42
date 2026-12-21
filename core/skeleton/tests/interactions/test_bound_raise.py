@@ -1,4 +1,4 @@
-"""A step of a park's end: a completion propagates its raise; the close at the bound logs it and goes on."""
+"""A step of a park's end: before the bound its raise propagates; at the bound it is logged and the end goes on."""
 
 from __future__ import annotations
 

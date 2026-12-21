@@ -78,8 +78,8 @@ def _park_scope(due: ContinuationDue) -> AbstractAsyncContextManager[None]:
 async def _give_up_through_driver(due: ContinuationDue, *, at_bound: bool) -> Any:
     """The kit's give-up of ``due``'s park: what it returned, ``None`` where it raised at the bound.
 
-    The kit returns ``None`` where no driver ended the park. Before the bound a raise propagates. At the bound a raise
-    is logged and the close goes on as though no driver had ended the park (:func:`log_raise_and_go_on_at_bound`).
+    The kit returns ``None`` where no driver ended the park. A raise goes as :func:`log_raise_and_go_on_at_bound` says;
+    at the bound the close then goes on as though no driver had ended the park.
     """
     with log_raise_and_go_on_at_bound(
         at_bound,
