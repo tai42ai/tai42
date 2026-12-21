@@ -461,7 +461,7 @@ def _past_the_bound(wired: SimpleNamespace) -> int:
     return now_ms() - wired.settings.idle_ttl_seconds * 1000 - 1000
 
 
-async def test_at_the_give_ups_bound_the_answer_is_abandoned_and_a_raising_give_up_closes_with_nothing_delivered(
+async def test_at_the_give_ups_bound_a_raising_give_up_is_logged_and_the_runs_failed_is_delivered_once(
     wired, monkeypatch, binds, events, caplog
 ) -> None:
     tools = _wire_tools(monkeypatch, {})
@@ -479,13 +479,72 @@ async def test_at_the_give_ups_bound_the_answer_is_abandoned_and_a_raising_give_
     await reaper_module.redeliver_due_continuations_once()
 
     assert given == [_abandoned("iid-g", at_bound=True)]
-    assert _door_fires(tools) == []
+    (fire,) = _door_fires(tools)
+    assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
+    assert fire["completion_id"] == run_completion_id("rd-g")
     assert [(e.topic, e.payload) for e in events.events] == [
         (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "iid-g", "run_delivery_id": "rd-g"})
     ]
+    assert any("the give-up never completes" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
     assert any("abandoned at its bound" in r.getMessage() for r in caplog.records)
     assert not await _owed_still(wired, "iid-g")
     assert "iid-g" not in await wired.store.run_members(wired.fake, "rd-g")
+
+
+async def test_at_the_give_ups_bound_a_raising_delivery_of_the_runs_failed_leaves_the_record_and_the_member(
+    wired, monkeypatch, binds, events, caplog
+) -> None:
+    def _out_of_reach(arguments: dict[str, Any]) -> None:
+        raise ConnectionError("the address is out of reach")
+
+    _wire_tools(monkeypatch, {"door_address": _out_of_reach})
+
+    async def _never(interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
+        raise RuntimeError("the give-up never completes")
+
+    await neutral_driver(give_up_with=_never).park("iid-g")
+    _serve_reaper(monkeypatch, wired)
+    await owe_continuation(wired, _request(), deadline_ms=_past_the_bound(wired))
+    caplog.set_level(logging.ERROR)
+
+    await reaper_module.redeliver_due_continuations_once()
+
+    assert events.events == []
+    assert any("skipping it this pass" in r.getMessage() for r in caplog.records)
+    assert await _owed_still(wired, "iid-g")
+    assert "iid-g" in await wired.store.run_members(wired.fake, "rd-g")
+
+
+async def test_at_the_give_ups_bound_a_give_up_raising_after_its_delivery_lands_the_runs_failed_once(
+    wired, monkeypatch, binds, events
+) -> None:
+    _wire_tools(monkeypatch, {})
+    request = _request(delivery=None, continuation_state_context=_CAPTURED)
+
+    async def _delivered_then_raising(interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
+        await delivery_ladder_module.deliver_terminal(
+            wired.store,
+            interaction_id=interaction_id,
+            outcome=dict(failure.outcome),
+            status=PARK_COMPLETION_FAILED,
+            delivery=None,
+            run_delivery_id="rd-g",
+            candidates=_CAPTURED.addressed_subjects(),
+        )
+        raise RuntimeError("the give-up fails after its delivery")
+
+    await neutral_driver(give_up_with=_delivered_then_raising).park("iid-g")
+    _serve_reaper(monkeypatch, wired)
+    await owe_continuation(wired, request, deadline_ms=_past_the_bound(wired))
+
+    await reaper_module.redeliver_due_continuations_once()
+
+    taken = await wired.store.claim_outcome(wired.fake, run_completion_id("rd-g"))
+    assert taken is not None
+    assert (taken.status, taken.result) == ("failed", ABANDONED)
+    assert await wired.store.claim_outcome(wired.fake, run_completion_id("rd-g")) is None
+    assert len(events.events) == 1
+    assert not await _owed_still(wired, "iid-g")
 
 
 async def test_at_the_give_ups_bound_a_park_no_driver_holds_delivers_the_runs_failed_once_and_closes(
@@ -576,7 +635,8 @@ async def test_a_live_drive_moves_the_resume_deadline_and_the_give_up_at_the_bou
     await _age_resume_past_one_horizon(wired)
     await reaper_module.redeliver_due_continuations_once()
 
-    assert _door_fires(tools) == []
+    (fire,) = _door_fires(tools)
+    assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
     assert [(e.topic, e.payload) for e in events.events] == [
         (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "iid-g", "run_delivery_id": "rd-g"})
     ]

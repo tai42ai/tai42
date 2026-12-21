@@ -321,21 +321,15 @@ async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: Continu
     """Close the resume at its bound: its give-up with the answer abandoned, its event, its clear.
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline moves and nothing else
-    happens this pass. A give-up that raises delivers nothing under any id and is logged. Either way
-    ``interactions_resume_abandoned`` is then emitted, an error line logged and the record cleared.
+    happens this pass. The give-up's delivery (:func:`deliver_park_giveup`) leaves the record to the close; a raise of
+    it propagates, the record standing for the next pass. Then ``interactions_resume_abandoned`` is emitted, an error
+    line logged and the record cleared.
     """
     try:
         await deliver_park_giveup(store, due, at_bound=True)
     except DriveInProgressError:
         await _move_record_deadline(r, store, due)
         return
-    except Exception:
-        logger.error(
-            "resume for interaction %s (run %s): its give-up at the bound raised; nothing is delivered",
-            due.interaction_id,
-            due.run_delivery_id,
-            exc_info=True,
-        )
     await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
     logger.error(
         "resume for interaction %s (run %s) abandoned at its bound: never driven in time; the platform closed it",

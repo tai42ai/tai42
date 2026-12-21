@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
+    PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
     ChainedResume,
@@ -363,13 +364,15 @@ async def test_a_resume_past_its_deadline_opens_its_give_up_once_then_closes_at_
     assert pass_at + base_ms <= next_at <= now_ms() + base_ms
     assert tools == []
 
-    # At the deadline plus one horizon the give-up raises again: nothing delivered, the event once, the record and
-    # the member cleared.
+    # At the deadline plus one horizon the give-up raises again: the run's FAILED delivered once, the event once, the
+    # record and the member cleared.
     await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(now_ms() - horizon_ms - 1000))
     await wired.fake.zadd(wired.store.continuation_due_index_key, {"ow": 0})
     await reaper_module.redeliver_due_continuations_once()
 
-    assert tools == []
+    assert [(f["key"], f["status"], f["result"]) for f in tools] == [
+        ("deliver_tool", PARK_COMPLETION_FAILED, {"tai42:resume_abandoned": True})
+    ]
     assert [e.topic for e in events.events] == [reaper_module.RESUME_ABANDONED_EVENT_TOPIC]
     assert not await wired.store.continuation_due_present(wired.fake, "ow")
     assert await wired.store.run_members(wired.fake, "rd-ow") == []

@@ -20,7 +20,8 @@ from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_wait import WaiterNotParkedError
 
-from tai42_skeleton.interactions import giveup_delivery, reaper
+from tai42_skeleton.interactions import reaper
+from tai42_skeleton.interactions.store import InteractionStore
 
 from ..._fakes.scripted_chat import answer
 from ._another_driver import (
@@ -125,13 +126,17 @@ async def test_a_give_up_at_the_bound_whose_clear_fails_fails_the_holder_once(
         raise ConnectionError("the store is out of reach")
 
     with monkeypatch.context() as patched:
-        patched.setattr(giveup_delivery, "clear_due", _unreachable)
+        patched.setattr(InteractionStore, "clear_continuation_due", _unreachable)
         await _given_up_at_the_bound(platform, question)
     assert sent == [_FAILED]
-    assert not await _owed(platform, question)
-    await reaper.redeliver_due_continuations_once()
+    assert await _owed(platform, question)
 
+    await _given_up_at_the_bound(platform, question)
     assert sent == [_FAILED]
+    assert not await _owed(platform, question)
+
+    await the_starter_ends(platform)
+    assert sent == [_FAILED, _STARTERS_END]
 
 
 async def test_a_give_up_on_an_end_whose_holder_is_being_driven_leaves_it_owed_until_later(

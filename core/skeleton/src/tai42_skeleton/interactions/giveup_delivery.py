@@ -5,11 +5,13 @@ record alone. The park is given up through the driver that holds it (:func:`tai4
 in the same frame a receiver-less drive of the park runs in
 (:func:`~tai42_skeleton.interactions.continuation_frame.continuation_scope`); when no driver holds the park, the
 platform delivers the run's single FAILED through the same delivery ladder a drive's terminal takes. At the give-up's
-bound the answer is abandoned: a run that waits for the park's end and cannot be told is given up on in its turn.
+bound the answer is abandoned: a run that waits for the park's end and cannot be told is given up on in its turn, and
+a give-up that fails there counts as no driver having ended the park.
 """
 
 from __future__ import annotations
 
+import logging
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from typing import Any, Final
 
@@ -18,6 +20,7 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, RunFailed, RunTe
 from tai42_contract.states import SubjectCandidates
 from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_wait import give_up
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -31,6 +34,8 @@ from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 from tai42_skeleton.tools.stage_frames import drive_output_stages
 
 __all__ = ["deliver_park_giveup"]
+
+logger = logging.getLogger(__name__)
 
 
 # The failed-terminal outcome the platform delivers for a resume never driven within its horizon. The
@@ -70,6 +75,27 @@ def _park_scope(due: ContinuationDue) -> AbstractAsyncContextManager[None]:
     )
 
 
+async def _give_up_through_driver(due: ContinuationDue, *, at_bound: bool) -> Any:
+    """The kit's give-up of ``due``'s park, what it returned (``None`` where no driver ended the park).
+
+    Before the bound a raise propagates. At the bound a raise is logged and read as no driver having ended the park,
+    a live drive's :class:`DriveInProgressError` aside, which propagates there too.
+    """
+    try:
+        return await give_up(due.interaction_id, _abandoned_failure(due.interaction_id, at_bound=at_bound))
+    except DriveInProgressError:
+        raise
+    except Exception:
+        if not at_bound:
+            raise
+        logger.exception(
+            "resume for interaction %s (run %s): its give-up at the bound failed; no driver ended the park",
+            due.interaction_id,
+            due.run_delivery_id,
+        )
+        return None
+
+
 async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue, *, at_bound: bool) -> None:
     """Give up on ``due``'s park, its resume never driven in time: its driver's give-up, else the run's FAILED.
 
@@ -82,17 +108,19 @@ async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue, *, 
     and captured preset output stages (a give-up settling a chained terminal applies the chained
     stages).
 
-    A give-up that raises, or returns a value a drive would refuse (the
+    A give-up that raises before the bound, or returns a value a drive would refuse (the
     :class:`~tai42_skeleton.tools.run_value.ToolResultEncodingError` of :func:`giveup_drive_value`),
-    propagates with nothing delivered, the record standing for the next attempt. Then, as a drive's
+    propagates with nothing delivered, the record standing for the next attempt; at the bound its raise counts as no
+    driver having ended the park (:func:`_give_up_through_driver`). Then, as a drive's
     terminal, the end is delivered only while the record stands (:func:`ticket_stands`): a kill that
     took the run meanwhile owns its end. The outermost outcome the give-up returns is delivered exactly
     as a drive's would be: reduced to the value a drive returns, a handled answer is delivered
     SUCCEEDED after the park's terminal stages map it (a stage's refusal is delivered as the preset's
     FAILED), a ``RunEnd`` SUCCEEDED as it is and a ``RunFailed`` FAILED, each under the id of the run it names, a
-    re-park nothing; then the record is cleared. Where no driver holds the park, a park with a run has the
-    run's single FAILED delivered and its record cleared; a park with no run (a session's ask) has
-    nothing delivered and its record left standing for its close at the give-up's bound.
+    re-park nothing. Where no driver ended the park, a park with a run has the run's single FAILED
+    delivered; a park with no run (a session's ask) has nothing delivered and its record left standing for its close
+    at the give-up's bound. Before the bound the record is otherwise cleared; at the bound the close clears it. A raise
+    after the give-up returned propagates, the record standing.
 
     A park identity the builder refuses asks no driver: the park ends through
     :func:`~tai42_skeleton.interactions.delivery_ladder.end_unbound_park` (a park with no run delivers
@@ -121,7 +149,7 @@ async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue, *, 
             drive_output_stages(due.deferred_output_stages),
             answering_run(),
         ):
-            handled = await give_up(due.interaction_id, _abandoned_failure(due.interaction_id, at_bound=at_bound))
+            handled = await _give_up_through_driver(due, at_bound=at_bound)
         value = None if handled is None else giveup_drive_value(due.tool, handled)
         if handled is None and run_delivery_id is None:
             return
@@ -129,27 +157,27 @@ async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue, *, 
             return
         if handled is None:
             await _deliver_abandoned(store, due, candidates)
-            await clear_due(store, due.interaction_id)
-            return
-        try:
-            end = await take_run_end(
-                value,
-                run_delivery_id=run_delivery_id,
-                stages=due.deferred_output_stages,
-                deferred_binding=due.deferred_binding,
+        else:
+            try:
+                end = await take_run_end(
+                    value,
+                    run_delivery_id=run_delivery_id,
+                    stages=due.deferred_output_stages,
+                    deferred_binding=due.deferred_binding,
+                )
+            except RunTerminalFailed as exc:
+                end = TakenEnd(RunFailed(outcome=exc.outcome, reply=exc.reply), run_delivery_id, None)
+            await deliver_run_outcome(
+                store,
+                interaction_id=due.interaction_id,
+                result=end.result,
+                delivery=due.delivery,
+                run_delivery_id=end.run_delivery_id,
+                candidates=candidates,
+                deferred_binding=end.deferred_binding,
             )
-        except RunTerminalFailed as exc:
-            end = TakenEnd(RunFailed(outcome=exc.outcome, reply=exc.reply), run_delivery_id, None)
-        await deliver_run_outcome(
-            store,
-            interaction_id=due.interaction_id,
-            result=end.result,
-            delivery=due.delivery,
-            run_delivery_id=end.run_delivery_id,
-            candidates=candidates,
-            deferred_binding=end.deferred_binding,
-        )
-        await clear_due(store, due.interaction_id)
+        if not at_bound:
+            await clear_due(store, due.interaction_id)
 
 
 async def _deliver_abandoned(
