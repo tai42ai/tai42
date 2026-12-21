@@ -20,8 +20,10 @@ from tai42_contract.states.models import StateDeclaration, StateSubject, StateTe
 from tai42_contract.template import TemplatedText
 from tai42_kit.states.record_validation import validate_document
 
+from tai42_skeleton.states.paths import apply_ops
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.schema_change import ChangedDeclaration, HeldUnderLock
+from tai42_skeleton.states.store.trace import _refuse_composing_shape
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -346,10 +348,11 @@ class FakeStatesStore:
         conn=None,
         check_outbox=True,
     ):
-        decl, _entry = await self._entry(catalog, state)
+        decl, entry = await self._entry(catalog, state)
         # The real store validates the subject inside the write txn from the locked declaration's
         # subject_kinds; mirror that so the service's admission refusals still fire end to end.
         await validate_subject_in_txn(list(decl["subject_kinds"]), subject)
+        _refuse_composing_shape(ops, entry.regime_paths)
         self.applied_origins.append(origin)
         # Mirror the store's chokepoint so the service-level provenance test is end to
         # end: compose the state's traced paths from its attachments + templates and stamp
@@ -363,11 +366,11 @@ class FakeStatesStore:
         traced = _traced_paths(attach_rows)
         if traced:
             stamp_trace(ops, traced, trace_stamp(origin))
-        doc: dict[str, Any] = {}
-        for op in ops:
-            if op["op"] == "set":
-                doc[op["path"][0]] = op["value"]
-        self.records[(state, subject.target_kind, subject.target_name, subject.kind, subject.key)] = doc
+        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
+        doc = apply_ops(self.records.get(key, {}), ops)
+        if validate:
+            validate_document(entry.validator, doc)
+        self.records[key] = doc
         return (True, doc, 1.0, [])
 
     async def restore_records(self, state, rows, *, origin, catalog, admit_persons_in_txn, overwrite):

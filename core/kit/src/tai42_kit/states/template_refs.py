@@ -44,16 +44,17 @@ def state_template_program_refs(doc: StateTemplateDocument) -> list[TemplateRef]
 def state_template_program_bodies(doc: StateTemplateDocument) -> list[tuple[str, TemplatedText]]:
     """Every jq program body of ``doc``, by id or inline, with its site, in document order.
 
-    Sites: ``declarations.check``, ``template_jq.<name>.jq`` and ``reconcile.orphans|close|resolutions``.
+    Sites: ``declarations.check``, ``template_jq.<name>.jq`` and ``reconcile.orphans|close|input.check``.
     """
     bodies: list[tuple[str, TemplatedText]] = []
     if doc.declarations is not None and doc.declarations.check is not None:
         bodies.append(("declarations.check", doc.declarations.check))
     bodies.extend((f"template_jq.{name}.jq", program.jq) for name, program in (doc.template_jq or {}).items())
     if doc.reconcile is not None:
-        bodies.extend(
-            (f"reconcile.{slot}", getattr(doc.reconcile, slot)) for slot in ("orphans", "close", "resolutions")
-        )
+        bodies.append(("reconcile.orphans", doc.reconcile.orphans))
+        bodies.append(("reconcile.close", doc.reconcile.close))
+        if doc.reconcile.input is not None and doc.reconcile.input.check is not None:
+            bodies.append(("reconcile.input.check", doc.reconcile.input.check))
     return bodies
 
 

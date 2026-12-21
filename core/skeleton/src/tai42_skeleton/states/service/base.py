@@ -156,6 +156,8 @@ class _StatesServiceBase:
         template_doc: StateTemplateDocument,
         operation: Literal["attach", "update_declarations"],
         *,
+        path: list[str],
+        parameters: dict[str, Any],
         previous_declarations: dict[str, Any] | None,
         new_declarations: dict[str, Any],
         options: dict[str, Any],

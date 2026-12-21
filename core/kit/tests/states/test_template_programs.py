@@ -3,6 +3,8 @@ declarations check compile with exactly the variables their evaluators bind, or 
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 pytest.importorskip("jq")
@@ -142,10 +144,41 @@ async def test_reconcile_non_compiling_jq_is_refused() -> None:
                 reconcile={
                     "orphans": {"content": "this is (not jq"},
                     "close": {"content": "[]"},
-                    "resolutions": {"content": "[]"},
                 }
             )
         )
+
+
+async def test_reconcile_programs_compile_with_the_variables_they_run_with() -> None:
+    template = await _compiled(
+        program_template_doc(
+            reconcile={
+                "orphans": {"content": "[$parameters, $declarations, $previous] | []"},
+                "input": {
+                    "schema": {"type": "object"},
+                    "check": {"content": ".reason | IN($declarations.reasons[], $previous.reasons[], $parameters.r)"},
+                },
+                "close": {
+                    "content": "[$input.reason, $orphan.label, $declarations, $previous, $parameters] | []",
+                },
+            }
+        )
+    )
+    assert template.reconcile is not None
+
+
+@pytest.mark.parametrize(
+    ("label", "over"),
+    [
+        ("orphans", {"orphans": {"content": "$orphan"}}),
+        ("input check", {"input": {"schema": {"type": "object"}, "check": {"content": "$input.reason"}}}),
+        ("close", {"close": {"content": "$other"}}),
+    ],
+)
+async def test_a_reconcile_program_reading_an_unbound_variable_is_refused(label: str, over: dict[str, Any]) -> None:
+    reconcile = {"orphans": {"content": "[]"}, "close": {"content": "[]"}, **over}
+    with pytest.raises(TemplateValidationError, match=rf"^template 'demo' reconcile {label} is refused: "):
+        await _compiled(program_template_doc(reconcile=reconcile))
 
 
 def test_the_refusal_names_the_program_and_carries_jq_s_message() -> None:

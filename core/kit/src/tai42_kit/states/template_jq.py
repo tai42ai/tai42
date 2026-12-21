@@ -215,7 +215,7 @@ def rebase_op(op: Any, path: Sequence[str]) -> dict[str, Any]:
     malformed op is a loud refusal.
     """
     if not isinstance(op, dict) or not isinstance(op.get("path"), list):
-        raise ValueValidationError(f"an update-program op must be an object carrying a list path, got {op!r}")
+        raise ValueValidationError(f"a template op must be an object carrying a list path, got {op!r}")
     return {**op, "path": [*path, *op["path"]]}
 
 

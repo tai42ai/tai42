@@ -39,7 +39,11 @@ _ROUND_TRIP_FIXTURES: dict[str, dict[str, Any]] = {
             "due": {"purpose": "input", "params": ["run"], "jq": {"content": "."}},
             "outcome": {"purpose": "update", "reads": [["l"]], "writes": [["l"]], "jq": {"content": "[]"}},
         },
-        "reconcile": {"orphans": {"content": "."}, "close": {"content": "[]"}, "resolutions": {"content": "[]"}},
+        "reconcile": {
+            "orphans": {"content": "."},
+            "close": {"content": "[]"},
+            "input": {"schema": {"type": "object"}, "check": {"content": "true"}},
+        },
     },
     "StateInjection": {"template_jq": "due", "into": "context"},
 }
@@ -111,7 +115,8 @@ def test_templated_bodies_reference_the_marked_definition() -> None:
     templated_ref = "#/$defs/TemplatedText"
     expectations = {
         "StateTemplateJq": ["jq"],
-        "StateTemplateReconcile": ["orphans", "close", "resolutions"],
+        "StateTemplateReconcile": ["orphans", "close"],
+        "StateTemplateReconcileInput": ["check"],
         "StateTemplateDeclarations": ["check"],
     }
     for def_name, properties in expectations.items():

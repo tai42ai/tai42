@@ -90,8 +90,7 @@ async def test_declarations_edit_reconciles_a_template_with_an_explicit_null_def
         declarations={"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
         reconcile={
             "orphans": {"content": "[]"},
-            "close": {"content": "."},
-            "resolutions": {"content": "[]"},
+            "close": {"content": "[]"},
         },
     )
     await svc.put_declaration(_STATE)

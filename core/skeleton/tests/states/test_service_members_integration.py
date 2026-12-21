@@ -126,12 +126,12 @@ def _reconciler_body(name: str) -> dict[str, Any]:
         "reconcile": {
             "orphans": {
                 "content": (
-                    "$new.allowed as $a | [(.items // [])[] "
-                    "| select(.id as $i | ($a | index($i)) == null) | {id, label: (.id | tostring)}]"
+                    "$declarations.allowed as $a | [(.items // [])[] "
+                    "| select(.id as $i | ($a | index($i)) == null) "
+                    "| {id: (.id | tostring), label: (.id | tostring), item: .id}]"
                 )
             },
-            "resolutions": {"content": '["closed"]'},
-            "close": {"content": '[{op: "remove_by_key", path: ["items"], key_field: "id", key: $id}]'},
+            "close": {"content": '[{op: "remove_by_key", path: ["items"], key_field: "id", key: $orphan.item}]'},
         },
     }
 
@@ -345,9 +345,7 @@ async def test_reconciler_closes_an_orphan_through_a_keyed_op(
     # the template's KEYED close op (remove_by_key) on the composing path — the write the
     # composing-shape guard admits (a whole-path ``set`` would be refused) — and the close
     # commits on the attach transaction together with the declarations edit.
-    await svc.update_attachment_declarations(
-        state, template, {"allowed": [1, 3]}, options={"orphans": "close", "resolution": "closed"}
-    )
+    await svc.update_attachment_declarations(state, template, {"allowed": [1, 3]}, options={"close": {}})
     view = await svc.read(state, subject)
     assert view is not None
     assert [item["id"] for item in view.data["a"]["items"]] == [1, 3]
