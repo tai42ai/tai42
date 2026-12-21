@@ -54,10 +54,13 @@ class LabelledEntries(ConnectionEntries, frozen=True):
         return self
 
 
+#: What a neutral kind's engine can do unless a test names otherwise: read images.
+NEUTRAL_CAPABILITIES = KindCapabilities(images=True)
+
+
 class NeutralKind:
     """A kind whose engine the tests never run."""
 
-    capabilities = KindCapabilities(images=True)
     kind_settings_schema = NeutralSettings
     remove: Callable[[SessionRecord], Awaitable[None]] | None = None
     state_lifetime_seconds: Callable[[], int] | None = None
@@ -70,8 +73,10 @@ class NeutralKind:
         connections_setting: ConnectionsSetting | None = None,
         signin_connector: str | None = None,
         signin_fallback_setting: str | None = None,
+        capabilities: KindCapabilities = NEUTRAL_CAPABILITIES,
     ) -> None:
         self.name = name
+        self.capabilities = capabilities
         self.credential_settings = ["NEUTRAL_KEY"]
         self.skills_path = skills_path
         self.connections_setting = connections_setting

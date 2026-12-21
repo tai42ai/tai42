@@ -74,6 +74,12 @@ def kind_reads_images(name: str) -> bool:
     return installed is not None and installed.kind.capabilities.images
 
 
+def kind_takes_custom_image(name: str) -> bool:
+    """Whether the committed kind ``name`` runs a template's own image; a kind no installed item registers runs none."""
+    installed = installed_kind(name)
+    return installed is not None and installed.kind.capabilities.custom_image
+
+
 def installed_kinds() -> list[InstalledKind]:
     """Every committed kind, in name order."""
     return [_GENERATION.committed()[name] for name in sorted(_GENERATION.committed())]
@@ -108,6 +114,7 @@ __all__ = [
     "installed_kinds",
     "kind_item",
     "kind_reads_images",
+    "kind_takes_custom_image",
     "register_agent_kind",
     "reset_kind_registry",
 ]

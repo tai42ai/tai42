@@ -314,7 +314,7 @@ class UnlistedEvent(BaseModel):
 class ScriptedKind:
     """One fake kind: its declaration as the plug point names it, and the scripted engine."""
 
-    capabilities = KindCapabilities()
+    capabilities = KindCapabilities(custom_image=True)
     kind_settings_schema = ScriptSettings
     remove: Callable[[SessionRecord], Awaitable[None]] | None = None
     state_lifetime_seconds: Callable[[], int] | None = None
@@ -353,7 +353,9 @@ class ScriptedKind:
         return f"{rt.session.id}:{self._epoch}:{next(self._frames.setdefault(rt.session.id, count(1)))}"
 
     def environment(self, template: AgentTemplate) -> PreparedEnvironment:
-        return PreparedEnvironment(image=ScriptSettings.model_validate(template.kind_settings).image, home_path="/root")
+        """Prepared from the script's image, or the template's own where its environment names one."""
+        image = template.environment.image or ScriptSettings.model_validate(template.kind_settings).image
+        return PreparedEnvironment(image=image, home_path="/root")
 
     @staticmethod
     def _script(rt: SessionRuntime) -> ScriptSettings:

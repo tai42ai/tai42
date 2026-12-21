@@ -235,7 +235,7 @@ async def validate_agent(
 async def rollback_agent(name: str, version: int) -> dict[str, Any]:
     """Make an existing version of the agent template ``name`` the active one; no copy is made.
 
-    A version whose environment the acting person may not set now is refused, the active one unchanged.
+    A version whose environment its kind or the acting person may not set now is refused, the active one unchanged.
     """
     require_versioned_store()
     async with template_owner_write(name, OwnershipAct.NEW_VERSION):
@@ -243,7 +243,7 @@ async def rollback_agent(name: str, version: int) -> dict[str, Any]:
             stored = await template_at(name, version)
         except DocumentVersionNotFoundError as exc:
             raise NotFoundError(f"agent {name} has no version {version}") from exc
-        await refuse_environment_beyond_reach(stored.environment)
+        await refuse_environment_beyond_reach(stored.kind, stored.environment)
         await agent_template_store().rollback(name, version)
     return await template_view(name)
 

@@ -18,6 +18,7 @@ from starlette.responses import Response
 from tai42_cli import app as cli_app
 from tai42_cli.client import ApiClient
 from tai42_cli.context import AppContext
+from tai42_contract.agent_kinds import KindCapabilities
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PRESET_NAME_PATTERN
 from tai42_contract.sandbox import SandboxPolicy
@@ -577,6 +578,13 @@ def _save_doors(over: dict[str, Any]) -> list[Callable[[], Awaitable[Any]]]:
     ]
 
 
+def _register_imaging_kind() -> NeutralKind:
+    """Register, beside the neutral kind, a kind named ``imaging`` that takes a custom image."""
+    imaging = NeutralKind("imaging", capabilities=KindCapabilities(custom_image=True))
+    kind_registry.register_agent_kind(imaging, kind_item("imaging"))
+    return imaging
+
+
 async def _active_version(name: str) -> int:
     return (await _as("alice", lambda: template_reads.get_agent(name)))["version"]
 
@@ -588,9 +596,10 @@ def test_at_the_base_reach_each_save_door_refuses_an_environment_that_sets_anyth
     _allow_images(monkeypatch, [_LISTED_IMAGE])
 
     async def body() -> None:
+        _register_imaging_kind()
         await _create("alice", "assistant")
         limits["environment_reach"] = "base"
-        for act in _save_doors({"environment": environment}):
+        for act in _save_doors({"kind": "imaging", "environment": environment}):
             with pytest.raises(BadRequestError, match=f"^{re.escape(_BASE_REACH_REFUSAL)}$") as refused:
                 await _as("alice", act)
             assert refused.value.extra == {"field": "environment"}
@@ -624,8 +633,9 @@ def test_at_the_custom_reach_an_image_outside_the_deployment_s_images_is_refused
     refusal = f"image registry.example/unlisted:1 is not one of the deployment's allowed images ({allowed})"
 
     async def body() -> None:
+        _register_imaging_kind()
         await _create("alice", "assistant")
-        for act in _save_doors({"environment": {"image": "registry.example/unlisted:1"}}):
+        for act in _save_doors({"kind": "imaging", "environment": {"image": "registry.example/unlisted:1"}}):
             with pytest.raises(BadRequestError, match=f"^{re.escape(refusal)}$") as refused:
                 await _as("alice", act)
             assert refused.value.extra == {"field": "environment"}
@@ -637,9 +647,10 @@ def test_at_the_custom_reach_a_listed_image_and_packages_pass(monkeypatch: pytes
     _allow_images(monkeypatch, [_LISTED_IMAGE])
 
     async def body() -> None:
+        _register_imaging_kind()
         await _create("alice", "assistant")
         environment = {"image": _LISTED_IMAGE, "packages": {"pip": ["x"]}}
-        for act in _save_doors({"environment": environment}):
+        for act in _save_doors({"kind": "imaging", "environment": environment}):
             await _as("alice", act)
         assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["environment"] == {
             "image": _LISTED_IMAGE,
@@ -672,11 +683,44 @@ def test_a_rollback_to_a_version_whose_image_is_no_longer_listed_is_refused(monk
     _allow_images(monkeypatch, [_LISTED_IMAGE])
 
     async def body() -> None:
-        await _create("alice", "assistant", environment={"image": _LISTED_IMAGE})
+        _register_imaging_kind()
+        await _create("alice", "assistant", kind="imaging", environment={"image": _LISTED_IMAGE})
         await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields()))
         _allow_images(monkeypatch, [])
         refusal = f"image {_LISTED_IMAGE} is not one of the deployment's allowed images (none is set)"
         with pytest.raises(BadRequestError, match=f"^{re.escape(refusal)}$") as refused:
+            await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
+        assert refused.value.extra == {"field": "environment"}
+        assert await _active_version("assistant") == 2
+
+    _in_app(body)
+
+
+def test_each_save_door_refuses_an_image_for_a_kind_that_takes_no_custom_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    _allow_images(monkeypatch, [_LISTED_IMAGE])
+
+    async def body() -> None:
+        await _create("alice", "assistant")
+        for act in _save_doors({"environment": {"image": _LISTED_IMAGE}}):
+            with pytest.raises(BadRequestError, match=r"^kind neutral takes no custom image$") as refused:
+                await _as("alice", act)
+            assert refused.value.extra == {"field": "environment"}
+        assert await _active_version("assistant") == 1
+
+    _in_app(body)
+
+
+def test_a_rollback_to_a_version_whose_image_its_kind_no_longer_takes_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_images(monkeypatch, [_LISTED_IMAGE])
+
+    async def body() -> None:
+        imaging = _register_imaging_kind()
+        await _create("alice", "assistant", kind="imaging", environment={"image": _LISTED_IMAGE})
+        await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields(kind="imaging")))
+        imaging.capabilities = KindCapabilities()
+        with pytest.raises(BadRequestError, match=r"^kind imaging takes no custom image$") as refused:
             await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
         assert refused.value.extra == {"field": "environment"}
         assert await _active_version("assistant") == 2
