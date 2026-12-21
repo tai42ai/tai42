@@ -80,11 +80,10 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/kit/CHANGELOG.md"
 # The LLM stack (tai42_kit.llm + tai42_kit.utils.lc) — everything LangChain-shaped
 # is opt-in so the bare install stays a light leaf kit. openai + redis ship
 # inside this extra because they are the default llm/embedding and
-# checkpoint providers (llm/settings.py). langgraph-checkpoint-redis is
-# held to the 0.5.x line from 0.5.2: the kit's Redis checkpoint codec, its
-# metadata write and its thread delete rely on that saver's internals,
-# proven on 0.5.2 (tests/llm/test_checkpoint_saver_pin.py). postgres/sqlite
-# backends stay separate extras below.
+# checkpoint providers. langgraph-checkpoint-redis is held to the 0.5.x line
+# from 0.5.2: the kit's Redis checkpoint codec, its metadata write and its
+# thread delete rely on that saver's internals, proven on 0.5.2 by the kit's
+# saver-pin tests. postgres/sqlite backends stay separate extras below.
 llm = [
     "langchain>=1.5.0,<2",
     "langchain-core>=1.8.2,<2",
@@ -92,15 +91,14 @@ llm = [
     "langgraph>=1.2.12,<2",
     "langgraph-checkpoint>=4.2.0",
     "langgraph-checkpoint-redis>=0.5.2,<0.6",
-    # The redis client of the checkpoint saver is built by the kit
-    # (llm/checkpoint/stores/redis.py through clients/impl/redis.py) and injected,
-    # never left for the saver to build from a URL.
+    # The kit builds the Redis checkpoint saver's client itself and injects it,
+    # never leaving the saver to build one from a URL.
     "redis>=5",
-    # Imported directly by llm/checkpoint/codec.py: the thread delete counts what a
-    # thread still holds through the Redis saver's own search indexes.
+    # The checkpoint thread delete counts what a thread still holds through the
+    # Redis saver's own search indexes.
     "redisvl>=0.15.0,<1",
-    # Imported directly by llm/checkpoint/redis_values.py: a checkpoint is encoded once,
-    # its channels' encodings assembled as JSON fragments.
+    # The Redis checkpoint encodes a checkpoint once, its channels' encodings
+    # assembled as JSON fragments.
     "orjson>=3.11,<4",
 ]
 
@@ -112,8 +110,8 @@ jq = ["jq>=1.10", "orjson>=3.11"]
 # consumers that run their own server.
 uvicorn = ["uvicorn>=0.52.4"]
 
-# LLM provider backends — imported lazily by llm/models.py and llm/embedding.py
-# inside the per-provider match branches. Each pulls the llm base stack.
+# LLM provider backends — imported lazily by the model and embedding factories
+# inside their per-provider branches. Each pulls the llm base stack.
 anthropic = ["tai42-kit[llm]", "langchain-anthropic>=1.7.5"]
 mistral = ["tai42-kit[llm]", "langchain-mistralai>=1.1"]
 google = ["tai42-kit[llm]", "langchain-google-genai>=4.4.0"]
@@ -124,19 +122,18 @@ huggingface = [
     "langchain-huggingface>=1.2.3",
     "sentence-transformers>=5.3",
 ]
-# The classifier backend, imported lazily by llm/classifier.py. It publishes
+# The classifier backend, imported lazily by the kit's classifier. It publishes
 # pre-releases only, so uv's if-necessary strategy admits it and the
 # stable-resolution guard stays green.
 typesafe = ["tai42-kit[llm]", "langchain-typesafe>=0.0.1a3,<0.1"]
 
-# Checkpoint backends — imported lazily by llm/checkpoint/stores/ inside the
-# per-backend builders.
+# Checkpoint backends — imported lazily by the checkpoint's per-backend
+# builders.
 langgraph-checkpoint-postgres = [
     "tai42-kit[llm]",
     "langgraph-checkpoint-postgres>=3.0.5",
     "psycopg[pool]>=3.3.7",
-    # Imported directly by clients/impl/postgres_json.py (the kit pools' json loader),
-    # which clients/impl/postgres.py imports.
+    # The kit's Postgres pools load JSON with it.
     "orjson>=3.11.8,<4",
 ]
 langgraph-checkpoint-sqlite = [

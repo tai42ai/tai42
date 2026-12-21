@@ -123,7 +123,7 @@ class AsyncTask(Task):
     def close_loop(self) -> None:
         """Close the task's own loops, releasing the kit's loop-bound resources on each one first.
 
-        The kit keeps its pooled clients, checkpoint savers and stores per loop, so they are released
+        The kit keeps its pooled clients and checkpoint savers per loop, so they are released
         on it before it goes away. Run as
         the process that ran the jobs stops (:func:`~tai42_backend_celery.core.worker_signals.shut_down_jobs`);
         the next job makes the task's loops anew. The shared loop is the host's, let go by

@@ -235,7 +235,7 @@ async def test_a_dedicated_pool_on_a_dsn_retries_by_its_options(
     monkeypatch: pytest.MonkeyPatch, sleeps: list[float], pools: _Pools
 ) -> None:
     connects = _install_connects(monkeypatch, [_refused(1), _refused(2)])
-    await pg_mod.open_dedicated_pool(_DSN, role="store", options=PostgresConnectionOptions(pg_retry_attempts=2))
+    await pg_mod.open_dedicated_pool(_DSN, role="checkpoint", options=PostgresConnectionOptions(pg_retry_attempts=2))
     assert connects.calls == 3
 
 
@@ -245,13 +245,13 @@ async def test_a_dedicated_pool_on_a_dsn_without_options_tries_once_and_reads_no
     monkeypatch.setenv("PG_RETRY_ATTEMPTS", "2")
     connects = _install_connects(monkeypatch, [_refused(1)])
     with pytest.raises(psycopg.OperationalError):
-        await pg_mod.open_dedicated_pool(_DSN, role="store")
+        await pg_mod.open_dedicated_pool(_DSN, role="checkpoint")
     assert connects.calls == 1
 
 
 async def test_a_dedicated_pool_on_settings_refuses_separate_options() -> None:
     with pytest.raises(TypeError, match="options"):
-        await pg_mod.open_dedicated_pool(_settings(0), role="store", options=PostgresConnectionOptions())
+        await pg_mod.open_dedicated_pool(_settings(0), role="checkpoint", options=PostgresConnectionOptions())
 
 
 async def test_a_pinned_connection_retries(monkeypatch: pytest.MonkeyPatch, sleeps: list[float], pools: _Pools) -> None:

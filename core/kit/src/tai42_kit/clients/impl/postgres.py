@@ -151,7 +151,7 @@ def postgres_pool_name(dsn: str, owner: str, role: str = "") -> str:
     Host and database come from the DSN via ``conninfo_to_dict`` — never the user
     or password, which must not reach a pool name that surfaces in log lines. A
     non-empty ``role`` appends a ``:<role>`` suffix so a dedicated pool (a pinned
-    connection, a langgraph store/checkpoint pool) is distinguishable in the logs.
+    connection, a checkpoint pool) is distinguishable in the logs.
     """
     info = conninfo_to_dict(dsn)
     host = info.get("host") or ""

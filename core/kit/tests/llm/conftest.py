@@ -1,14 +1,14 @@
 """Shared helpers and fixtures for the LLM test suites.
 
-The checkpoint saver and the LLM store are built the same way — the kit resolves
-a URL, builds the redis client itself and injects it — so both suites assert
-against the same two things: where an injected client points, and how many times
-it is closed. The ``noop_monitoring`` fixture binds an app whose monitoring writer
-is a fail-safe no-op with no live trace, so a test that invokes a classifier (which
-records every call as a model call) or a saver the kit hands out (which times its
-store waits inside a live trace) has the monitoring facet available without
-asserting on it; the ``writer`` fixture binds a real OTel writer over the ``exporter``
-fixture instead, for a test that reads what it recorded.
+The kit builds the checkpoint saver's redis client itself from a resolved URL and
+injects it, so the checkpoint suites assert two things: where an injected client
+points, and how many times it is closed. The ``noop_monitoring`` fixture binds an
+app whose monitoring writer is a fail-safe no-op with no live trace, so a test
+that invokes a classifier (which records every call as a model call) or a saver
+the kit hands out (which times its store waits inside a live trace) has the
+monitoring facet available without asserting on it; the ``writer`` fixture binds
+a real OTel writer over the ``exporter`` fixture instead, for a test that reads
+what it recorded.
 """
 
 from collections.abc import Iterator
@@ -169,11 +169,11 @@ def install_spy_client(monkeypatch) -> list[SpyClient]:
 
 
 def install_fake_named_pool(monkeypatch) -> tuple[dict[str, Any], list[bool]]:
-    """Route ``_open_named_pool`` through fakes so a postgres store/checkpoint test can
+    """Route ``_open_named_pool`` through fakes so a postgres checkpoint test can
     assert the pool build (conninfo, sizes, name, per-connection kwargs) and its awaited
     fill without a live server.
 
-    The store/checkpoint factories build their pool through
+    The checkpoint factories build their pool through
     ``tai42_kit.clients.impl.postgres._open_named_pool``, which probes the first
     connection with the real driver before it builds the pool. Faking the driver's
     ``connect`` and the kit pool class on that module exercises the shared seam

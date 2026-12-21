@@ -298,7 +298,7 @@ def _when_access_control_enabled(handler: Callable[[], Any]) -> Callable[[], Any
 @asynccontextmanager
 async def lifespan(app_):
     """The ASGI lifespan: enter the sub-MCP router's lifespan for the duration of the served process."""
-    # Process-wide resource teardown (pooled clients, store/checkpoint pools,
+    # Process-wide resource teardown (pooled clients, checkpoint pools,
     # monitoring flush) runs on ``app_context`` — the seam both this served path
     # and the backend worker cross — so it is not duplicated here. See
     # ``TaiMCPLifecycleMixin._teardown_resources``.
