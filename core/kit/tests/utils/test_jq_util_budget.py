@@ -13,6 +13,10 @@ from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 
 _NEVER_ENDS = "last(range(1e18))"
 
+# The budget also counts a cold worker's import of the job, so only a program that never ends runs under it.
+_BUDGET_S = 0.2
+_KILLED_AT_THE_BUDGET = rf"exceeded {_BUDGET_S}s \(JQ_TIMEOUT_SECONDS\)"
+
 
 def _first(expression: str) -> Awaitable[object]:
     return run_jq_first(expression, None)
@@ -50,20 +54,19 @@ async def test_a_runaway_evaluation_leaves_the_loop_serving(
 
 
 async def test_a_runaway_first_evaluation_is_killed_at_its_budget(jq_budget: Callable[[float], None]) -> None:
-    jq_budget(0.2)
-    assert await run_jq_first(".a", {"a": 1}) == 1
-
-    with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
+    jq_budget(_BUDGET_S)
+    with pytest.raises(JqBudgetExceededError, match=_KILLED_AT_THE_BUDGET):
         await run_jq_first(_NEVER_ENDS, None)
 
+    # A budget no evaluation reaches in the test's life: the worker that replaced the killed one serves.
+    jq_budget(WAIT_TIMEOUT_S)
     assert await run_jq_first(".a", {"a": 2}) == 2
 
 
 async def test_a_runaway_bounded_evaluation_is_killed_at_its_budget(jq_budget: Callable[[float], None]) -> None:
-    jq_budget(0.2)
-    assert await run_jq_bounded(".[]", [1], limit=1) == [1]
-
-    with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
+    jq_budget(_BUDGET_S)
+    with pytest.raises(JqBudgetExceededError, match=_KILLED_AT_THE_BUDGET):
         await run_jq_bounded(_NEVER_ENDS, None, limit=1)
 
+    jq_budget(WAIT_TIMEOUT_S)
     assert await run_jq_bounded(".[]", [3, 4], limit=2) == [3, 4]

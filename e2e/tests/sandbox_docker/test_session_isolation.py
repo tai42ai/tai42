@@ -1,26 +1,31 @@
 """What a docker session holds of the engine, and what it shares with another session, on the live engine.
 
-From inside a live ``egress`` session: the engine's control API answers a plaintext request with
-no version payload, its mTLS client identity being the only way in; the session holds no engine
-credential and no engine socket; and two sessions' workspaces are apart. What each tier reaches is
-the conformance suite's network items.
+A session of no tier reaches the engine's own address on its network, where the control API
+listens; the control API answers a plaintext request with no version payload, its mTLS client
+identity being the only way in; the session holds no engine credential and no engine socket; and
+two sessions' workspaces are apart. What each tier reaches is the conformance suite's network items.
 
 Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
+from urllib.parse import urlsplit
 
 import pytest
+from tai42_contract.sandbox import SandboxNetwork
+from tai42_kit.sandbox import Endpoint
 
 from ._support import (
     DockerSandbox,
     SandboxSession,
     default_gateway,
-    http_over_tcp,
+    engine_settings,
     open_sandbox,
+    reaches,
     session_spec,
     sh,
 )
@@ -28,6 +33,9 @@ from ._support import (
 pytestmark = pytest.mark.needs("no-stack", "helper:docker-engine")
 
 _CONTROL_API_PORT = int(os.environ.get("SANDBOX_DOCKER_CONTROL_API_PORT", "2376"))
+
+# The bound of the control API's answer to a plaintext request.
+_DIAL_SECONDS = 3
 
 
 @pytest.fixture
@@ -42,15 +50,34 @@ async def egress_session(sandbox: DockerSandbox) -> SandboxSession:
     return await sandbox.create_session(session_spec("iso-egress"))
 
 
-async def test_control_api_requires_mtls(egress_session: SandboxSession) -> None:
-    """The control API is reachable from a session at its network's gateway, through the daemon's
-    INPUT chain, which the provider's filter does not hold: a plaintext request, lacking the mTLS
-    client identity, never gets a Docker version payload back."""
-    gateway = await default_gateway(egress_session)
-    response = await http_over_tcp(egress_session, gateway, _CONTROL_API_PORT, "/version")
+@pytest.mark.parametrize("tier", ["none", "internal", "egress"])
+async def test_no_tier_reaches_the_engine_s_own_address(sandbox: DockerSandbox, tier: SandboxNetwork) -> None:
+    """A session's dial to its network's gateway, an address of the engine's own, meets the tier's
+    chain from ``INPUT``: the control API listening there is reached on no tier."""
+    session = await sandbox.create_session(session_spec(f"iso-gateway-{tier}", network=tier))
+    gateway = await default_gateway(session)
+    assert not await reaches(session, Endpoint(gateway, _CONTROL_API_PORT)), (
+        f"a session on the {tier!r} tier reached the engine's control API at its gateway {gateway}"
+    )
+
+
+async def test_control_api_requires_mtls() -> None:
+    """A plaintext request to the control API, lacking the mTLS client identity, never gets a Docker
+    version payload back."""
+    endpoint = urlsplit(engine_settings().host)
+    assert endpoint.hostname is not None, endpoint
+    assert endpoint.port is not None, endpoint
+    reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port)
+    try:
+        writer.write(b"GET /version HTTP/1.0\r\nHost: sandbox\r\n\r\n")
+        await writer.drain()
+        response = (await asyncio.wait_for(reader.read(), _DIAL_SECONDS)).decode(errors="replace")
+    finally:
+        writer.close()
+        await writer.wait_closed()
     assert "ApiVersion" not in response, (
-        f"a plaintext request to the control API at {gateway}:{_CONTROL_API_PORT} returned a Docker "
-        f"version payload — the mTLS backstop is not in force: {response!r}"
+        f"a plaintext request to the control API at {endpoint.netloc} returned a Docker version payload — "
+        f"the mTLS backstop is not in force: {response!r}"
     )
 
 

@@ -30,6 +30,8 @@ from tai42_sandbox_docker.netfilter import (
 _MAC = "02:00:5e:10:00:01"
 _RESOLVERS = ["10.0.2.3", "fd00::3"]
 _INTERNAL_CIDRS = ["172.20.0.0/16", "fd12::/64"]
+_TIER_BRIDGES = (("tai-sbx-none0", "TAI-SBX-NONE"), ("tai-sbx-int0", "TAI-SBX-INT"), ("tai-sbx-egr0", "TAI-SBX-EGR"))
+_ENTRY_CHAINS = ("DOCKER-USER", "INPUT")
 
 
 def _built(*networks: str) -> tuple[ReachEntry, ...]:
@@ -54,7 +56,7 @@ while read -r code answered; do
     exit "$code"
   fi
 done < "$STAND_IN/answers"
-case "$call" in *"-S DOCKER-USER") cat "$STAND_IN/${0##*/}.listing" ;; esac
+case "$call" in *" -S DOCKER-USER" | *" -S INPUT") cat "$STAND_IN/${0##*/}.${call##* }.listing" ;; esac
 """
 
 
@@ -66,7 +68,10 @@ class _Engine:
     calls: list[str] = field(default_factory=list)
 
     def run(
-        self, script: str, answers: Mapping[str, int] | None = None, listings: Mapping[str, str] | None = None
+        self,
+        script: str,
+        answers: Mapping[str, int] | None = None,
+        listings: Mapping[tuple[str, str], str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         for command in ("iptables", "ip6tables"):
             for name in (f"{command}-nft", f"{command}-legacy", f"{command}-nft-restore", f"{command}-legacy-restore"):
@@ -76,8 +81,8 @@ class _Engine:
         lines = [f"{code} {call}\n" for call, code in (answers or {}).items()]
         (self.directory / "answers").write_text("".join(lines))
         (self.directory / "calls").write_text("")
-        for command, listing in (listings or {}).items():
-            (self.directory / f"{command}.listing").write_text(listing)
+        for (command, chain), listing in (listings or {}).items():
+            (self.directory / f"{command}.{chain}.listing").write_text(listing)
         result = subprocess.run(
             ["sh", "-c", script],
             env={"PATH": f"{self.directory}:{os.environ['PATH']}", "STAND_IN": str(self.directory)},
@@ -206,9 +211,11 @@ def _installed(command: str, text: str) -> list[str]:
         f"{command} -w -N TAI-SBX-OWN",
         f"{command}-restore --noflush -w",
         *text.splitlines(),
-        f"{command} -w -C DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE",
-        f"{command} -w -C DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT",
-        f"{command} -w -C DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR",
+        *(
+            f"{command} -w -C {entry} -i {bridge} -j {chain}"
+            for entry in _ENTRY_CHAINS
+            for bridge, chain in _TIER_BRIDGES
+        ),
     ]
 
 
@@ -219,6 +226,16 @@ def test_the_install_writes_each_family_its_chains_first_and_its_jumps_last(engi
         *_installed("iptables-nft", restore_text(4, _RESOLVERS, _INTERNAL_CIDRS, _LISTED)),
         *_installed("ip6tables-nft", restore_text(6, _RESOLVERS, _INTERNAL_CIDRS, _LISTED)),
     ]
+
+
+def test_a_sessions_packets_to_the_engine_host_itself_meet_its_tiers_chain(engine: _Engine) -> None:
+    # A packet a session sends to an address of the engine host enters INPUT, which DOCKER-USER never sees.
+    result = engine.run(install_script([], [], _OPEN))
+    assert result.returncode == 0
+    for command in ("iptables-nft", "ip6tables-nft"):
+        assert [call for call in engine.calls if call.startswith(f"{command} -w -C INPUT ")] == [
+            f"{command} -w -C INPUT -i {bridge} -j {chain}" for bridge, chain in _TIER_BRIDGES
+        ]
 
 
 def test_a_jump_that_does_not_stand_is_inserted(engine: _Engine) -> None:
@@ -287,46 +304,59 @@ def test_a_refused_restore_ends_the_install_before_any_jump(engine: _Engine) -> 
 
 # -- whether the filter stands -----------------------------------------------
 
-_STANDING = (
-    "-N DOCKER-USER\n"
-    "-A DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
-    "-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n"
-    "-A DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE\n"
-    "-A DOCKER-USER -j RETURN\n"
-)
-_ONE_MISSING = _STANDING.replace("-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n", "")
+
+def _jumps(entry: str, bridges: tuple[tuple[str, str], ...] = _TIER_BRIDGES) -> str:
+    return "".join(f"-A {entry} -i {bridge} -j {chain}\n" for bridge, chain in reversed(bridges))
+
+
+_FORWARDED = f"-N DOCKER-USER\n{_jumps('DOCKER-USER')}-A DOCKER-USER -j RETURN\n"
+_TO_THE_HOST = f"-P INPUT ACCEPT\n{_jumps('INPUT')}"
+_FORWARDED_ONE_MISSING = f"-N DOCKER-USER\n{_jumps('DOCKER-USER', _TIER_BRIDGES[:2])}-A DOCKER-USER -j RETURN\n"
+_TO_THE_HOST_ONE_MISSING = f"-P INPUT ACCEPT\n{_jumps('INPUT', _TIER_BRIDGES[1:])}"
 
 
 @pytest.mark.parametrize(
     ("ipv4", "ipv6", "stands"),
     [
-        (_STANDING, _STANDING, True),
-        (_ONE_MISSING, _STANDING, False),
-        (_STANDING, _ONE_MISSING, False),
-        ("-N DOCKER-USER\n", "-N DOCKER-USER\n", False),
+        ((_FORWARDED, _TO_THE_HOST), (_FORWARDED, _TO_THE_HOST), True),
+        ((_FORWARDED_ONE_MISSING, _TO_THE_HOST), (_FORWARDED, _TO_THE_HOST), False),
+        ((_FORWARDED, _TO_THE_HOST), (_FORWARDED, _TO_THE_HOST_ONE_MISSING), False),
+        (("-N DOCKER-USER\n", "-P INPUT ACCEPT\n"), ("-N DOCKER-USER\n", "-P INPUT ACCEPT\n"), False),
     ],
 )
 def test_the_filter_stands_where_every_jump_does_in_both_families(
-    engine: _Engine, ipv4: str, ipv6: str, stands: bool
+    engine: _Engine, ipv4: tuple[str, str], ipv6: tuple[str, str], stands: bool
 ) -> None:
-    result = engine.run(JUMPS_SCRIPT, listings={"iptables-nft": ipv4, "ip6tables-nft": ipv6})
+    listings = {
+        (command, entry): listing
+        for command, family in (("iptables-nft", ipv4), ("ip6tables-nft", ipv6))
+        for entry, listing in zip(_ENTRY_CHAINS, family, strict=True)
+    }
+    result = engine.run(JUMPS_SCRIPT, listings=listings)
     assert (result.returncode, result.stderr) == (0, "")
     assert jumps_stand(result.stdout) is stands
     # It only reads.
     assert engine.calls == [
-        f"{command} -w {act} DOCKER-USER" for command in ("iptables-nft", "ip6tables-nft") for act in ("-nL", "-S")
+        f"{command} -w {act}"
+        for command in ("iptables-nft", "ip6tables-nft")
+        for act in ("-nL DOCKER-USER", "-S DOCKER-USER", "-S INPUT")
     ]
 
 
+def test_a_filter_with_no_jump_from_input_does_not_stand() -> None:
+    assert not jumps_stand(f"{_FORWARDED}--\n{_FORWARDED}")
+
+
 def test_a_chain_that_cannot_be_read_is_a_failure_never_an_absent_filter(engine: _Engine) -> None:
-    result = engine.run(JUMPS_SCRIPT, {"ip6tables-nft -w -S DOCKER-USER": 4}, listings={"iptables-nft": _STANDING})
+    listings = {("iptables-nft", "DOCKER-USER"): _FORWARDED, ("iptables-nft", "INPUT"): _TO_THE_HOST}
+    result = engine.run(JUMPS_SCRIPT, {"ip6tables-nft -w -S DOCKER-USER": 4}, listings=listings)
     assert result.returncode == 4
     assert result.stderr == "answer 4 to ip6tables-nft -w -S DOCKER-USER\n"
 
 
 def test_an_output_that_is_not_both_families_is_an_error() -> None:
     with pytest.raises(SandboxError, match="could not be read"):
-        jumps_stand(_STANDING)
+        jumps_stand(_FORWARDED + _TO_THE_HOST)
 
 
 # -- a container's own accepts -----------------------------------------------

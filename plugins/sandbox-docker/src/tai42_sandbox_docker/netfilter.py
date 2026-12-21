@@ -1,9 +1,10 @@
 """The engine's packet filter as text: the shell scripts that read and write it, and what their output says.
 
-Each tier has a chain of its own, which the engine's ``DOCKER-USER`` chain jumps to for the packets
-entering by the tier's bridge. A fourth chain holds the accepts of single containers, keyed by MAC
-address, and every tier's chain goes through it first. Every script is POSIX ``sh`` and ends at its
-first failing command with that command's error on stderr.
+Each tier has a chain of its own, which the packets entering by the tier's bridge meet on both of
+their paths: the engine's ``DOCKER-USER`` chain jumps to it for those the engine host forwards, and
+``INPUT`` for those addressed to the engine host itself. A fourth chain holds the accepts of single
+containers, keyed by MAC address, and every tier's chain goes through it first. Every script is POSIX
+``sh`` and ends at its first failing command with that command's error on stderr.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from tai42_sandbox_docker.tier_networks import TIER_NETWORKS
 type IpVersion = Literal[4, 6]
 
 _ENGINE_CHAIN = "DOCKER-USER"
+# The chains a session's packets enter the engine host's filter by: forwarded, and addressed to the host.
+_ENTRY_CHAINS = (_ENGINE_CHAIN, "INPUT")
 OWN_CHAIN = "TAI-SBX-OWN"
 TIER_CHAINS: dict[SandboxNetwork, str] = {
     "none": "TAI-SBX-NONE",
@@ -30,9 +33,11 @@ TIER_CHAINS: dict[SandboxNetwork, str] = {
 
 _COMMANDS: dict[IpVersion, str] = {4: "iptables", 6: "ip6tables"}
 
-# The rule of ``DOCKER-USER`` that reaches each tier's chain.
+# The rule of each entry chain that reaches each tier's chain.
 _JUMPS: tuple[tuple[str, ...], ...] = tuple(
-    (_ENGINE_CHAIN, "-i", TIER_NETWORKS[tier].bridge, "-j", chain) for tier, chain in TIER_CHAINS.items()
+    (entry, "-i", TIER_NETWORKS[tier].bridge, "-j", chain)
+    for entry in _ENTRY_CHAINS
+    for tier, chain in TIER_CHAINS.items()
 )
 
 # ``backend`` names the variant of a command whose table holds the engine's chain: the engine
@@ -76,9 +81,10 @@ def _select_backend(ip_version: IpVersion) -> str:
     return f"command=$(backend {_COMMANDS[ip_version]})\n"
 
 
-# Prints the engine's chain of each IP version, for :func:`jumps_stand`; it writes nothing.
+# Prints the entry chains of each IP version, for :func:`jumps_stand`; it writes nothing.
 JUMPS_SCRIPT = _PRELUDE + f"echo {_FAMILY_SEPARATOR}\n".join(
-    _select_backend(ip_version) + f'"$command" -w -S {_ENGINE_CHAIN}\n' for ip_version in _COMMANDS
+    _select_backend(ip_version) + "".join(f'"$command" -w -S {entry}\n' for entry in _ENTRY_CHAINS)
+    for ip_version in _COMMANDS
 )
 
 

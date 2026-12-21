@@ -2,11 +2,9 @@
 
 import asyncio
 import inspect
-import time
 from typing import Any
 
 import pytest
-import tai42_kit.utils.data.jq_util as jq_util
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.template import TemplatedText
 from tai42_kit.settings import reset_all_settings
@@ -244,10 +242,7 @@ def test_pathological_jq_expression_surfaces_timeout_through_chain(bind_fake_app
     monkeypatch.setenv("JQ_TIMEOUT_SECONDS", "0.2")
     reset_all_settings()
     try:
-        # A first evaluation starts the compute pool, so the timed call measures the budget alone.
-        assert asyncio.run(jq_util.run_jq_first(".", 1)) == 1
-        start = time.monotonic()
-        with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
+        with pytest.raises(JqBudgetExceededError, match=r"exceeded 0\.2s \(JQ_TIMEOUT_SECONDS\)"):
             asyncio.run(
                 execute_chain(
                     tool_name="source",
@@ -256,7 +251,6 @@ def test_pathological_jq_expression_surfaces_timeout_through_chain(bind_fake_app
                     next_tool_name="sink",
                 )
             )
-        assert time.monotonic() - start < 1.0
     finally:
         reset_all_settings()
 

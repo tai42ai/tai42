@@ -172,8 +172,8 @@ untags the image and removes the layers nothing else holds.
 - **Own-volumes isolation invariant.** A session container mounts ONLY its own
   workspace and home volumes — never the engine client-certs volume, never a host
   path — so a session can never read the mTLS client identity that speaks the
-  control API. Where a session can reach the control API, as at its network's gateway on a
-  stock engine, that identity, which no session holds, is what keeps it closed.
+  control API. Where a session's tier reaches the engine's address the control API listens on,
+  that identity, which no session holds, is what keeps it closed.
 - **Three tier networks.** The provider creates three bridge networks on the engine,
   `tai-sbx-none`, `tai-sbx-internal` and `tai-sbx-egress`, with the fixed bridge interfaces
   `tai-sbx-none0`, `tai-sbx-int0` and `tai-sbx-egr0`. A session joins its tier's network and
@@ -182,9 +182,10 @@ untags the image and removes the layers nothing else holds.
 - **The provider's filter.** The provider programs the engine's packet filter itself, through
   the netfilter helper: a one-shot container of `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's
   own network namespace, run as root with `NET_ADMIN` added and removed after its run. It owns
-  one chain per tier, reached from `DOCKER-USER` by the tier's bridge, so a chain sees only
-  traffic a session starts. Every tier reaches the engine's resolvers on port 53 and the
-  deployment's engine hosts. Past them, `none` reaches nothing; `internal` reaches the networks
+  one chain per tier, reached by the tier's bridge from `DOCKER-USER` and from `INPUT`, so a
+  chain sees only traffic a session starts and holds what it sends through the engine host and
+  to the engine host's own addresses alike. Every tier reaches the engine's resolvers on port 53
+  and the deployment's engine hosts. Past them, `none` reaches nothing; `internal` reaches the networks
   `TAI_SANDBOX_INTERNAL_CIDRS` names and nothing else, so the engine must sit on those networks;
   `egress` reaches no private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `169.254.0.0/16` with the cloud metadata endpoint, `fc00::/7`, `fe80::/10`) and the public

@@ -23,7 +23,6 @@ from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.settings.cache_registry import reset_all_settings
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
-from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
 from tai42_kit.utils.schedule_subject import (
@@ -225,11 +224,10 @@ async def test_callback_jq_eval_is_timeout_bounded(bound_app, monkeypatch) -> No
     monkeypatch.setenv("JQ_TIMEOUT_SECONDS", "0.2")
     reset_all_settings()
     try:
-        assert await run_jq_first(".ok", {"ok": True}) is True
         callback = CallbackSchema(
             condition=TemplatedText(content="last(range(1e18))"), expr=TemplatedText(content="{x: .value}"), tool="next"
         )
-        with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
+        with pytest.raises(JqBudgetExceededError, match=r"exceeded 0\.2s \(JQ_TIMEOUT_SECONDS\)"):
             await callback_execution({"ok": True, "value": 5}, callback, settings=_SETTINGS)
     finally:
         reset_all_settings()

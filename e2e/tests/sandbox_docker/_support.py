@@ -222,18 +222,8 @@ async def reaches(session: SandboxSession, endpoint: Endpoint) -> bool:
     return result.exit_code == 0
 
 
-async def http_over_tcp(session: SandboxSession, host: str, port: int, path: str) -> str:
-    """The raw response text of a plaintext HTTP request to ``host:port`` from inside ``session``."""
-    request = f"GET {path} HTTP/1.0\r\nHost: sandbox\r\n\r\n".encode()
-    result = await session.exec(
-        ["nc", "-w", str(_DIAL_SECONDS), host, str(port)], stdin=request, timeout_seconds=_DIAL_SECONDS + 20
-    )
-    return result.stdout
-
-
 async def default_gateway(session: SandboxSession) -> str:
-    """The session's default-route gateway address — the inner-bridge gateway the
-    dind engine's control API is reachable at from an inner container."""
+    """The session's default-route gateway address: the engine's own address on the session's network."""
     result = await session.exec(["ip", "route", "show", "default"], stdin=b"", timeout_seconds=25)
     for line in result.stdout.splitlines():
         parts = line.split()
@@ -343,7 +333,6 @@ __all__ = [
     "environment_tag",
     "filter_stands",
     "home_volume_name",
-    "http_over_tcp",
     "label_filter",
     "mac_address_of",
     "open_sandbox",

@@ -160,8 +160,9 @@ cache's hit; a failed build raises with its last output lines.
   joins its tier's alone and resolves through the engine's embedded resolver.
 - The provider's own packet filter, programmed by the netfilter helper (a one-shot container of
   `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): one chain per tier,
-  reached from `DOCKER-USER` by the tier's bridge. Every tier reaches the engine's resolvers and
-  the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
+  reached by the tier's bridge from `DOCKER-USER` and from `INPUT`, so it holds what a session
+  sends through the engine host and to the engine host's own addresses alike. Every tier reaches
+  the engine's resolvers and the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
   names; `egress` no private range and the public internet, or only `TAI_SANDBOX_EGRESS_ALLOW`'s
   addresses. A reload rewrites the chains in one transaction per address family and reaches
   running sessions at once; a reload whose helper run fails ends every running session.

@@ -41,6 +41,8 @@ _LISTED_REACH = ReachPolicy(
 _JUMPS_LISTING = (
     "-N DOCKER-USER\n-A DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE\n-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n"
     "-A DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
+    "-P INPUT ACCEPT\n-A INPUT -i tai-sbx-none0 -j TAI-SBX-NONE\n-A INPUT -i tai-sbx-int0 -j TAI-SBX-INT\n"
+    "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
 )
 
 
