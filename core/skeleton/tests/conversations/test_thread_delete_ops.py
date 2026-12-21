@@ -31,9 +31,6 @@ from .conftest import (
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
 
-# No database is configured, so no states store either: each delete's state step forgets nothing.
-pytestmark = pytest.mark.usefixtures("no_database")
-
 
 async def _seed_accepted(*, message_id: str, route_name: str, thread_id: str) -> None:
     """One ``accepted`` intake record holding a live intake lease — a turn in flight."""
@@ -582,6 +579,7 @@ async def test_delete_person_cascade_cancels_a_parked_ask(
     await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=PERSON_THREAD)
 
 
+@pytest.mark.usefixtures("no_database")
 async def test_a_person_of_a_tool_route_is_erased_on_a_deployment_with_no_database(
     wired, record_redis, checkpoint_saver
 ):
