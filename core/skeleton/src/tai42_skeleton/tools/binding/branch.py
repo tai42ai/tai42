@@ -19,6 +19,7 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.call_connection import declare_connection_argument
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
@@ -420,17 +421,16 @@ class _BranchBindingMixin(_ToolBindingBase):
     def _branch_base_callable(self, tool_obj: Tool) -> Callable[..., Any]:
         """The callable an extension branch wraps when the bound base is a prebuilt Tool object.
 
-        A ``FunctionTool`` exposes its real ``fn`` directly. A ``TransformedTool`` has no plain
+        A ``FunctionTool`` exposes its real ``fn`` directly. A ``PresetTool`` has no plain
         callable (its ``fn`` takes one opaque ``**kwargs`` and returns a ``ToolResult``), so a
         branch wraps its typed runner (:func:`transformed_tool_runner`): it presents the
-        transformed tool's arguments and runs the transformed tool itself, so a branch call gets
-        what a call of the tool gets. Anything else has no branchable body and raises loudly.
+        preset's arguments and runs the preset itself, so a branch call gets what a call of the
+        preset gets. Anything else has no branchable body and raises loudly.
         """
         if isinstance(tool_obj, FunctionTool):
             return tool_obj.fn
-        if isinstance(tool_obj, TransformedTool):
+        if isinstance(tool_obj, PresetTool):
             return transformed_tool_runner(tool_obj, lambda: self._fast_mcp)
         raise TypeError(
-            f"cannot branch-bind {type(tool_obj).__name__} {tool_obj.name!r}: "
-            "expected a FunctionTool or TransformedTool"
+            f"cannot branch-bind {type(tool_obj).__name__} {tool_obj.name!r}: expected a FunctionTool or PresetTool"
         )

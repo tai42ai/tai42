@@ -22,6 +22,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.presets.bind import deep_merge, preset_bind
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
 from .._fakes.template_renderer import FakeTemplateRenderer
 from ._bind_app_fakes import OneToolTools
@@ -174,7 +175,7 @@ async def test_baked_kwarg_is_fixed_and_rejected_when_passed():
     ok = await tool.run({"city": "paris"})
     assert ok.structured_content == {"result": "paris:imperial"}
     # ...and a caller that passes the baked key is REJECTED, never overriding it.
-    with pytest.raises(TypeError):
+    with pytest.raises(ToolArgumentsRefusedError, match="unknown field units"):
         await tool.run({"city": "paris", "units": "metric"})
 
 
@@ -184,7 +185,6 @@ async def test_the_branch_runner_binds_positional_through_its_presented_signatur
     # signature (1->a, 3->c), never onto the hidden baked slot; the runner awaits the
     # preset's own run, which applies the baked constant.
     from fastmcp import FastMCP
-    from fastmcp.tools.tool_transform import TransformedTool
 
     from tai42_skeleton.tools.binding.transformed_run import transformed_tool_runner
 
@@ -194,8 +194,7 @@ async def test_the_branch_runner_binds_positional_through_its_presented_signatur
 
     tool = await preset_bind(_app(Tool.from_function(base, name="base")), "base", {"b": 99}, name="baked")
     server = FastMCP("runner")
-    # ``preset_bind`` returns a ``TransformedTool`` at runtime (typed as ``Tool``).
-    runner = transformed_tool_runner(cast(TransformedTool, tool), lambda: server)
+    runner = transformed_tool_runner(tool, lambda: server)
 
     assert list(inspect.signature(runner).parameters) == ["a", "c"]
     assert await runner(1, 3) == {"a": 1, "b": 99, "c": 3}

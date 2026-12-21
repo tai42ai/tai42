@@ -78,7 +78,7 @@ from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
-from tai42_skeleton.tools.reveal_gate import secret_was_revealed
+from tai42_skeleton.tools.secret_reveal import secret_was_revealed
 from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 logger = logging.getLogger(__name__)

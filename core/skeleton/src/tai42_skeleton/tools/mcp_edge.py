@@ -32,7 +32,7 @@ from tai42_kit.interactions.park_marker import (
 )
 
 from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
-from tai42_skeleton.tools.binding.transformed_run import refuse_unpresented_arguments
+from tai42_skeleton.tools.binding.preset_tool import refuse_unpresented_arguments
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
 from tai42_skeleton.tools.run_value import (
     UnencodableLeafError,
@@ -166,8 +166,10 @@ class _McpToolCall:
         """Whether ``result`` carries a park marker in its structured content."""
         return carries_park_marker(getattr(result, "structured_content", None))
 
-    async def settle(self, scope: DispatchScope, result: Any) -> None:
-        """Refuse a result the wire cannot encode, else record it on ``scope``: a park or the reduced output.
+    async def settle(self, scope: DispatchScope, result: Any) -> Any:
+        """Refuse a result the wire cannot encode, else record it on ``scope`` and return it.
+
+        A park is recorded as one, any other result as its reduced output.
 
         A lone UTF-16 surrogate in the structured content or in any content block's JSON-reduced
         form is refused BEFORE fastmcp serializes the ``ToolResult``, so the call answers a loud,
@@ -194,6 +196,7 @@ class _McpToolCall:
             # binding's update jq runs over the same value the in-process door observes (its raw
             # return); the wrapper carries no tool field and is not even JSON-serializable.
             scope.observe(_tool_result_value(result))
+        return result
 
 
 class McpToolEdgeMiddleware(Middleware):

@@ -7,9 +7,8 @@ the execution-identity gate, the retry, the undeclared-park refusal) in the hand
 argument validation, park detection, what the handle hands of the result
 (:mod:`~tai42_skeleton.tools.binding.client_result`), and the seam's refusal of the call and the
 tool's own failure as a model-visible :class:`~tai42_contract.tools.ClientToolError`; every other
-error, the ask park seam's caller-ask refusal among them, propagates raw. A transformed tool runs
-its own transform, which validates its arguments. The adaptation to any one engine's tool type
-lives with that engine.
+error, the ask park seam's caller-ask refusal among them, propagates raw. A preset's body refuses
+its arguments itself. The adaptation to any one engine's tool type lives with that engine.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import TransformedTool
 from fastmcp.utilities.types import get_cached_typeadapter
 from makefun import create_function
 from pydantic import ValidationError
@@ -42,13 +40,15 @@ from tai42_skeleton.operations.errors import ForbiddenError, PermissionDeniedErr
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
-from tai42_skeleton.tools.binding.client_result import handed_function_result, handed_transformed_result
+from tai42_skeleton.tools.binding.client_result import handed_result
 from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError, UnknownToolError
+from tai42_skeleton.tools.binding.in_process_run import in_process_body, run_preset_stages
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.schema import _resolved_signature
-from tai42_skeleton.tools.binding.transformed_run import TransformedRun, run_transformed_tool_with_result
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_return_value
 from tai42_skeleton.tools.tool_errors import tool_error_words
 
 logger = logging.getLogger(__name__)
@@ -140,12 +140,12 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
 class _ClientToolCall:
     """One client-tool handle's call in the handle's own form, as the ``run_tool`` seam dispatches it.
 
-    Remembers the body's own last failure, so the handle maps that failure — and nothing of the
-    seam around it (the gate, the identity gate, validation, the park refusal) — to a model-visible
-    tool error once the seam's retry has spent its attempts; and what the handle hands of the run
-    that settled, :attr:`handed`. An undeclared park and the ask park seam's caller-ask refusal
-    (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the body are no failure of
-    its own: both propagate raw.
+    Remembers the tool's own last failure, its body's or its output stage's, so the handle maps that
+    failure — and nothing of the seam around it (the gate, the identity gate, validation, the park
+    refusal) — to a model-visible tool error once the seam's retry has spent its attempts; and what
+    the handle hands of the run that settled, :attr:`handed`. An undeclared park and the ask park
+    seam's caller-ask refusal (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the
+    body are no failure of its own: both propagate raw.
     """
 
     def __init__(self, binding: _ClientToolsMixin, tool_obj: Tool, bound_run: _ClientBody) -> None:
@@ -154,7 +154,6 @@ class _ClientToolCall:
         self._tool_obj = tool_obj
         self._bound_run = bound_run
         self._run = bound_run
-        self._made: Any = None
         self.body_failure: Exception | None = None
         self.handed: Any = None
 
@@ -175,43 +174,50 @@ class _ClientToolCall:
         self._run = run
         kwargs = await run.prepare(arguments)
         try:
-            made = await run.body(kwargs)
+            return await run.body(kwargs)
         except (UndeclaredPauseError, CallerAskNoLanding):
             # An undeclared park refused by a dispatch inside the body is a registration fault, and the
             # ask park seam's caller-ask refusal ends the run that asked: each propagates raw, never as
             # a tool error the model could route around.
             raise
         except Exception as exc:
-            # A transformed tool's own run refuses its arguments; one of another tool is a call the body made.
+            # A preset's body refuses its arguments; one of another tool is a call the body made.
             if not (isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == self._tool_obj.name):
                 self.body_failure = exc
             raise
-        self._made = made
-        return run.value(made)
 
     def parked(self, result: Any) -> bool:
         """Whether ``result`` is one of the contract's park signals."""
         return isinstance(result, ParkSignal)
 
-    async def settle(self, scope: DispatchScope, result: Any) -> None:
-        """Make what the handle hands of the run, refusing what it cannot hand, then record ``result`` on ``scope``."""
-        if not self.parked(result):
-            self.handed = self._run.hand(self._made)
-        scope.observe(result)
+    async def settle(self, scope: DispatchScope, result: Any) -> Any:
+        """Make the run's value of the body's return ``result`` and what the handle hands of it; record and return it.
+
+        A value no JSON encoder can render, and a result the handle cannot hand, is refused as a tool error.
+        """
+        tool = self._run.tool
+        try:
+            value = tool_return_value(tool.name, result)
+        except ToolResultEncodingError as exc:
+            raise ClientToolError(tool.name, str(exc)) from exc
+        try:
+            value = await run_preset_stages(tool, result, value)
+        except Exception as exc:
+            self.body_failure = exc
+            raise
+        if not self.parked(value):
+            self.handed = handed_result(tool, result, value)
+        scope.observe(value)
+        return value
 
 
 @dataclass(frozen=True)
 class _ClientBody:
-    """A client tool's run.
+    """The run of the client tool ``tool``: ``prepare`` validates the supplied arguments, ``body`` runs it on them."""
 
-    ``prepare`` validates the supplied arguments and ``body`` runs the tool on them; of what the body
-    made, ``value`` reads the run's value, the ``run_tool`` seam's, and ``hand`` what the handle hands.
-    """
-
+    tool: Tool
     prepare: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     body: Callable[[dict[str, Any]], Awaitable[Any]]
-    value: Callable[[Any], Any]
-    hand: Callable[[Any], Any]
 
 
 class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
@@ -275,42 +281,23 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
         return call
 
     def _client_body(self, tool_obj: Tool) -> _ClientBody:
-        """The run of ``tool_obj``: its argument validation, its body, its value and what the handle hands.
+        """The run of ``tool_obj``: a function's as :func:`_function_client_body` says, a preset's its body in process.
 
-        A ``FunctionTool`` runs as :func:`_function_client_body` says, a ``TransformedTool`` as
-        :func:`_transformed_client_body` says. Anything else raises loudly.
+        A preset's body refuses the arguments it does not take. Anything else raises loudly.
         """
         fastmcp = self._app.fastmcp
-        if isinstance(tool_obj, TransformedTool):
-            return _transformed_client_body(fastmcp, tool_obj)
+        if isinstance(tool_obj, PresetTool):
+            return _ClientBody(tool_obj, prepare=_unchanged, body=in_process_body(tool_obj.name, tool_obj, fastmcp))
         if not isinstance(tool_obj, FunctionTool):
             raise TypeError(
                 f"cannot bind {type(tool_obj).__name__} {tool_obj.name!r} as a client tool: "
-                "expected a FunctionTool or TransformedTool"
+                "expected a FunctionTool or PresetTool"
             )
         return _function_client_body(fastmcp, tool_obj)
 
 
-def _transformed_client_body(fastmcp: FastMCP, tool: TransformedTool) -> _ClientBody:
-    """The run of the transformed ``tool``: through :func:`run_transformed_tool_with_result`.
-
-    Its own transform is the one validator of its arguments; the handle hands what
-    :func:`handed_transformed_result` makes of the run.
-    """
-
-    async def keep(supplied: dict[str, Any]) -> dict[str, Any]:
-        return supplied
-
-    async def run_transformed(kwargs: dict[str, Any]) -> TransformedRun:
-        return await run_transformed_tool_with_result(fastmcp, tool, kwargs)
-
-    def transformed_value(made: TransformedRun) -> Any:
-        return made.value
-
-    def hand_transformed(made: TransformedRun) -> Any:
-        return handed_transformed_result(tool.name, made)
-
-    return _ClientBody(prepare=keep, body=run_transformed, value=transformed_value, hand=hand_transformed)
+async def _unchanged(supplied: dict[str, Any]) -> dict[str, Any]:
+    return supplied
 
 
 def _function_client_body(fastmcp: FastMCP, tool: FunctionTool) -> _ClientBody:
@@ -318,8 +305,7 @@ def _function_client_body(fastmcp: FastMCP, tool: FunctionTool) -> _ClientBody:
 
     The arguments validate against the real user parameters and the injected ones resolve at call
     time; the body runs under ``bridge_context`` so an injected ``ctx.elicit()`` /
-    ``ctx.sample()`` resolves through the platform bridges. The run's value is the body's return;
-    the handle hands what :func:`handed_function_result` makes of it.
+    ``ctx.sample()`` resolves through the platform bridges.
     """
     target = without_injected_parameters(tool.fn)
     tool_name = tool.name
@@ -331,10 +317,4 @@ def _function_client_body(fastmcp: FastMCP, tool: FunctionTool) -> _ClientBody:
         with bridge_context(fastmcp):
             return await _invoke_tool_body(target, kwargs)
 
-    def function_value(made: Any) -> Any:
-        return made
-
-    def hand_function(made: Any) -> Any:
-        return handed_function_result(tool, made)
-
-    return _ClientBody(prepare=validate, body=run_function, value=function_value, hand=hand_function)
+    return _ClientBody(tool, prepare=validate, body=run_function)

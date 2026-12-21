@@ -3,8 +3,8 @@
 The seam gates, admits, scopes, authorizes and retries every dispatch, whichever door makes it; a
 door whose wire carries the call and its result in a form of its own — the MCP ``tools/call``
 edge, the client-tool handle an in-process agent invokes — hands the seam a :class:`DoorCall`:
-how the body is invoked once, whether its result is a park signal, and how the result is read into
-the dispatch scope.
+how the body is invoked once, whether its result is a park signal, and what the call answers of the
+result and records on the dispatch scope.
 """
 
 from __future__ import annotations
@@ -29,6 +29,6 @@ class DoorCall(Protocol):
         """Whether ``result`` is a park signal in the door's form."""
         ...
 
-    async def settle(self, scope: DispatchScope, result: Any) -> None:
-        """Refuse a result the door cannot deliver, else record it on ``scope``."""
+    async def settle(self, scope: DispatchScope, result: Any) -> Any:
+        """Refuse a result the door cannot deliver, else record it on ``scope`` and return what the call answers."""
         ...

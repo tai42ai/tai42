@@ -21,8 +21,8 @@ from tai42_skeleton.runs.nested_calls import (
 from tai42_skeleton.runs.recorded_values import failure_text
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts, recorded_by_its_caller
 from tai42_skeleton.tools.door_run import outermost_run
-from tai42_skeleton.tools.reveal_gate import secret_was_revealed
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_return_value
+from tai42_skeleton.tools.secret_reveal import secret_was_revealed
 from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 

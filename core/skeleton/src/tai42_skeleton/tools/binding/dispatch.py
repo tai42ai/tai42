@@ -1,34 +1,24 @@
 """The one ``run_tool`` seam every tool call goes through — dispatch gate, dispatch scope, retry, and the call."""
 
-import inspect
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import Any
 
-from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.base import Tool
-from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import TransformedTool
-from fastmcp.utilities.types import get_cached_typeadapter
-from pydantic import ValidationError
 from tai42_contract.connectors.call import bound_call_connection
 from tai42_contract.interactions import ParkSignal
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.runs.connections_used import note_connection_used
-from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
-from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall
+from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.transformed_run import TransformedRun, run_transformed_tool_with_result
-from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
 from tai42_skeleton.tools.nested_call import recording_a_nested_call
 from tai42_skeleton.tools.retry import dispatch_with_retry
-from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_return_value
 
 
 class _DispatchMixin(_ResolutionMixin):
@@ -152,8 +142,7 @@ class _DispatchMixin(_ResolutionMixin):
             key, policy, lambda: door_call.invoke(arguments), on_attempt=scope.note_attempt
         )
         await self._refuse_an_undeclared_park(key, parked=door_call.parked(result))
-        await door_call.settle(scope, result)
-        return result
+        return await door_call.settle(scope, result)
 
     async def _run_in_process(
         self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, offload_sync: bool, scope: DispatchScope
@@ -163,12 +152,10 @@ class _DispatchMixin(_ResolutionMixin):
         The run's value is reduced and refused when no JSON encoder can render it (a lone UTF-16
         surrogate, a leaf the reduction cannot render) inside :meth:`_dispatch_tool`, so the
         innermost tool that produced the bad leaf is named (a nested dispatch raises before its
-        parent re-walks). A leaf a transformed tool's own reduction cannot render is named here.
-        The raise unwinds the scope before ``observe``, so no state binding update applies and the
-        row records the failure.
+        parent re-walks). The raise unwinds the scope before ``observe``, so no state binding
+        update applies and the row records the failure.
         """
-        with naming_unencodable_leaf(key):
-            result = await self._dispatch_tool(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
+        result = await self._dispatch_tool(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
         await self._refuse_an_undeclared_park(key, parked=isinstance(result, ParkSignal))
         scope.observe(result)
         return result
@@ -196,70 +183,10 @@ class _DispatchMixin(_ResolutionMixin):
         the resolution in :meth:`run_tool`, which runs ONCE per dispatch: every attempt
         re-fires the same resolved target.
 
-        Returns the run's value, made of the answer once the attempts are over, so its refusal fails no
-        attempt: a callable's return, and a transformed tool's value its run left unreduced, reduced
-        and checked by :func:`tool_return_value`; a value its run reduced, checked by
-        :func:`refuse_unencodable`.
+        Returns the run's value, made of the body's return once the attempts are over
+        (:func:`in_process_answer`), so its refusal fails no attempt.
         """
         retry_policy = self._retry_policy_for(key, mcp_tool)
-        if isinstance(mcp_tool, TransformedTool):
-            # A prebuilt transformed tool (e.g. a preset) has no plain callable to
-            # validate against: its typed contract lives on the object, so it runs
-            # through its own schema-validating ``run``.
-            fastmcp = self._app.fastmcp
-
-            async def run_transformed_attempt() -> TransformedRun:
-                return await run_transformed_tool_with_result(fastmcp, mcp_tool, arguments)
-
-            run = await dispatch_with_retry(key, retry_policy, run_transformed_attempt, on_attempt=scope.note_attempt)
-            if not run.reduced:
-                return tool_return_value(key, run.value)
-            refuse_unencodable(key, run.value)
-            return run.value
-        if not isinstance(mcp_tool, FunctionTool):
-            raise RuntimeError(f"Tool {key!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-
-        # ``without_injected_parameters`` strips the fastmcp Context / ``Depends``
-        # params from the signature AND, when called, resolves and injects them
-        # before invoking ``fn``. Validation runs against that stripped signature,
-        # and invocation goes through this same wrapper — calling the raw ``fn``
-        # would bypass injection (a ctx tool raises TypeError; a Depends tool
-        # receives the unresolved sentinel object).
-        resolved_fn = without_injected_parameters(mcp_tool.fn)
-        # A coroutine tool runs on the loop and is never offloaded: its author keeps CPU
-        # work off the loop through ``tai42_app.compute``. Only a sync callable is
-        # offloaded, and only when the caller opted in. ``iscoroutinefunction`` tracks the
-        # wrapped async-ness through ``without_injected_parameters``.
-        offload = offload_sync and not inspect.iscoroutinefunction(resolved_fn)
-
-        # A stable per-(resolved_fn, offload) wrapper: fastmcp caches
-        # ``resolved_fn``, so this reuses one makefun wrapper across calls and
-        # ``get_cached_typeadapter`` below hits its process-global LRU instead of
-        # thrashing it with a per-call throwaway.
-        safe_wrapper = _validation_wrapper(resolved_fn, offload)
-
-        async def run_validated_adapter(args):
-            type_adapter = get_cached_typeadapter(safe_wrapper)
-            # The wrapper is async, so the validation alone runs here and the body under the await below.
-            try:
-                result = type_adapter.validate_python(args)
-            except ValidationError as exc:
-                raise arguments_refused(key, inspect.signature(safe_wrapper), args, exc) from exc
-            if inspect.isawaitable(result):
-                return await result
-            return result
-
-        async def run_function_attempt() -> Any:
-            # In-process Context bridge: this invocation has no connected client, so
-            # an injected ``ctx.elicit()`` routes to the interactions ``ask``
-            # waiter and ``ctx.sample()`` falls back to the platform LLM. The bridge
-            # no-ops when a live request context is already active, so a capable
-            # client still resolves in-client. ``asyncio.to_thread`` copies
-            # contextvars into the offload thread, so the pushed context reaches the
-            # sync path too.
-            with bridge_context(self._app.fastmcp):
-                return await run_validated_adapter(arguments)
-
-        return tool_return_value(
-            key, await dispatch_with_retry(key, retry_policy, run_function_attempt, on_attempt=scope.note_attempt)
-        )
+        body = in_process_body(key, mcp_tool, self._app.fastmcp, offload_sync=offload_sync)
+        returned = await dispatch_with_retry(key, retry_policy, lambda: body(arguments), on_attempt=scope.note_attempt)
+        return await in_process_answer(key, mcp_tool, returned)

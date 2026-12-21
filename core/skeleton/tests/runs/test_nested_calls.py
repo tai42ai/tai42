@@ -37,8 +37,8 @@ from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.binding import dispatch as dispatch_module
 from tai42_skeleton.tools.binding.errors import UnknownToolError
-from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
+from tai42_skeleton.tools.secret_reveal import note_secret_reveal
 
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .._fakes.scripted_chat import answer, call
@@ -518,6 +518,20 @@ async def test_a_preset_whose_tool_s_secret_bearing_return_cannot_be_encoded_end
             await handle.invoke(arguments)
         assert str(handed.value) == refusal
         assert runs_of_the_body == [1, 1]
+
+
+async def test_an_agent_s_call_of_a_preset_records_the_value_its_output_stage_made(platform: _Platform) -> None:
+    @platform.app.tools.tool(force=True)
+    async def asks_an_agent_tool() -> Any:
+        """Call the preset as an agent engine does."""
+        [handle] = await platform.app.tools.get_client_tools(["mapped_preset"])
+        return await handle.invoke({})
+
+    fixed = {"payload": {"k": "v"}}
+    await platform.app.preset_manager.register("mapped_preset", "echo", fixed, [], "The k of it", output_map=".k")
+    assert await platform.app.tools.run_tool("asks_an_agent_tool", {}) == "v"
+    [entry] = platform.calls
+    assert (entry["name"], entry["result"]) == ("mapped_preset", "v")
 
 
 async def test_a_call_naming_no_tool_is_an_entry_with_its_name_as_a_failure_s_text_is_recorded(

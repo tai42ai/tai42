@@ -826,10 +826,10 @@ def test_get_client_tools_unknown_name_raises():
 
 def test_get_client_tools_non_branchable_tool_raises():
     a = _fresh()
-    # A tool that is neither a FunctionTool nor a TransformedTool has no callable
+    # A tool that is neither a FunctionTool nor a PresetTool has no callable
     # body to branch/expose, so resolving its client runnable raises loudly.
     a._tool_binding.get_tools = AsyncMock(return_value={"t": MagicMock()})
-    with pytest.raises(TypeError, match="as a client tool: expected a FunctionTool or TransformedTool"):
+    with pytest.raises(TypeError, match="as a client tool: expected a FunctionTool or PresetTool"):
         asyncio.run(a.tools.get_client_tools())
 
 

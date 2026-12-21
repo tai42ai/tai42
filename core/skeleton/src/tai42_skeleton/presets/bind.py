@@ -1,7 +1,7 @@
 """The preset bind kernel — the single point every preset builds its live tool through.
 
-``preset_bind`` transforms a base tool into a new named tool via ONE FastMCP
-``Tool.from_tool`` call: each ``fixed_kwargs`` key is baked as a HIDDEN, FIXED
+``preset_bind`` transforms a base tool into a new named
+:class:`~tai42_skeleton.tools.binding.preset_tool.PresetTool`: each ``fixed_kwargs`` key is baked as a HIDDEN, FIXED
 constant (``ArgTransform(hide=True, default=<value>)`` — removed from the exposed
 input schema, and a caller that passes it is rejected; it cannot be overridden at
 runtime — with ONE exception: when a preset has ``input_schema`` support and bakes
@@ -38,23 +38,27 @@ as stored, and the fixed kwargs are merged over the mapped arguments, never over
 them (:func:`merge_fixed`).
 
 A preset's OUTPUT STAGE is its ``output_map`` (a jq program over the base's result) then
-its ``output_schema`` (an object JSON Schema the stage's result must match), applied by
-:func:`~tai42_skeleton.presets.output_stage.apply_output_stage_live` to every result that
-is neither a park nor an error. The preset advertises the authored ``output_schema`` when one is set, nothing when an
-``output_map`` reshapes the result without one, and the base's own schema otherwise.
+its ``output_schema`` (an object JSON Schema the stage's result must match), applied to
+every result that is neither a park nor an error: in process on the run's value
+(:func:`~tai42_skeleton.tools.binding.in_process_run.run_preset_stages`), and at the MCP edge,
+where fastmcp runs the preset, by its transform. The preset advertises the authored
+``output_schema`` when one is set, nothing when an ``output_map`` reshapes the result without one,
+and the base's own schema otherwise.
 """
 
 from __future__ import annotations
 
 import copy
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
+from fastmcp.tools.base import ToolResult
 from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import ArgTransform, forward, forward_raw
+from fastmcp.tools.tool_transform import ArgTransform, forward_raw
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import SecretValue
 from tai42_contract.template import TemplatedText
@@ -69,8 +73,8 @@ from tai42_skeleton.presets.maps import resolve_preset_maps
 from tai42_skeleton.presets.output_stage import apply_output_stage_live
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
-from tai42_skeleton.tools.binding.transformed_run import SchemaInputTool
 from tai42_skeleton.tools.stage_frames import stage_frame
 
 if TYPE_CHECKING:
@@ -78,6 +82,8 @@ if TYPE_CHECKING:
     from tai42_contract.app import TaiApp
 
 logger = logging.getLogger(__name__)
+
+type _AuthoredArguments = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 async def preset_bind(
@@ -91,14 +97,14 @@ async def preset_bind(
     input_schema: TemplatedText | dict[str, Any] | None = None,
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
-) -> Tool:
+) -> PresetTool:
     """Return a FastMCP tool transform of ``base_tool`` as the new named tool ``name``.
 
     Resolves the base ``Tool`` object (``app.tools.get_tool`` — hence async), then
     builds the transform in one call. Each ``fixed_kwargs`` key becomes a hidden,
     fixed constant; the remaining arguments keep the base tool's typed schema. An
     ``input_map`` builds the arguments from the caller's object validated against the
-    authored ``input_schema`` (:func:`_bind_mapped_input`). Without one, an ``input_schema``
+    authored ``input_schema`` (:func:`_mapped_arguments`). Without one, an ``input_schema``
     makes the exposed tool advertise the AUTHORED schema as its own input contract and routes
     the caller's validated object into the base tool's ``payload_arg`` (the base tool must have
     registered ``PresetInputSchemaSupport``; without it this is a loud error — the mechanism
@@ -145,36 +151,28 @@ async def preset_bind(
     else:
         advertised_output_schema = base.output_schema
 
+    authored: tuple[dict[str, Any], _AuthoredArguments] | None = None
     if input_map_text is not None:
         assert input_schema is not None  # noqa: S101 resolve_preset_maps refuses an input map without one
-        return _bind_mapped_input(
-            base,
-            fixed_kwargs,
-            stored_fixed,
-            name=name,
-            description=description,
-            input_schema=input_schema,
-            input_map=input_map_text,
-            stage=stage,
-            advertised_output_schema=advertised_output_schema,
-        )
-    if input_schema is not None:
-        return _bind_with_input_schema(
-            app,
-            base,
-            base_tool,
-            fixed_kwargs,
-            name=name,
-            description=description,
-            input_schema=input_schema,
-            stage=stage,
-            advertised_output_schema=advertised_output_schema,
-        )
+        authored = input_schema, _mapped_arguments(fixed_kwargs, stored_fixed, name, input_schema, input_map_text)
+    elif input_schema is not None:
+        support = app.presets.input_schema_support(base_tool)
+        if support is None:
+            raise ValueError(
+                f"base tool {base_tool!r} does not accept a preset input_schema "
+                "(no PresetInputSchemaSupport is registered for it)"
+            )
+        authored = input_schema, _payload_arguments(fixed_kwargs, name, input_schema, support.payload_arg)
 
-    transform_args = {key: ArgTransform(hide=True, default=value) for key, value in fixed_kwargs.items()}
-    if stage is not None:
-        return _bind_validated(base, name, description, transform_args, stage, advertised_output_schema)
-    return _bind_plain(base, name, description, transform_args)
+    return _preset_tool(
+        base,
+        name=name,
+        description=description,
+        hidden_constants=fixed_kwargs if authored is None else {},
+        authored=authored,
+        output_schema=advertised_output_schema,
+        stage=stage,
+    )
 
 
 def _hints_of(base: Tool) -> ToolAnnotations | None:
@@ -187,46 +185,47 @@ def _hints_of(base: Tool) -> ToolAnnotations | None:
     return base.annotations.model_copy(update={"title": None})
 
 
-def _bind_plain(base: Tool, name: str, description: str, transform_args: dict[str, ArgTransform]) -> Tool:
-    """Transform ``base`` baking the hidden constants, with NO output stage.
-
-    The plain path (one ``Tool.from_tool``).
-    """
-    return Tool.from_tool(
-        base,
-        name=name,
-        description=description,
-        title=None,
-        annotations=_hints_of(base),
-        transform_args=transform_args,
-    )
-
-
-def _bind_validated(
+def _preset_tool(
     base: Tool,
+    *,
     name: str,
     description: str,
-    transform_args: dict[str, ArgTransform],
-    stage: PresetOutputStage,
-    advertised_output_schema: dict[str, Any] | None,
-) -> Tool:
-    """Transform ``base`` baking the hidden constants and run ``stage`` over every result."""
+    hidden_constants: dict[str, Any],
+    authored: tuple[dict[str, Any], _AuthoredArguments] | None,
+    output_schema: dict[str, Any] | None,
+    stage: PresetOutputStage | None,
+) -> PresetTool:
+    """The live tool of a preset over ``base``.
 
-    async def _apply_stage(**kwargs: Any) -> Any:
+    ``authored`` is the authored input schema with what makes the base's arguments of an object it admits; without
+    one the preset takes the base's own arguments but its ``hidden_constants``.
+    """
+
+    async def at_the_edge(**caller_arguments: Any) -> ToolResult:
+        arguments = await tool.base_arguments(caller_arguments)
+        if stage is None:
+            return await forward_raw(**arguments)
         with stage_frame(stage):
-            result = await forward(**kwargs)
+            result = await forward_raw(**arguments)
         return await apply_output_stage_live(stage, result)
 
-    return Tool.from_tool(
-        base,
-        name=name,
-        description=description,
-        title=None,
-        annotations=_hints_of(base),
-        transform_args=transform_args,
-        output_schema=advertised_output_schema,
-        transform_fn=_apply_stage,
+    tool = cast(
+        PresetTool,
+        PresetTool.from_tool(
+            base,
+            name=name,
+            description=description,
+            title=None,
+            annotations=_hints_of(base),
+            transform_args={key: ArgTransform(hide=True, default=value) for key, value in hidden_constants.items()},
+            output_schema=output_schema,
+            transform_fn=at_the_edge,
+        ),
     )
+    tool.stage = stage
+    if authored is not None:
+        tool.parameters, tool.authored_arguments = authored
+    return tool
 
 
 def merge_fixed(mapped: dict[str, Any], fixed: dict[str, Any], *, preset: str) -> dict[str, Any]:
@@ -260,9 +259,9 @@ def _merge_fixed(mapped: dict[str, Any], fixed: dict[str, Any], *, preset: str, 
 def _validate_caller_object(preset: str, caller_object: dict[str, Any], input_schema: dict[str, Any]) -> None:
     """Validate the caller's object against the authored ``input_schema`` of ``preset``.
 
-    A custom ``transform_fn`` bypasses FastMCP's own argument validation, so a mismatch is
-    re-raised as the refusal of the preset's arguments, reaching the caller unmasked: the place
-    and the rule it breaks, never the value.
+    FastMCP validates no caller against an authored schema, so a mismatch is raised as the
+    refusal of the preset's arguments, reaching the caller unmasked: the place and the rule it
+    breaks, never the value.
     """
     try:
         validate_against_json_schema(caller_object, input_schema, redact_value=True)
@@ -271,29 +270,18 @@ def _validate_caller_object(preset: str, caller_object: dict[str, Any], input_sc
         raise ToolArgumentsRefusedError(preset, refusal) from exc
 
 
-def _bind_mapped_input(
-    base: Tool,
-    fixed_kwargs: dict[str, Any],
-    stored_fixed: dict[str, Any],
-    *,
-    name: str,
-    description: str,
-    input_schema: dict[str, Any],
-    input_map: str,
-    stage: PresetOutputStage | None,
-    advertised_output_schema: dict[str, Any] | None,
-) -> Tool:
-    """Build the exposed tool whose arguments the ``input_map`` makes from the caller's object.
+def _mapped_arguments(
+    fixed_kwargs: dict[str, Any], stored_fixed: dict[str, Any], name: str, input_schema: dict[str, Any], input_map: str
+) -> _AuthoredArguments:
+    """What makes the base's arguments of the caller's object by the ``input_map`` of the preset ``name``.
 
-    The tool advertises the authored ``input_schema``; ``_route`` validates the caller's object
-    against it, runs the map with ``$fixed`` bound to the stored fixed kwargs, merges the fixed
-    kwargs over the mapped arguments (:func:`merge_fixed`) and forwards them under the base's own
-    argument names; the base validates them. The map decides where the caller's data goes, so the
-    base needs no ``PresetInputSchemaSupport``. A ``stage`` runs over the result.
+    The object is validated against ``input_schema``, the map is run with ``$fixed`` bound to the
+    stored fixed kwargs, and the fixed kwargs are merged over the mapped arguments
+    (:func:`merge_fixed`), which the base validates. The map decides where the caller's data goes, so
+    the base needs no ``PresetInputSchemaSupport``.
     """
 
-    async def _route(**kwargs: Any) -> Any:
-        caller_object = dict(kwargs)
+    async def map_arguments(caller_object: dict[str, Any]) -> dict[str, Any]:
         _validate_caller_object(name, caller_object, input_schema)
         try:
             mapped = await run_jq_first(input_map, caller_object, variables={"fixed": stored_fixed})
@@ -306,24 +294,9 @@ def _bind_mapped_input(
                 f"preset {name!r} input map must produce an object of the base tool's arguments, "
                 f"got {type(mapped).__name__}"
             )
-        arguments = merge_fixed(mapped, fixed_kwargs, preset=name)
-        if stage is None:
-            return await forward_raw(**arguments)
-        with stage_frame(stage):
-            result = await forward_raw(**arguments)
-        return await apply_output_stage_live(stage, result)
+        return merge_fixed(mapped, fixed_kwargs, preset=name)
 
-    tool = SchemaInputTool.from_tool(
-        base,
-        name=name,
-        description=description,
-        title=None,
-        annotations=_hints_of(base),
-        output_schema=advertised_output_schema,
-        transform_fn=_route,
-    )
-    tool.parameters = input_schema
-    return tool
+    return map_arguments
 
 
 def deep_merge(baked: dict[str, Any], caller: dict[str, Any]) -> dict[str, Any]:
@@ -383,35 +356,15 @@ def _copy_baked_default(value: Any) -> Any:
     return copy.deepcopy(value)
 
 
-def _bind_with_input_schema(
-    app: TaiApp,
-    base: Tool,
-    base_tool: str,
-    fixed_kwargs: dict[str, Any],
-    *,
-    name: str,
-    description: str,
-    input_schema: dict[str, Any],
-    stage: PresetOutputStage | None,
-    advertised_output_schema: dict[str, Any] | None,
-) -> Tool:
-    """Build the exposed tool whose OWN advertised input schema is the authored ``input_schema``.
+def _payload_arguments(
+    fixed_kwargs: dict[str, Any], name: str, input_schema: dict[str, Any], payload_arg: str
+) -> _AuthoredArguments:
+    """What routes the caller's object, validated against ``input_schema``, into the base's ``payload_arg``.
 
-    Validates the caller's object against it and routes the validated object into the base tool's
-    ``payload_arg``.
-
-    Mechanism only — no base-tool knowledge in the kernel. The base tool must have
-    registered :class:`~tai42_contract.presets.PresetInputSchemaSupport`; a preset giving
-    an ``input_schema`` to a base tool with no support is a LOUD error here (the shared
-    authoring chokepoint rejects it first, but the kernel never silently ignores a schema).
-    A custom ``transform_fn`` bypasses FastMCP's own argument validation (FastMCP validates
-    a caller against ``.parameters`` ONLY for the identity transform, never for a custom
-    fn), so ``_route`` MUST validate the caller's object against the authored schema itself
-    before forwarding — a missing-required, wrong-typed, or ``additionalProperties``-forbidden
-    field is rejected LOUDLY as a caller (client) error, never routed raw into the base tool.
-    The validated object is forwarded to the base under ``payload_arg`` alongside the baked
-    ``fixed_kwargs`` (``forward_raw`` — the base's own arg names, bypassing the identity
-    transform). A ``stage`` runs over the result.
+    Mechanism only — no base-tool knowledge in the kernel. FastMCP validates no caller against an
+    authored schema, so a missing-required, wrong-typed, or ``additionalProperties``-forbidden field
+    is rejected LOUDLY here as a caller (client) error, never routed raw into the base tool. The
+    object is the base's ``payload_arg`` alongside the baked ``fixed_kwargs``.
 
     ONE ``fixed_kwargs`` key is special: the ``payload_arg`` itself. Baking it lets the
     author supply partial DEFAULTS for the payload rather than an absolute constant that
@@ -420,21 +373,9 @@ def _bind_with_input_schema(
     dry-run bake surfaces it as a 400 at save, not on the first call). At call time the
     caller's object deep-merges OVER the baked defaults, caller-wins-per-key
     (:func:`deep_merge`); the merged object — what the base tool actually sees — is what is
-    validated and forwarded. Every OTHER ``fixed_kwargs`` key stays an absolute hidden
+    validated and routed. Every OTHER ``fixed_kwargs`` key stays an absolute hidden
     constant.
     """
-    support = app.presets.input_schema_support(base_tool)
-    if support is None:
-        raise ValueError(
-            f"base tool {base_tool!r} does not accept a preset input_schema "
-            "(no PresetInputSchemaSupport is registered for it)"
-        )
-    payload_arg = support.payload_arg
-
-    # When the preset bakes the PAYLOAD ARG itself, the baked value is a set of partial
-    # DEFAULTS the caller deep-merges over — so it MUST be a JSON object. Reject a non-dict
-    # LOUDLY at bind time: reachable through the authoring dry-run bake, this fails at save
-    # (a 400) rather than deferring an un-mergeable constant to the first call.
     baked_payload_present = payload_arg in fixed_kwargs
     baked_payload_defaults: dict[str, Any] = {}
     if baked_payload_present:
@@ -448,45 +389,25 @@ def _bind_with_input_schema(
             )
         baked_payload_defaults = raw_baked_payload
 
-    async def _route(**kwargs: Any) -> Any:
-        caller_object = dict(kwargs)
+    async def route_payload(caller_object: dict[str, Any]) -> dict[str, Any]:
         # Step 1: validate the caller's OWN object, so a caller mistake surfaces verbatim.
         _validate_caller_object(name, caller_object, input_schema)
-        if baked_payload_present:
-            # The baked payload is a set of DEFAULTS: deep-merge the caller OVER it,
-            # caller-wins-per-key. The merged object is what the base tool actually sees.
-            merged = deep_merge(baked_payload_defaults, caller_object)
-            # Step 2: validate the MERGED object. The caller already cleared step 1, so a
-            # fresh violation here is induced by the preset's baked defaults — attribute it
-            # to the preset by name (the caller's own object alone would have passed).
-            try:
-                validate_against_json_schema(merged, input_schema)
-            except JsonSchemaValidationError as exc:
-                raise FastMCPValidationError(
-                    f"preset {name!r}'s baked payload defaults produce an input that does not "
-                    f"match its input_schema: {exc}"
-                ) from exc
-            # Spread ``fixed_kwargs`` first so the merged value overrides the baked payload
-            # key while EVERY other baked kwarg stays its absolute hidden constant.
-            arguments = {**fixed_kwargs, payload_arg: merged}
-        else:
-            arguments = {payload_arg: caller_object, **fixed_kwargs}
-        if stage is None:
-            return await forward_raw(**arguments)
-        with stage_frame(stage):
-            result = await forward_raw(**arguments)
-        return await apply_output_stage_live(stage, result)
+        if not baked_payload_present:
+            return {payload_arg: caller_object, **fixed_kwargs}
+        # The baked payload is a set of DEFAULTS: deep-merge the caller OVER it,
+        # caller-wins-per-key. The merged object is what the base tool actually sees.
+        merged = deep_merge(baked_payload_defaults, caller_object)
+        # Step 2: validate the MERGED object. The caller already cleared step 1, so a
+        # fresh violation here is induced by the preset's baked defaults — attribute it
+        # to the preset by name (the caller's own object alone would have passed).
+        try:
+            validate_against_json_schema(merged, input_schema)
+        except JsonSchemaValidationError as exc:
+            raise FastMCPValidationError(
+                f"preset {name!r}'s baked payload defaults produce an input that does not match its input_schema: {exc}"
+            ) from exc
+        # Spread ``fixed_kwargs`` first so the merged value overrides the baked payload
+        # key while EVERY other baked kwarg stays its absolute hidden constant.
+        return {**fixed_kwargs, payload_arg: merged}
 
-    tool = SchemaInputTool.from_tool(
-        base,
-        name=name,
-        description=description,
-        title=None,
-        annotations=_hints_of(base),
-        output_schema=advertised_output_schema,
-        transform_fn=_route,
-    )
-    # FastMCP does NOT validate the caller against ``.parameters`` for a custom
-    # transform_fn, so ``_route`` validates the caller's object itself.
-    tool.parameters = input_schema
-    return tool
+    return route_payload

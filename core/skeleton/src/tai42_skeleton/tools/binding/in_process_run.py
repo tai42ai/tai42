@@ -1,0 +1,134 @@
+"""A tool's run in process: the body one attempt runs, and the answer made of its return once the attempts are over.
+
+A preset runs as a direct call of its base does: its body is its base's on the arguments the preset makes of its
+caller's, and its output stage is applied to the reduced return, so what a reduction or a stage refuses fails no
+attempt.
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
+
+from fastmcp import FastMCP
+from fastmcp.server.dependencies import without_injected_parameters
+from fastmcp.tools.base import Tool, ToolResult
+from fastmcp.tools.function_tool import FunctionTool
+from fastmcp.utilities.types import get_cached_typeadapter
+from mcp.types import CallToolResult
+from pydantic import ValidationError
+from tai42_contract.interactions import ParkSignal, RunEnd
+
+from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
+from tai42_skeleton.tools.binding.arguments import _validation_wrapper
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
+from tai42_skeleton.tools.context_bridge import bridge_context
+from tai42_skeleton.tools.run_value import tool_return_value
+from tai42_skeleton.tools.stage_frames import stage_frame
+from tai42_skeleton.tools.tool_errors import staged_value
+
+type InProcessBody = Callable[[Mapping[str, Any]], Awaitable[Any]]
+
+
+def in_process_body(name: str, tool: Tool, fastmcp: FastMCP, *, offload_sync: bool = False) -> InProcessBody:
+    """The body of ``tool``, which a call dispatches as ``name``, as one attempt runs it on the call's arguments.
+
+    With ``offload_sync`` a plain (non-coroutine) function runs on a worker thread.
+    """
+    if isinstance(tool, PresetTool):
+        return _preset_body(tool, in_process_body(name, tool.parent_tool, fastmcp, offload_sync=offload_sync))
+    if not isinstance(tool, FunctionTool):
+        raise RuntimeError(f"Tool {name!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    return _function_body(name, tool, fastmcp, offload_sync=offload_sync)
+
+
+def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
+    """The body of the preset ``tool``: ``base_body`` on the arguments it makes, under the frame of its stage."""
+
+    async def run_preset(arguments: Mapping[str, Any]) -> Any:
+        base_arguments = await tool.base_arguments(arguments)
+        if tool.stage is None:
+            return await base_body(base_arguments)
+        with stage_frame(tool.stage):
+            return await base_body(base_arguments)
+
+    return run_preset
+
+
+def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP, *, offload_sync: bool) -> InProcessBody:
+    """The body of the function ``tool``: its arguments validated, then its ``fn`` run."""
+    # ``without_injected_parameters`` strips the fastmcp Context / ``Depends``
+    # params from the signature AND, when called, resolves and injects them
+    # before invoking ``fn``. Validation runs against that stripped signature,
+    # and invocation goes through this same wrapper — calling the raw ``fn``
+    # would bypass injection (a ctx tool raises TypeError; a Depends tool
+    # receives the unresolved sentinel object).
+    resolved_fn = without_injected_parameters(tool.fn)
+    # A coroutine tool runs on the loop and is never offloaded: its author keeps CPU
+    # work off the loop through ``tai42_app.compute``. Only a sync callable is
+    # offloaded, and only when the caller opted in. ``iscoroutinefunction`` tracks the
+    # wrapped async-ness through ``without_injected_parameters``.
+    offload = offload_sync and not inspect.iscoroutinefunction(resolved_fn)
+
+    # A stable per-(resolved_fn, offload) wrapper: fastmcp caches
+    # ``resolved_fn``, so this reuses one makefun wrapper across calls and
+    # ``get_cached_typeadapter`` below hits its process-global LRU instead of
+    # thrashing it with a per-call throwaway.
+    safe_wrapper = _validation_wrapper(resolved_fn, offload)
+
+    async def run_function(arguments: Mapping[str, Any]) -> Any:
+        # In-process Context bridge: this invocation has no connected client, so
+        # an injected ``ctx.elicit()`` routes to the interactions ``ask``
+        # waiter and ``ctx.sample()`` falls back to the platform LLM. The bridge
+        # no-ops when a live request context is already active, so a capable
+        # client still resolves in-client. ``asyncio.to_thread`` copies
+        # contextvars into the offload thread, so the pushed context reaches the
+        # sync path too.
+        with bridge_context(fastmcp):
+            type_adapter = get_cached_typeadapter(safe_wrapper)
+            # The wrapper is async, so the validation alone runs here and the body under the await below.
+            try:
+                result = type_adapter.validate_python(arguments)
+            except ValidationError as exc:
+                raise arguments_refused(name, inspect.signature(safe_wrapper), arguments, exc) from exc
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    return run_function
+
+
+def _passes_the_stages(returned: Any) -> bool:
+    """Whether a body's return is a park signal, a ``RunEnd`` its own stages shaped, or a failed call's result."""
+    if isinstance(returned, ToolResult):
+        return returned.is_error
+    if isinstance(returned, CallToolResult):
+        return returned.isError
+    return isinstance(returned, ParkSignal | RunEnd)
+
+
+async def run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
+    """``value``, the reduced return of ``tool``'s body, with the stage of each preset ``tool`` is made of applied.
+
+    The innermost preset's stage is first. ``returned`` is the return ``value`` was reduced from, which says what no
+    stage shapes. A refusal raises the tool error of the stage's words.
+    """
+    if _passes_the_stages(returned):
+        return value
+    stages = []
+    while isinstance(tool, PresetTool):
+        if tool.stage is not None:
+            stages.append(tool.stage)
+        tool = tool.parent_tool
+    for stage in reversed(stages):
+        value = await staged_value(stage, value)
+    return value
+
+
+async def in_process_answer(name: str, tool: Tool, returned: Any) -> Any:
+    """What a call of ``tool`` dispatched as ``name`` answers of its body's return: reduced once, then staged."""
+    return await run_preset_stages(tool, returned, tool_return_value(name, returned))
+
+
+__all__ = ["InProcessBody", "in_process_answer", "in_process_body", "run_preset_stages"]

@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import mcp.types
 import pytest
+from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
@@ -24,8 +25,8 @@ from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_skeleton.presets import bind as bind_module
 from tai42_skeleton.presets.bind import merge_fixed, preset_bind
 from tai42_skeleton.presets.maps import PresetMapError
+from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
-from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
 from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_result
 
 from ._bind_app_fakes import OneToolTools
@@ -92,20 +93,13 @@ def _failing_connector() -> Tool:
 
 
 async def _in_process(tool: Tool, arguments: dict[str, Any]) -> Any:
-    """Run ``tool`` the way the in-process dispatch does: armed gate, then the stowed payload or the reduction."""
-    gate = InprocessRevealGate()
-    token = inprocess_reveal_gate.set(gate)
-    try:
-        result = await tool.run(arguments)
-    finally:
-        inprocess_reveal_gate.reset(token)
-    if gate.has_payload:
-        return gate.payload
-    return _tool_result_value(result)
+    """Run ``tool`` the way the in-process dispatch does: its body, then the answer made of its return."""
+    returned = await in_process_body(tool.name, tool, FastMCP("in-process"))(arguments)
+    return await in_process_answer(tool.name, tool, returned)
 
 
 async def _mcp_edge(tool: Tool, arguments: dict[str, Any]) -> mcp.types.CallToolResult:
-    """Run ``tool`` the way the MCP edge does: no gate, the result turned into the wire ``CallToolResult``."""
+    """Run ``tool`` the way the MCP edge does: the result turned into the wire ``CallToolResult``."""
     reply = (await tool.run(arguments)).to_mcp_result()
     if isinstance(reply, mcp.types.CallToolResult):
         return reply

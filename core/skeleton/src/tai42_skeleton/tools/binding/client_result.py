@@ -3,7 +3,7 @@
 A result that holds a media block and is no error is handed as its MCP content, the one form both
 branches of the handle hand it in; any other result as the value ``run_tool`` makes of it. A secret
 is masked in either. What the handle cannot hand is refused as a model-visible
-:class:`~tai42_contract.tools.ClientToolError`: a result no JSON encoder can render, and, on the
+:class:`~tai42_contract.tools.ClientToolError`: a content no JSON encoder can render, and, on the
 function branch, a media nested inside a value, which the tool's conversion would write as text.
 """
 
@@ -21,19 +21,8 @@ from tai42_contract.secrets import mask_secrets
 from tai42_contract.tools import ClientToolError
 from tai42_kit.media import MediaBlock, MediaContent, holds_media_content
 
-from tai42_skeleton.tools.binding.transformed_run import TransformedRun
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, _child_path, tool_run_value
-
-
-def _client_value(tool_name: str, value: Any, path: str = "$") -> Any:
-    """``value``'s run value (:func:`tool_run_value`), its encoding refusal the model-visible error.
-
-    ``path`` is ``value``'s place in the whole return, so the refusal names the place there.
-    """
-    try:
-        return tool_run_value(tool_name, value, path)
-    except ToolResultEncodingError as exc:
-        raise ClientToolError(tool_name, str(exc)) from exc
 
 
 def _is_media(value: Any) -> bool:
@@ -50,7 +39,10 @@ def _media_content(result: ToolResult) -> list[ContentBlock] | None:
 
 def _handed_content(tool_name: str, content: list[ContentBlock]) -> list[ContentBlock]:
     """``content``, refused where no JSON encoder can render it."""
-    _client_value(tool_name, content)
+    try:
+        tool_run_value(tool_name, content)
+    except ToolResultEncodingError as exc:
+        raise ClientToolError(tool_name, str(exc)) from exc
     return content
 
 
@@ -100,58 +92,64 @@ def _is_whole_result(value: Any) -> bool:
     return isinstance(value, ToolResult) or (isinstance(value, CallToolResult) and value.isError)
 
 
-def _checked_part(tool_name: str, part: Any, path: str) -> Any:
-    """The run value of ``part`` of a return, ``path`` its place there, refused where a media block is nested in it.
+def _refuse_nested_media(tool_name: str, part: Any, path: str) -> None:
+    """Refuse a media content block nested in ``part`` of a return, ``path`` its place there.
 
     A whole MCP result's blocks are its own and are not read for a nested block.
     """
-    value = _client_value(tool_name, part, path)
-    if not _is_whole_result(part):
-        nested = _nested_media_content_path(part, path)
-        if nested is not None:
-            raise ClientToolError(
-                tool_name,
-                f"tool {tool_name!r} produced a result with a media content block nested at {nested}: "
-                "a media content block is returned alone or as an item of a list",
-            )
-    return value
+    if _is_whole_result(part):
+        return
+    nested = _nested_media_content_path(part, path)
+    if nested is not None:
+        raise ClientToolError(
+            tool_name,
+            f"tool {tool_name!r} produced a result with a media content block nested at {nested}: "
+            "a media content block is returned alone or as an item of a list",
+        )
 
 
-def _handed_media_return(tool: Tool, result: Any) -> list[ContentBlock]:
-    """The MCP content the tool's conversion makes of a media return, each other item of it checked first."""
-    if isinstance(result, (list, tuple)):
-        for index, item in enumerate(result):
+def _is_media_return(returned: Any) -> bool:
+    """Whether ``returned`` is a media block, alone or as an item of a list or tuple."""
+    return _is_media(returned) or (isinstance(returned, (list, tuple)) and any(_is_media(item) for item in returned))
+
+
+def _refuse_nested_media_of_a_return(tool_name: str, returned: Any) -> None:
+    """Refuse a media content block nested in a function's return ``returned``, or in an item beside a media."""
+    if not _is_media_return(returned):
+        _refuse_nested_media(tool_name, returned, "$")
+    elif isinstance(returned, (list, tuple)):
+        for index, item in enumerate(returned):
             if not _is_media(item):
-                _checked_part(tool.name, item, f"$[{index}]")
-    return _handed_content(tool.name, tool.convert_result(mask_secrets(result)).content)
+                _refuse_nested_media(tool_name, item, f"$[{index}]")
 
 
-def handed_function_result(tool: Tool, result: Any) -> Any:
-    """What the handle hands of the function tool ``tool``'s body return ``result``, a park signal excepted.
+def _returned_content(tool: Tool, returned: Any) -> list[ContentBlock] | None:
+    """The MCP content of ``returned``, the return of ``tool``'s body, where it holds a media and is no error.
 
-    A media return (a media block, alone or as an item of a list or tuple) is handed as the content
-    the tool's conversion makes of it, masked; a returned ``ToolResult`` as its content where that
-    holds a media and it is no error. Any other return is handed as its run value, masked. A media
-    content block nested in a part of the return is refused, naming its place.
+    Made by the conversion of the function at the bottom of ``tool``. ``None`` where a preset's output map made the
+    answer a value of its own.
     """
-    if isinstance(result, ToolResult):
-        value = _client_value(tool.name, result)
-        content = _media_content(tool.convert_result(result))
-        return mask_secrets(value) if content is None else _handed_content(tool.name, content)
-    if _is_media(result) or (isinstance(result, (list, tuple)) and any(_is_media(item) for item in result)):
-        return _handed_media_return(tool, result)
-    return mask_secrets(_checked_part(tool.name, result, "$"))
+    while isinstance(tool, PresetTool):
+        if tool.stage is not None and tool.stage.output_map is not None:
+            return None
+        tool = tool.parent_tool
+    if isinstance(returned, ToolResult):
+        return _media_content(tool.convert_result(returned))
+    return tool.convert_result(mask_secrets(returned)).content if _is_media_return(returned) else None
 
 
-def handed_transformed_result(tool_name: str, run: TransformedRun) -> Any:
-    """What the handle hands of the transformed tool ``tool_name``'s ``run``, a park signal excepted.
+def handed_result(tool: Tool, returned: Any, value: Any) -> Any:
+    """What the handle hands of a run of ``tool`` whose body returned ``returned``, a park signal excepted.
 
-    The content the run made where it holds a media and is no error, else the run's value, masked.
+    A media return (a media block, alone or as an item of a list or tuple) is handed as the content the
+    function's conversion makes of it, masked; a returned ``ToolResult`` as its content where that holds a media and
+    it is no error. Any other return is handed as ``value``, the run's value, masked. A media content block nested in
+    a part of a function tool's return is refused, naming its place.
     """
-    content = _media_content(run.result)
-    if content is not None:
-        return _handed_content(tool_name, content)
-    return mask_secrets(_client_value(tool_name, run.value))
+    if not isinstance(tool, PresetTool):
+        _refuse_nested_media_of_a_return(tool.name, returned)
+    content = _returned_content(tool, returned)
+    return mask_secrets(value) if content is None else _handed_content(tool.name, content)
 
 
-__all__ = ["handed_function_result", "handed_transformed_result"]
+__all__ = ["handed_result"]

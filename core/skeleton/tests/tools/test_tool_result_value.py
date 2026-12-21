@@ -1,8 +1,8 @@
 """A tool result is reduced to JSON once per call: the platform never re-reduces what fastmcp reduced.
 
-The direct path reduces the tool's return once at the seam; the preset path and the MCP edge
-read a ``ToolResult`` whose ``structured_content`` fastmcp's own ``ToolResult`` construction
-already reduced, so ``_tool_result_value`` returns it as it is.
+In process the seam reduces the return once, a preset's as its tool's; the MCP edge reads a
+``ToolResult`` whose ``structured_content`` fastmcp's own ``ToolResult`` construction already
+reduced, so ``_tool_result_value`` returns it as it is.
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def test_the_direct_path_reduces_once(seam_reductions: _ReductionCounter) -> Non
     assert seam_reductions.calls == 1
 
 
-def test_the_preset_path_adds_no_reduction_to_fastmcps(seam_reductions: _ReductionCounter) -> None:
+def test_the_preset_path_reduces_once(seam_reductions: _ReductionCounter) -> None:
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
             app.tools.tool(force=True)(probe_payload)
@@ -129,7 +129,23 @@ def test_the_preset_path_adds_no_reduction_to_fastmcps(seam_reductions: _Reducti
                 await app.preset_manager.remove("probe_preset")
 
     assert asyncio.run(run()) == _payload()
-    assert seam_reductions.calls == 0
+    assert seam_reductions.calls == 1
+
+
+def test_a_preset_over_a_preset_reduces_once(seam_reductions: _ReductionCounter) -> None:
+    async def run() -> Any:
+        async with app.app_context(Manifest.model_validate({})):
+            app.tools.tool(force=True)(probe_payload)
+            await app.preset_manager.register("probe_preset", "probe_payload", {}, [], "probe preset")
+            await app.preset_manager.register("probe_outer", "probe_preset", {}, [], "a preset over it")
+            try:
+                return await app.tools.run_tool("probe_outer", {})
+            finally:
+                await app.preset_manager.remove("probe_outer")
+                await app.preset_manager.remove("probe_preset")
+
+    assert asyncio.run(run()) == _payload()
+    assert seam_reductions.calls == 1
 
 
 def test_a_nested_dispatch_reduces_once_per_level(seam_reductions: _ReductionCounter) -> None:
@@ -149,8 +165,7 @@ def test_a_nested_dispatch_reduces_once_per_level(seam_reductions: _ReductionCou
                 await app.preset_manager.remove("probe_preset")
 
     assert asyncio.run(run()) == {"mark": _MARK, "inner": _payload()}
-    # The outer tool's own return is reduced at its own seam; the inner preset level adds none.
-    assert seam_reductions.calls == 1
+    assert seam_reductions.calls == 2
 
 
 def test_the_mcp_edge_observes_without_a_reduction_and_the_wire_result_is_unchanged(

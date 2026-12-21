@@ -43,7 +43,7 @@ from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resu
 from tai42_skeleton.settings.turn import TurnSettings
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.attribution import run_attribution
-from tai42_skeleton.tools.reveal_gate import note_secret_reveal
+from tai42_skeleton.tools.secret_reveal import note_secret_reveal
 
 from .._fakes.recording_monitoring import monitoring_app
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
