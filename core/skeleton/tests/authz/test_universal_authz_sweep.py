@@ -59,7 +59,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.tools import mcp_edge
+from tai42_skeleton.tools.binding import door_call
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from .._fakes.access_control_gate import set_access_control
@@ -150,7 +150,7 @@ class _Dispatcher:
         """The dispatch raises the ``PermissionDeniedError``-backed ``ToolError``
         SPECIFICALLY and reaches no tool body (before any enqueue)."""
         with (
-            patch.object(mcp_edge, "in_process_body") as body,
+            patch.object(door_call, "in_process_body") as body,
             pytest.raises(ToolError) as excinfo,
         ):
             await edge_call(name, {}, edge=self._edge, server=self._server)

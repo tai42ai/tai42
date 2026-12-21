@@ -35,12 +35,12 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.client_result import handed_result
 from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
+from tai42_skeleton.tools.binding.door_call import BodyFailureNote
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError, UnknownToolError
-from tai42_skeleton.tools.binding.in_process_run import in_process_body
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.tool_errors import body_failure_words, is_body_failure, refusal_words
+from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ class _ClientToolCall:
         """Bind the handle's tool, the registration the handle was built over."""
         self._binding = binding
         self._tool_obj = tool_obj
-        self.body_failure: Exception | None = None
+        self.body_failure = BodyFailureNote()
         self.handed: Any = None
 
     async def target(self, resolved: Tool | None) -> Tool:
@@ -124,12 +124,7 @@ class _ClientToolCall:
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once on ``arguments``."""
-        try:
-            return await in_process_body(self._tool_obj.name, tool, self._binding._app.fastmcp)(arguments)
-        except Exception as exc:
-            if is_body_failure(exc):
-                self.body_failure = exc
-            raise
+        return await self.body_failure.run_body(self._tool_obj.name, tool, self._binding._app.fastmcp, arguments)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make what the handle hands of the run, a park signal excepted, and record the run."""
@@ -192,7 +187,7 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
             try:
                 result = await self.run_tool(name, without_unset(arguments), door_call=door_call)
             except Exception as exc:
-                if exc is door_call.body_failure:
+                if door_call.body_failure.is_noted(exc):
                     raise _body_failure_error(name, exc) from exc
                 if isinstance(exc, _SEAM_REFUSALS):
                     raise ClientToolError(name, str(exc)) from exc

@@ -31,11 +31,12 @@ from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.interactions.park_marker import carries_park_marker
 from tai42_kit.media import holds_media_content
 
-from tai42_skeleton.tools.binding.in_process_run import in_process_body, output_mapped
+from tai42_skeleton.tools.binding.door_call import BodyFailureNote
+from tai42_skeleton.tools.binding.in_process_run import output_mapped
 from tai42_skeleton.tools.binding.preset_tool import base_tool_of
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
 from tai42_skeleton.tools.run_value import content_form
-from tai42_skeleton.tools.tool_errors import body_failure_words, is_body_failure, refusal_words
+from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
 
 if TYPE_CHECKING:
     from fastmcp.server.middleware import MiddlewareContext
@@ -156,7 +157,7 @@ class _McpToolCall:
         self._binding = binding
         self._context = context
         self._name: str = context.message.name
-        self.body_failure: Exception | None = None
+        self.body_failure = BodyFailureNote()
         self.result: ToolResult | None = None
 
     async def dispatch(self, arguments: dict[str, Any]) -> None:
@@ -167,7 +168,7 @@ class _McpToolCall:
         try:
             await self._binding.run_tool(self._name, arguments, offload_sync=True, door_call=self)
         except Exception as exc:
-            if exc is not self.body_failure or isinstance(exc, RunTerminalFailed):
+            if not self.body_failure.is_noted(exc) or isinstance(exc, RunTerminalFailed):
                 raise
             raise _failure_error(self._name, exc) from exc
 
@@ -186,12 +187,7 @@ class _McpToolCall:
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once, under the live request's context."""
-        try:
-            return await in_process_body(self._name, tool, self._binding._app.fastmcp)(arguments)
-        except Exception as exc:
-            if is_body_failure(exc):
-                self.body_failure = exc
-            raise
+        return await self.body_failure.run_body(self._name, tool, self._binding._app.fastmcp, arguments)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make the client's result, refuse one that reads as a park no body signalled, and record the run.

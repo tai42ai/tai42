@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.in_process_run import in_process_body
+from tai42_skeleton.tools.tool_errors import is_body_failure
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -66,4 +67,25 @@ class InProcessCall:
         scope.observe(value)
 
 
-__all__ = ["DoorCall", "InProcessCall"]
+class BodyFailureNote:
+    """The tool body's own last failure in a door's call, so the door tells it from the seam's errors around it."""
+
+    def __init__(self) -> None:
+        """Start with no failure noted."""
+        self._failure: Exception | None = None
+
+    async def run_body(self, name: str, tool: Tool, fastmcp: FastMCP, arguments: dict[str, Any]) -> Any:
+        """Run ``tool``'s in-process body once on ``arguments``, noting the body's own failure before it propagates."""
+        try:
+            return await in_process_body(name, tool, fastmcp)(arguments)
+        except Exception as exc:
+            if is_body_failure(exc):
+                self._failure = exc
+            raise
+
+    def is_noted(self, exc: BaseException) -> bool:
+        """Whether ``exc`` is the body's own last failure this note holds."""
+        return exc is self._failure
+
+
+__all__ = ["BodyFailureNote", "DoorCall", "InProcessCall"]
