@@ -25,13 +25,13 @@ classifiers = [
 dependencies = [
     # The pure interface contract the backend registers through — the Backend ABC,
     # CallbackSchema, Manifest, ExtensionKind, and the tai42_app handle.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=38.0,<39",
     # TaiBaseSettings + settings cache, pooled Redis client, schedule
     # normalization, signature helpers, and the jq compiler (callback conditions).
     # This backend builds on `tai42_kit.backend` (ManagedBackend +
     # BackendDispatchSettings).
-    # The floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the kit floor.
     "tai42-kit[jq]>=35.1,<36",
     # Celery's own broker/pool machinery and its messaging layer (kombu is
     # Celery's transport library; pinned explicitly to hold the version).
@@ -47,7 +47,7 @@ dependencies = [
     # The green pools `tai backend worker -P gevent` and `-P eventlet` run on.
     "gevent~=26.8.0",
     "eventlet~=0.41.3",
-    # Imported directly by core/backend.py (the worker's queue-label option).
+    # The backend imports it directly (the worker's queue-label option).
     "click>=8",
     # Settings/config model machinery.
     "pydantic>=2.12",
@@ -73,7 +73,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
 
@@ -88,7 +88,7 @@ include = ["tai42_backend_celery*"]
 tai42_backend_celery = ["py.typed", "tai-plugin.yml", "docs/*", "docs/images/*"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

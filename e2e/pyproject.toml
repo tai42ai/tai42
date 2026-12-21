@@ -117,7 +117,7 @@ dependencies = [
 Homepage = "https://tai42.ai"
 
 [project.scripts]
-# Boots the studio_stack profile on a fixed port so the Playwright `ui/` suite's
+# Boots the studio_stack profile on a fixed port so the Playwright UI suite's
 # webServer can point at a known origin. Not used by the pytest suite.
 tai42-e2e-studio-stack = "tai42_e2e.studio_runner:main"
 
@@ -154,7 +154,7 @@ tai42_e2e_fixtures = ["py.typed"]
 tai42_e2e_kinds = ["py.typed", "tai-plugin.yml"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

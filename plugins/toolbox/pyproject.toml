@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract these tools and tool extensions register through
     # — the tai42_app handle, ExtensionKind, and the tool/extension facets.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=38.0,<39",
     # Leaf helpers: settings machinery, the curl client, the jq compiler, and the
     # llm/embedding factories the extra-gated modules wire to.
@@ -66,7 +66,7 @@ dev = [
     "ruff>=0.6",
     "pyright>=1.1.389",
     "trustme>=1.1",             # loopback TLS certs for the HTTPS-proxy test path
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
 
@@ -110,7 +110,7 @@ ignore = ["N815", "TRY003"]
 "tai42_skeleton".msg = "tai42-toolbox is contract-facing: it never imports tai42-skeleton."
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
@@ -140,8 +140,8 @@ typeCheckingMode = "basic"
 reportMissingImports = "warning"
 
 [dependency-groups]
-# Reserved for docs tooling. This repo builds no docs site of its own (no
-# mkdocs.yml / docs/); the unified docs site lives elsewhere.
+# Reserved for docs tooling. This repo builds no docs site of its own; the
+# unified docs site lives elsewhere.
 docs = [
     "mkdocs-material>=9.5",
     "mkdocstrings[python]>=1.0.8",

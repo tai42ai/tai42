@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract the provider registers through — the identity
     # ABCs and the module-level identity-provider registry.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=38.0,<39",
     # The Redis client, its hash typing seams (hgetall/hset_mapping/scan_iter),
     # and the api-key hash. The `redis` extra is REQUIRED, not optional: the
@@ -49,7 +49,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
 
@@ -90,7 +90,7 @@ ignore = ["N815", "TRY003"]
 "tai42_skeleton".msg = "tai42-identity-redis is a contract-facing plugin: it never imports tai42-skeleton."
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
