@@ -143,6 +143,39 @@ def test_a_member_outside_is_refused_and_what_stands_there_is_kept(tmp_path: Pat
     assert [path.name for path in here.iterdir()] == ["ok"]
 
 
+def test_a_member_through_a_folder_link_leading_outside_is_refused_and_the_outside_folder_kept(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "own").write_bytes(b"own")
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "away").symlink_to(outside)
+    with pytest.raises(tarfile.OutsideDestinationError):
+        unpack_tar(_tar(_member("away/theirs", b"theirs")), here)
+    assert {path.name: path.read_bytes() for path in outside.iterdir()} == {"own": b"own"}
+
+
+def test_a_member_through_a_folder_link_leading_inside_lands_in_the_linked_folder(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "alias").symlink_to("real")
+    unpack_tar(_tar(_member("alias/file", b"file")), tmp_path)
+    assert (tmp_path / "real" / "file").read_bytes() == b"file"
+    assert (tmp_path / "alias").is_symlink()
+
+
+def test_a_hard_link_member_naming_a_link_leading_outside_is_refused(tmp_path: Path) -> None:
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"secret")
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "away").symlink_to(secret)
+    with pytest.raises(tarfile.LinkOutsideDestinationError):
+        unpack_tar(_tar(_member("copy", kind=tarfile.LNKTYPE, link="away")), here)
+    assert secret.read_bytes() == b"secret"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["here", "secret"]
+    assert [path.name for path in here.iterdir()] == ["away"]
+
+
 @pytest.mark.parametrize("standing", ["file", "link"])
 def test_a_refused_member_leaves_what_stands_at_its_path(tmp_path: Path, standing: str) -> None:
     entry = tmp_path / "entry"
