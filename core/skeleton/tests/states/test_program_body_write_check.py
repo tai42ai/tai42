@@ -1,7 +1,7 @@
 """A stored-text write that a saved state template's program body would refuse is refused at every write door.
 
 A state template names stored texts as by-id program bodies (``declarations.check``,
-``template_jq.<name>.jq``, ``reconcile.orphans|close|resolutions``); its save renders and compiles
+``template_jq.<name>.jq``, ``reconcile.orphans|close|input.check``); its save renders and compiles
 each body. A write of such a text is judged by the same compile, with the new content in the
 written text's place wherever the body reads it, as the body itself or through ``{% include %}`` at
 any depth: content a template refuses is a ``409`` naming the template, the site and the compile's
@@ -40,6 +40,7 @@ pytestmark = pytest.mark.usefixtures("admin_caller")
 _INPUT = "programs/any-due.jq"
 _CHECK = "programs/check.jq"
 _ORPHANS = "programs/orphans.jq"
+_INPUT_CHECK = "programs/input-check.jq"
 _FREE = "notes/free.txt"
 _NESTED = "programs/nested.jq"
 _PART_A = "parts/a.jq"
@@ -53,7 +54,11 @@ _NESTED_TEMPLATE = {"schema": _SCHEMA, "template_jq": {"any_due": {"purpose": "i
 _CHECK_AND_RECONCILE_TEMPLATE = {
     "schema": _SCHEMA,
     "declarations": {"schema": {"type": "object"}, "check": {"id": _CHECK}},
-    "reconcile": {"orphans": {"id": _ORPHANS}, "resolutions": {"content": "[]"}, "close": {"content": "[]"}},
+    "reconcile": {
+        "orphans": {"id": _ORPHANS},
+        "close": {"content": "[]"},
+        "input": {"schema": {"type": "object"}, "check": {"id": _INPUT_CHECK}},
+    },
 }
 
 
@@ -66,6 +71,7 @@ async def installed(monkeypatch: pytest.MonkeyPatch) -> InstalledPrograms:
             _INPUT: _GOOD_INPUT,
             _CHECK: "true",
             _ORPHANS: "[]",
+            _INPUT_CHECK: "true",
             _FREE: "free",
             _NESTED: f'{{% include "{_PART_A}" %}}',
             _PART_A: f'{{% include "{_PART_B}" %}}',
@@ -180,6 +186,7 @@ async def test_the_templates_door_refusal_names_the_template_the_site_and_the_co
     [
         (_CHECK, "declarations.check", "template 'd' declarations check is refused"),
         (_ORPHANS, "reconcile.orphans", "template 'd' reconcile orphans is refused"),
+        (_INPUT_CHECK, "reconcile.input.check", "template 'd' reconcile input check is refused"),
     ],
 )
 async def test_the_declarations_check_and_the_reconcile_programs_judge_a_write_of_their_text(
@@ -326,8 +333,16 @@ _INLINE_BODY_TEMPLATES: dict[str, dict[str, Any]] = {
         "declarations": {"schema": {"type": "object"}},
         "reconcile": {
             "orphans": {"content": f'[] # {{% include "{_PART_X}" %}}'},
-            "resolutions": {"content": "[]"},
             "close": {"content": "[]"},
+        },
+    },
+    "reconcile.input.check": {
+        "schema": _SCHEMA,
+        "declarations": {"schema": {"type": "object"}},
+        "reconcile": {
+            "orphans": {"content": "[]"},
+            "close": {"content": "[]"},
+            "input": {"schema": {"type": "object"}, "check": {"content": _INCLUDES_PART_X}},
         },
     },
 }
@@ -363,6 +378,7 @@ _RENDERED_BODIES = {
     "declarations.check": ". != null",
     "template_jq.x.jq": "(.ledger // []) | length >= 0",
     "reconcile.orphans": "[] | map(.)",
+    "reconcile.input.check": ".reason != null",
 }
 
 
@@ -372,11 +388,12 @@ def _inline_body_template(site: str, body: str) -> dict[str, Any]:
         return {"schema": _SCHEMA, "declarations": {"schema": {"type": "object"}, "check": {"content": body}}}
     if site == "template_jq.x.jq":
         return {"schema": _SCHEMA, "template_jq": {"x": {"purpose": "input", "jq": {"content": body}}}}
-    return {
-        "schema": _SCHEMA,
-        "declarations": {"schema": {"type": "object"}},
-        "reconcile": {"orphans": {"content": body}, "resolutions": {"content": "[]"}, "close": {"content": "[]"}},
-    }
+    reconcile: dict[str, Any] = {"orphans": {"content": "[]"}, "close": {"content": "[]"}}
+    if site == "reconcile.input.check":
+        reconcile["input"] = {"schema": {"type": "object"}, "check": {"content": body}}
+    else:
+        reconcile["orphans"] = {"content": body}
+    return {"schema": _SCHEMA, "declarations": {"schema": {"type": "object"}}, "reconcile": reconcile}
 
 
 @pytest.mark.parametrize("site", list(_RENDERED_BODIES))

@@ -17,6 +17,7 @@ from tai42_contract.states.models import (
     StateTemplateJq,
     StateTemplateParameter,
     StateTemplateReconcile,
+    StateTemplateReconcileInput,
     StateTemplateTrace,
 )
 
@@ -62,20 +63,26 @@ class StateTemplate:
         if self.reads != "free":
             doc["reads"] = self.reads
         if self.declarations is not None:
-            declarations: dict[str, Any] = {"schema": self.declarations.schema_}
-            if self.declarations.check is not None:
-                declarations["check"] = self.declarations.check.model_dump(exclude_none=True)
-            doc["declarations"] = declarations
+            doc["declarations"] = _checked_schema_to_document(self.declarations)
         if self.template_jq:
             doc["template_jq"] = {name: _program_to_document(program) for name, program in self.template_jq.items()}
         if self.reconcile is not None:
             doc["reconcile"] = {
                 "orphans": self.reconcile.orphans.model_dump(exclude_none=True),
                 "close": self.reconcile.close.model_dump(exclude_none=True),
-                "resolutions": self.reconcile.resolutions.model_dump(exclude_none=True),
             }
+            if self.reconcile.input is not None:
+                doc["reconcile"]["input"] = _checked_schema_to_document(self.reconcile.input)
         doc["trace"] = self.trace.model_dump()
         return doc
+
+
+def _checked_schema_to_document(section: StateTemplateDeclarations | StateTemplateReconcileInput) -> dict[str, Any]:
+    """The canonical JSON of a value schema and its ``check``, which is absent when none is declared."""
+    doc: dict[str, Any] = {"schema": section.schema_}
+    if section.check is not None:
+        doc["check"] = section.check.model_dump(exclude_none=True)
+    return doc
 
 
 def _program_to_document(program: StateTemplateJq) -> dict[str, Any]:

@@ -36,7 +36,7 @@ class AttachReconcileRecords(Protocol):
     """The narrow record door an attach reconciler reads and writes a (re)attached state through.
 
     A subset of the states facet bound to the one state: read a subject, page its subjects,
-    ``merge`` a shallow resolution, or ``apply`` a full op batch (the same keyed ops as an
+    ``merge`` a shallow patch, or ``apply`` a full op batch (the same keyed ops as an
     update-purpose program, so a record under a ``composing`` write regime can be closed too). Every
     write runs on the attach transaction and is completed and audited at the platform chokepoint
     exactly like a facet write.
@@ -66,16 +66,19 @@ class AttachReconcileContext:
     """What an attach reconciler receives before an attach write commits.
 
     The ``state`` name, the ``template`` document, the ``operation`` replacing declarations, the
+    ``path`` the template is attached at, the attachment's effective ``parameters``, the
     ``previous_declarations`` (``None`` on a first attach), the ``new_declarations``, the
     attachment ``options``, and the ``records`` door bound to the state. A reconciler RAISES a
     :class:`~tai42_contract.states.errors.TemplateValidationError` to refuse the attach
-    (naming the offending records) or writes resolutions through ``records`` and returns,
+    (naming the offending records) or writes its record changes through ``records`` and returns,
     letting the attach commit with those writes.
     """
 
     state: str
     template: StateTemplateDocument
     operation: Literal["attach", "update_declarations"]
+    path: list[str]
+    parameters: dict[str, Any]
     previous_declarations: dict[str, Any] | None
     new_declarations: dict[str, Any]
     options: dict[str, Any] = field(default_factory=dict[str, Any])
@@ -85,8 +88,8 @@ class AttachReconcileContext:
 #: A pre-write attach reconciler a consumer registers on the states facet: given a
 #: :class:`AttachReconcileContext`, it reconciles the state's OPEN records against the new
 #: declarations — RAISING (a ``TemplateValidationError`` naming the records) to refuse the
-#: attach, or writing resolutions through the context's record door and returning to let
-#: the attach commit. Run inside every attach / declarations write, after the validators and
+#: attach, or writing its record changes through the context's record door and returning to
+#: let the attach commit. Run inside every attach / declarations write, after the validators and
 #: before the write.
 AttachReconciler = Callable[["AttachReconcileContext"], Awaitable[None]]
 

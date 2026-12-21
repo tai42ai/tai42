@@ -261,7 +261,7 @@ def test_update_attachment_sends_options_when_given(monkeypatch: pytest.MonkeyPa
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "PATCH"
         assert request.url.path == "/api/states/status/attachments/counters"
-        assert json.loads(request.content) == {"declarations": {"cap": 10}, "options": {"on_orphan": "close"}}
+        assert json.loads(request.content) == {"declarations": {"cap": 10}, "options": {"close": {}}}
         return data_response({"template": "counters"})
 
     result = run_cli(
@@ -275,7 +275,7 @@ def test_update_attachment_sends_options_when_given(monkeypatch: pytest.MonkeyPa
             "--declarations",
             '{"cap": 10}',
             "--options",
-            '{"on_orphan": "close"}',
+            '{"close": {}}',
         ],
     )
     assert result.exit_code == 0, result.output

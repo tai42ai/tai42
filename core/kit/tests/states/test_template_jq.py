@@ -338,7 +338,7 @@ async def test_an_update_program_that_returns_no_list_is_refused() -> None:
 async def test_an_op_that_is_not_an_object_with_a_list_path_is_refused(body: str, shown: str) -> None:
     with pytest.raises(ValueValidationError) as excinfo:
         await derive_update_ops(_bound(body), None, _Record(None))
-    assert str(excinfo.value) == f"an update-program op must be an object carrying a list path, got {shown}"
+    assert str(excinfo.value) == f"a template op must be an object carrying a list path, got {shown}"
 
 
 async def test_update_ops_are_rebased_under_the_attachment_path() -> None:

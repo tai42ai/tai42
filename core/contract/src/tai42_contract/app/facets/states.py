@@ -278,7 +278,9 @@ class AppStates(Protocol):
 
         Re-runs every registered attach validator and reconciler before the write.
         ``options`` is a per-operation directive bag passed to the reconcilers for THIS
-        operation only, never stored or served back (``None`` is an empty bag). Returns the saves
+        operation only, never stored or served back (``None`` is an empty bag). The platform's
+        reconciler reads its ``close`` key: the close input the template's ``reconcile.input``
+        declares, whose presence closes the records the new declarations orphan. Returns the saves
         held by a failed save or by a reply's outcome whose subjects were read over their committed records.
         """
         ...
@@ -548,11 +550,11 @@ class AppStates(Protocol):
 
         A plugin calls this through the ``tai42_app`` handle when its module loads. The
         reconciler receives a :class:`~tai42_contract.states.AttachReconcileContext` — the
-        template, the operation, the previous and new declarations, the attach options, and a
-        record door bound to the state — inside every ``attach`` and
+        template, the operation, the attachment's path and effective parameters, the previous and
+        new declarations, the attach options, and a record door bound to the state — inside every ``attach`` and
         ``update_attachment_declarations`` write, after the validators and before the write. It
         RAISES to refuse the attach (naming the records the new declarations orphan) or
-        writes resolutions through the context's record door and returns, letting the attach
-        commit with those writes.
+        writes its record changes through the context's record door and returns, letting the
+        attach commit with those writes.
         """
         ...

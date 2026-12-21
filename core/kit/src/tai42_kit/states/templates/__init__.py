@@ -19,7 +19,9 @@ set is refused.
   record path.
 - :func:`~tai42_kit.states.templates.attach_rules.validate_attach_path` checks an attach's path
   and :func:`~tai42_kit.states.templates.attach_rules.validate_attach_values` its parameter
-  values and declarations against the template;
+  values and declarations against the template,
+  :func:`~tai42_kit.states.templates.attach_rules.validate_reconcile_input` the close input of a
+  declarations update against the template's ``reconcile.input``;
   :func:`~tai42_kit.states.templates.attach_rules.effective_parameters` is the parameter map an
   attach stores.
 - :func:`~tai42_kit.states.templates.compose.compose_effective_schema` places each attachment's
@@ -34,12 +36,14 @@ from tai42_kit.states.templates.attach_rules import (
     effective_parameters,
     validate_attach_path,
     validate_attach_values,
+    validate_reconcile_input,
 )
 from tai42_kit.states.templates.compose import compose_effective_schema
 from tai42_kit.states.templates.model import TEMPLATE_KIND, StateTemplate
 from tai42_kit.states.templates.parameters import substitute_parameters
 from tai42_kit.states.templates.programs import (
     DECLARATIONS_CHECK_VARIABLES,
+    RECONCILE_CONTEXT_VARIABLES,
     RECONCILE_JQ_VARIABLES,
     compile_programs,
 )
@@ -48,6 +52,7 @@ from tai42_kit.states.templates.validate import validate_template
 
 __all__ = [
     "DECLARATIONS_CHECK_VARIABLES",
+    "RECONCILE_CONTEXT_VARIABLES",
     "RECONCILE_JQ_VARIABLES",
     "REGIMES",
     "TEMPLATE_KIND",
@@ -59,5 +64,6 @@ __all__ = [
     "substitute_parameters",
     "validate_attach_path",
     "validate_attach_values",
+    "validate_reconcile_input",
     "validate_template",
 ]

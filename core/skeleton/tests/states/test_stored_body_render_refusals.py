@@ -134,7 +134,6 @@ async def test_a_stored_reconcile_program_with_broken_jinja_is_refused_at_save(s
         "declarations": {"schema": {"type": "object"}},
         "reconcile": {
             "orphans": {"id": "stored-broken.jq"},
-            "resolutions": {"content": "[]"},
             "close": {"content": "[]"},
         },
     }
@@ -143,6 +142,23 @@ async def test_a_stored_reconcile_program_with_broken_jinja_is_refused_at_save(s
     assert excinfo.value.status == 422
     assert "template 't' reconcile orphans references stored id 'stored-broken.jq', which could not be rendered" in str(
         excinfo.value
+    )
+
+
+async def test_a_stored_reconcile_input_check_with_broken_jinja_is_refused_at_save(svc: StatesService) -> None:
+    body = {
+        "reconcile": {
+            "orphans": {"content": "[]"},
+            "close": {"content": "[]"},
+            "input": {"schema": {"type": "object"}, "check": {"id": "stored-broken.jq"}},
+        },
+    }
+    with pytest.raises(ValidationRejectedError) as excinfo:
+        await _put("t", body)
+    assert excinfo.value.status == 422
+    assert (
+        "template 't' reconcile input check references stored id 'stored-broken.jq', which could not be rendered"
+        in str(excinfo.value)
     )
 
 
@@ -185,7 +201,6 @@ async def test_a_stored_reconcile_program_broken_after_save_is_refused_at_run_ti
         "declarations": {"schema": {"type": "object", "properties": {"allowed": {"type": "array"}}}},
         "reconcile": {
             "orphans": {"id": "stored-orphans.jq"},
-            "resolutions": {"content": '["closed"]'},
             "close": {"content": "[]"},
         },
     }
@@ -199,6 +214,4 @@ async def test_a_stored_reconcile_program_broken_after_save_is_refused_at_run_ti
         TemplateValidationError,
         match=r"template 't' reconcile orphans references stored id 'stored-orphans\.jq', which could not be rendered",
     ):
-        await svc.update_attachment_declarations(
-            _STATE.name, "t", {"allowed": []}, options={"orphans": "close", "resolution": "closed"}
-        )
+        await svc.update_attachment_declarations(_STATE.name, "t", {"allowed": []}, options={"close": {}})

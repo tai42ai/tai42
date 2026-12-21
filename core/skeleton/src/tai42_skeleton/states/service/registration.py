@@ -66,6 +66,8 @@ class _RegistrationMixin(_StatesServiceBase):
         template_doc: StateTemplateDocument,
         operation: Literal["attach", "update_declarations"],
         *,
+        path: list[str],
+        parameters: dict[str, Any],
         previous_declarations: dict[str, Any] | None,
         new_declarations: dict[str, Any],
         options: dict[str, Any],
@@ -76,14 +78,16 @@ class _RegistrationMixin(_StatesServiceBase):
         Each gets a :class:`AttachReconcileContext` whose record door writes on the caller's transaction
         ``conn`` — so a reconciler's writes commit with the attach or roll back together with
         a refusal. A reconciler raises (a :class:`TemplateValidationError`, named with the
-        template and state) to refuse the attach, or writes resolutions through the record door
-        and returns so the attach commits with them. Any other exception propagates with the
+        template and state) to refuse the attach, or writes its record changes through the record
+        door and returns so the attach commits with them. Any other exception propagates with the
         template and state named — never swallowed.
         """
         context = AttachReconcileContext(
             state=state,
             template=template_doc,
             operation=operation,
+            path=path,
+            parameters=parameters,
             previous_declarations=previous_declarations,
             new_declarations=new_declarations,
             options=options,

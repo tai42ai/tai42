@@ -35,6 +35,8 @@ from tai42_contract.states import (
     StatesNotConfiguredError,
     StateSubject,
     StateTemplateDocument,
+    StateTemplateReconcile,
+    StateTemplateReconcileInput,
     SubjectCandidates,
     SubjectRefusedError,
     TemplateJqApplyResult,
@@ -45,6 +47,7 @@ from tai42_contract.states import (
     WriteOrigin,
     WritesPage,
 )
+from tai42_contract.template import TemplatedText
 
 from ._helpers import protocol_members
 
@@ -221,7 +224,7 @@ def test_template_document_round_trips_template_jq_and_reconcile():
             "reconcile": {
                 "orphans": {"content": "."},
                 "close": {"content": "[]"},
-                "resolutions": {"content": "[]"},
+                "input": {"schema": {"type": "object"}, "check": {"content": "true"}},
             },
         }
     )
@@ -231,8 +234,45 @@ def test_template_document_round_trips_template_jq_and_reconcile():
     assert "reads" not in dumped["template_jq"]["due_set"]
     assert dumped["template_jq"]["outcome"]["writes"] == [["l"]]
     assert dumped["reconcile"]["orphans"] == {"content": "."}
+    assert dumped["reconcile"]["input"] == {"schema": {"type": "object"}, "check": {"content": "true"}}
     # Re-validating the dump is stable.
     assert StateTemplateDocument.model_validate(dumped) == doc
+
+
+def test_reconcile_input_is_optional_and_its_check_too():
+    programs = {"orphans": {"content": "[]"}, "close": {"content": "[]"}}
+    assert StateTemplateReconcile.model_validate(programs).input is None
+    unchecked = StateTemplateReconcile.model_validate({**programs, "input": {"schema": {"type": "object"}}})
+    assert unchecked.input == StateTemplateReconcileInput(schema={"type": "object"}, check=None)
+    checked = StateTemplateReconcile.model_validate(
+        {**programs, "input": {"schema": {"type": "object"}, "check": {"id": "stored-check"}}}
+    )
+    assert checked.input is not None
+    assert checked.input.check == TemplatedText(id="stored-check")
+
+
+@pytest.mark.parametrize(
+    ("reconcile", "reason"),
+    [
+        ({"orphans": {"content": "[]"}}, r"close\n  Field required"),
+        (
+            {"orphans": {"content": "[]"}, "close": {"content": "[]"}, "extra": 1},
+            r"extra\n  Extra inputs are not permitted",
+        ),
+        (
+            {"orphans": {"content": "[]"}, "close": {"content": "[]"}, "input": {"check": {"content": "true"}}},
+            r"input\.schema\n  Field required",
+        ),
+        (
+            {"orphans": {"content": "[]"}, "close": {"content": "[]"}, "input": {"schema": {}, "extra": 1}},
+            r"input\.extra\n  Extra inputs are not permitted",
+        ),
+    ],
+    ids=["no-close", "stray-key", "input-without-schema", "input-stray-key"],
+)
+def test_reconcile_refuses_a_missing_or_stray_key(reconcile: dict[str, object], reason: str):
+    with pytest.raises(ValidationError, match=reason):
+        StateTemplateReconcile.model_validate(reconcile)
 
 
 @pytest.mark.parametrize("name", ["Planner", "1planner", "has_underscore", "a" * 64])
@@ -432,8 +472,8 @@ def test_errors_stamp_their_transport_neutral_kind(exc: Exception, kind: ErrorKi
 # --------------------------------------------------------------------------- #
 def test_attach_body_options_default_empty_and_round_trip():
     assert AttachBody().options == {}
-    body = AttachBody(path=["a"], options={"on_orphan": "close", "resolution": {"closed": True}})
-    assert body.options == {"on_orphan": "close", "resolution": {"closed": True}}
+    body = AttachBody(path=["a"], options={"close": {"reason": "late"}})
+    assert body.options == {"close": {"reason": "late"}}
 
 
 def test_attach_body_still_refuses_an_unknown_key():
@@ -468,6 +508,8 @@ def test_attach_reconcile_context_is_frozen_and_defaults_options():
         state="profile",
         template=doc,
         operation="attach",
+        path=["notes"],
+        parameters={"limit": 3},
         previous_declarations=None,
         new_declarations={"cap": 5},
         records=records,
@@ -475,6 +517,8 @@ def test_attach_reconcile_context_is_frozen_and_defaults_options():
     assert ctx.options == {}
     assert ctx.previous_declarations is None
     assert ctx.operation == "attach"
+    assert ctx.path == ["notes"]
+    assert ctx.parameters == {"limit": 3}
     with pytest.raises(AttributeError):
         ctx.operation = "update_declarations"  # type: ignore[misc]
 

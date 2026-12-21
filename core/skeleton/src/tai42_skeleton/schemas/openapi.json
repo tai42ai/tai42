@@ -1965,7 +1965,7 @@
       },
       "AttachBody": {
         "additionalProperties": false,
-        "description": "An attach request placing a template's fragment at a path in a state's document.\n\n``path`` is where the fragment lands; the request also carries the attachment's parameter\nvalues, its static ``declarations``, and ``options`` — a free-form, per-operation directive\nbag a registered attach reconciler reads (how to reconcile OPEN records against the new\ndeclarations). ``options`` is passed to the reconcilers for THIS attach only, never stored or\nserved back. ``migration`` rewrites the state's stored documents into the recomposed schema, and\nis recorded in the state's migration history. Every other key is refused.",
+        "description": "An attach request placing a template's fragment at a path in a state's document.\n\n``path`` is where the fragment lands; the request also carries the attachment's parameter\nvalues, its static ``declarations``, and ``options`` — the per-operation bag of directives the\nattach reconcilers read, never stored or served back. ``migration`` rewrites the state's\nstored documents into the recomposed schema, and is recorded in the state's migration history.\nEvery other key is refused.",
         "properties": {
           "declarations": {
             "additionalProperties": true,
@@ -1985,6 +1985,7 @@
           },
           "options": {
             "additionalProperties": true,
+            "description": "A per-operation bag of directives for the attach reconcilers, never stored or served back. The platform's reconciler reads one key, `close`: an object, the close input the template's `reconcile.input` declares (`{}` when it declares none); its presence tells a declarations update to close the records the new declarations orphan instead of refusing.",
             "title": "Options",
             "type": "object"
           },
@@ -19348,49 +19349,39 @@
       },
       "StateTemplateReconcile": {
         "additionalProperties": false,
-        "description": "The ``reconcile`` section of a state-template document.\n\nThree jq programs the store runs to settle a state's OPEN records on a declarations edit —\n``orphans`` names the items a record subtree orphans against the new declarations,\n``resolutions`` names the not-done resolutions a close may name, and ``close`` returns the op\nbatch that closes one orphan. Each is a :class:`~tai42_contract.template.TemplatedText` (inline\n``content`` or a stored ``id``).",
+        "description": "The ``reconcile`` section of a state-template document.\n\nThe programs the platform runs at a declarations update to settle the state's open records:\n``orphans`` names the items of a record's attached subtree the new declarations no longer cover,\n``close`` returns the template-relative op batch that closes one of them, and ``input`` declares\nwhat a close takes from the caller. Each program is a\n:class:`~tai42_contract.template.TemplatedText` (inline ``content`` or a stored ``id``).",
         "properties": {
           "close": {
             "$ref": "#/components/schemas/TemplatedText-Output",
             "x-tai42-expression": {
-              "blurb": "the orphan's record subtree",
-              "label": "close program",
+              "blurb": "the orphaned record's attached subtree",
+              "label": "reconcile close",
               "language": "jq",
-              "returns": "a batch (list) of template-relative ops that closes the orphan",
-              "sample": {
-                "done": false
-              },
-              "variables": [
-                {
-                  "blurb": "the orphaned item's id",
-                  "name": "id",
-                  "sample": "a"
-                },
-                {
-                  "blurb": "the not-done resolution the close names",
-                  "name": "resolution",
-                  "sample": "dropped"
-                }
-              ]
-            }
-          },
-          "orphans": {
-            "$ref": "#/components/schemas/TemplatedText-Output",
-            "x-tai42-expression": {
-              "blurb": "an open record's attached subtree",
-              "label": "orphans program",
-              "language": "jq",
-              "returns": "a list of {id, label} objects naming the items the subtree orphans against the new declarations",
+              "returns": "a list of template-relative ops that closes the orphan",
               "sample": {
                 "items": {
                   "a": {
-                    "done": false
+                    "open": true
                   }
                 }
               },
               "variables": [
                 {
-                  "blurb": "the declarations before the edit",
+                  "blurb": "the attachment's effective parameters",
+                  "name": "parameters",
+                  "sample": {
+                    "limit": 3
+                  }
+                },
+                {
+                  "blurb": "the declarations the update writes",
+                  "name": "declarations",
+                  "sample": {
+                    "items": []
+                  }
+                },
+                {
+                  "blurb": "the declarations before the update",
                   "name": "previous",
                   "sample": {
                     "items": [
@@ -19402,34 +19393,147 @@
                   }
                 },
                 {
-                  "blurb": "the declarations after the edit",
-                  "name": "new",
+                  "blurb": "one item the orphans program returned, whole",
+                  "name": "orphan",
                   "sample": {
-                    "items": []
+                    "id": "a",
+                    "label": "a"
                   }
+                },
+                {
+                  "blurb": "the close input the caller supplied, admitted against reconcile.input",
+                  "name": "input",
+                  "sample": {}
                 }
               ]
             }
           },
-          "resolutions": {
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateTemplateReconcileInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "orphans": {
             "$ref": "#/components/schemas/TemplatedText-Output",
             "x-tai42-expression": {
-              "blurb": "the new declarations",
-              "label": "resolutions program",
+              "blurb": "an open record's attached subtree",
+              "label": "reconcile orphans",
               "language": "jq",
-              "returns": "a list of the not-done resolution names a close may name",
+              "returns": "a list of {id, label} objects naming the items the subtree holds that the new declarations no longer cover; id and label are strings, any other key travels to close on $orphan",
               "sample": {
-                "items": []
-              }
+                "items": {
+                  "a": {
+                    "open": true
+                  }
+                }
+              },
+              "variables": [
+                {
+                  "blurb": "the attachment's effective parameters",
+                  "name": "parameters",
+                  "sample": {
+                    "limit": 3
+                  }
+                },
+                {
+                  "blurb": "the declarations the update writes",
+                  "name": "declarations",
+                  "sample": {
+                    "items": []
+                  }
+                },
+                {
+                  "blurb": "the declarations before the update",
+                  "name": "previous",
+                  "sample": {
+                    "items": [
+                      {
+                        "id": "a",
+                        "label": "First item"
+                      }
+                    ]
+                  }
+                }
+              ]
             }
           }
         },
         "required": [
           "orphans",
-          "close",
-          "resolutions"
+          "close"
         ],
         "title": "StateTemplateReconcile",
+        "type": "object"
+      },
+      "StateTemplateReconcileInput": {
+        "additionalProperties": false,
+        "description": "What a reconcile close takes from the caller: the JSON Schema of the input object, and an optional jq check.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias) because a ``schema`` field\nwould shadow ``BaseModel.schema``.",
+        "properties": {
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-tai42-expression": {
+              "blurb": "the close input the caller supplied",
+              "caveats": [
+                "any other result refuses the input"
+              ],
+              "label": "reconcile input check",
+              "language": "jq",
+              "returns": "true to admit the input; a string is the refusal's message",
+              "sample": {},
+              "variables": [
+                {
+                  "blurb": "the attachment's effective parameters",
+                  "name": "parameters",
+                  "sample": {
+                    "limit": 3
+                  }
+                },
+                {
+                  "blurb": "the declarations the update writes",
+                  "name": "declarations",
+                  "sample": {
+                    "items": []
+                  }
+                },
+                {
+                  "blurb": "the declarations before the update",
+                  "name": "previous",
+                  "sample": {
+                    "items": [
+                      {
+                        "id": "a",
+                        "label": "First item"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "schema": {
+            "additionalProperties": true,
+            "title": "Schema",
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema"
+        ],
+        "title": "StateTemplateReconcileInput",
         "type": "object"
       },
       "StateTemplateTrace": {
@@ -40611,7 +40715,7 @@
         ]
       },
       "patch": {
-        "description": "Replace an attachment's static declaration values and reconcile ``options``.\n\nRe-runs the attach validators and reconcilers and recomposes the effective schema.",
+        "description": "Replace an attachment's static declaration values.\n\n``options`` is a per-operation bag of directives for the attach reconcilers, never stored; its\n``close`` key, the close input the template's ``reconcile.input`` declares (``{}`` when it\ndeclares none), closes the open records the new declarations orphan. Without it an update that\norphans records is refused with their list. Re-runs the attach validators and reconcilers\nand recomposes the effective schema.",
         "operationId": "patch_api_states_name_attachments_template",
         "parameters": [
           {
