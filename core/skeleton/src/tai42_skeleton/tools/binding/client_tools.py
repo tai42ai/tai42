@@ -36,11 +36,11 @@ from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.client_result import handed_result
 from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
 from tai42_skeleton.tools.binding.door_call import BodyFailureNote
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError, UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, body_failure_words, refusal_words
 
 logger = logging.getLogger(__name__)
 

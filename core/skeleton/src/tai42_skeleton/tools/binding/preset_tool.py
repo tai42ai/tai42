@@ -14,7 +14,7 @@ from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import SecretValue
 from tai42_kit.model_refusals import unknown_field_text
 
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 
 class PresetTool(TransformedTool):

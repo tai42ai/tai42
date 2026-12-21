@@ -92,8 +92,8 @@ from tai42_skeleton.operations.response_models.tools import (
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
 from tai42_skeleton.tools.binding import UnknownToolError
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 if TYPE_CHECKING:
     from fastmcp.tools import Tool

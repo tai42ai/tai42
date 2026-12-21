@@ -22,7 +22,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.presets.bind import deep_merge, preset_bind
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.edge_run import edge_run
 from .._fakes.template_renderer import FakeTemplateRenderer

@@ -28,8 +28,8 @@ from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_O
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.runs.recorded_values import row_json
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import clean_server
 from .conftest import client_tool_handle

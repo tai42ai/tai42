@@ -62,8 +62,8 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding import UnknownToolError
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.programs_attach_guard import schedule_holder
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.binding_save_seam import patch_binding_save

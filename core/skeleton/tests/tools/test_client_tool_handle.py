@@ -29,7 +29,8 @@ from tests.tools._client_handle_counter import BODY_RUNS, OVERLONG_NAME
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError, UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import clean_server
 

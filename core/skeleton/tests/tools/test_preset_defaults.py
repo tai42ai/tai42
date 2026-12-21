@@ -12,9 +12,9 @@ from pydantic import Field
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.transformed_run import transformed_tool_runner
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import clean_server
 from .conftest import client_tool_handle

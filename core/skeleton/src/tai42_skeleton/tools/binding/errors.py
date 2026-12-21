@@ -1,8 +1,5 @@
 """The typed errors of the tool-binding engine."""
 
-import logging
-
-from fastmcp.exceptions import ValidationError
 from tai42_contract.errors import ErrorKind
 
 
@@ -30,19 +27,6 @@ class UnknownToolError(Exception):
     def __init__(self, tool_name: str) -> None:
         """Record the missing ``tool_name`` so a caller can tell WHICH tool was not found."""
         super().__init__(f"No such tool: {tool_name}.")
-        self.tool_name = tool_name
-
-
-class ToolArgumentsRefusedError(ValidationError):
-    """A call's arguments its tool's signature does not take, refused before the tool's body runs.
-
-    ``tool_name`` is the tool whose arguments were refused: one a tool's body called may be another than the tool
-    its caller asked for.
-    """
-
-    def __init__(self, tool_name: str, refusals: str) -> None:
-        """Word the refusal of ``tool_name``'s arguments by its ``refusals``, each a field and its rule."""
-        super().__init__(f"Error calling tool {tool_name!r}: invalid arguments: {refusals}", log_level=logging.WARNING)
         self.tool_name = tool_name
 
 

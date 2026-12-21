@@ -10,7 +10,7 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 

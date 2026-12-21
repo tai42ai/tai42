@@ -17,8 +17,8 @@ from pydantic import BaseModel, ValidationError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.schema import _derive_output_schema
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from ..._fakes.mcp_surface import clean_server
 

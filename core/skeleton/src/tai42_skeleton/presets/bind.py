@@ -68,9 +68,9 @@ from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.presets.maps import resolve_preset_maps
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.preset_tool import PresetTool, fixed_value_copy
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 if TYPE_CHECKING:
     from mcp.types import ToolAnnotations

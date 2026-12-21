@@ -1,13 +1,14 @@
-"""A tool's refusal, its body's or its output stage's, as the tool error of its words: raised so, read so at a door."""
+"""A tool's refusal of its arguments, by its body or by its output stage, in its words: raised so, read so at a door."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
 import fastmcp
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
 from tai42_contract.errors import OperationError
 from tai42_contract.interactions import CallerAskNoLanding
 from tai42_contract.presets import PresetOutputStage
@@ -15,10 +16,10 @@ from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.presets import PresetOutputError, run_output_stage
 
 from tai42_skeleton.runs.recorded_values import error_text
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 __all__ = [
+    "ToolArgumentsRefusedError",
     "body_failure_words",
     "framed_failure_words",
     "is_body_failure",
@@ -26,6 +27,19 @@ __all__ = [
     "refusals_as_tool_errors",
     "staged_value",
 ]
+
+
+class ToolArgumentsRefusedError(ValidationError):
+    """A call's arguments its tool's signature does not take, refused before the tool's body runs.
+
+    ``tool_name`` is the tool whose arguments were refused: one a tool's body called may be another than the tool
+    its caller asked for.
+    """
+
+    def __init__(self, tool_name: str, refusals: str) -> None:
+        """Word the refusal of ``tool_name``'s arguments by its ``refusals``, each a field and its rule."""
+        super().__init__(f"Error calling tool {tool_name!r}: invalid arguments: {refusals}", log_level=logging.WARNING)
+        self.tool_name = tool_name
 
 
 @contextmanager

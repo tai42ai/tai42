@@ -18,7 +18,7 @@ import pytest
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 

@@ -26,10 +26,10 @@ from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_skeleton.presets import bind as bind_module
 from tai42_skeleton.presets.bind import merge_fixed, preset_bind
 from tai42_skeleton.presets.maps import PresetMapError
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_result
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.edge_run import edge_run
 from ._bind_app_fakes import OneToolTools

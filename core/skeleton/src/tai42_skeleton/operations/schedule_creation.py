@@ -16,7 +16,7 @@ from tai42_skeleton.operations._authority import assert_runs_as_bindable
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
 from tai42_skeleton.ownership import creating_owner
 from tai42_skeleton.tools.binding import UnknownToolError
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 logger = logging.getLogger(__name__)
 

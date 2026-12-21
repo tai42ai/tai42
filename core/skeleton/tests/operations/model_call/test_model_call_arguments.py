@@ -12,7 +12,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.routers.model_call import call_model
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from ..._http_requests import http_request
 from ._rig import on_the_platform

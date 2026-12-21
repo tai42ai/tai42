@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import ValidationError
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 
 def arguments_refused(
