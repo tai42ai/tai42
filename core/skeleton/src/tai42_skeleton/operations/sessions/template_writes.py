@@ -1,9 +1,10 @@
 """The agent-template family's writes: create, a new version, rollback, rename, delete, tags, and validate.
 
-A create, a new version and a validate share the template's refusals, and a create and a new
-version store the body with its stored folders pinned; a create is also counted
-against its owner's templates limit, the count and the insert under the person's lock. Every
-write but the create is the owner's act, made under the record's lock.
+A create, a new version and a validate share the template's refusals, and a rollback refuses the
+environment of the version it makes active as they do; a create and a new version store the body
+with its stored folders pinned; a create is also counted against its owner's templates limit, the
+count and the insert under the person's lock. Every write but the create is the owner's act, made
+under the record's lock.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from tai42_skeleton.operations import (
     LimitReachedError,
     NotFoundError,
     NotSupportedError,
+    OperationFailedError,
     ValidationRejectedError,
     operation,
 )
@@ -57,6 +59,8 @@ from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.calling_session_reach import tools_refusal
+from tai42_skeleton.sessions.environment_reach import refuse_environment_beyond_reach
+from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import count_open_sessions_of_agent
 from tai42_skeleton.sessions.template_reach import reached_template
 from tai42_skeleton.sessions.template_store import agent_template_store
@@ -199,7 +203,7 @@ async def save_agent_version(
 @operation(
     summary="Validate an agent",
     tags=["agents"],
-    errors=[BadRequestError, ValidationRejectedError],
+    errors=[BadRequestError, OperationFailedError, ValidationRejectedError],
     request_model=AgentTemplateBody,
     response_model=AgentTemplateValidation,
 )
@@ -229,13 +233,18 @@ async def validate_agent(
     response_model=AgentTemplateView,
 )
 async def rollback_agent(name: str, version: int) -> dict[str, Any]:
-    """Make an existing version of the agent template ``name`` the active one; no copy is made."""
+    """Make an existing version of the agent template ``name`` the active one; no copy is made.
+
+    A version whose environment the acting person may not set now is refused, the active one unchanged.
+    """
     require_versioned_store()
     async with template_owner_write(name, OwnershipAct.NEW_VERSION):
         try:
-            await agent_template_store().rollback(name, version)
+            stored = await template_at(name, version)
         except DocumentVersionNotFoundError as exc:
             raise NotFoundError(f"agent {name} has no version {version}") from exc
+        await refuse_environment_beyond_reach(stored.environment)
+        await agent_template_store().rollback(name, version)
     return await template_view(name)
 
 

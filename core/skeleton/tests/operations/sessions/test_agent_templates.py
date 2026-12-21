@@ -21,6 +21,7 @@ from tai42_cli.context import AppContext
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PRESET_NAME_PATTERN
 from tai42_contract.sandbox import SandboxPolicy
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import locks as db_locks
@@ -32,10 +33,11 @@ from tai42_skeleton.operations import (
     LimitReachedError,
     NotFoundError,
     NotSupportedError,
+    OperationFailedError,
     ValidationRejectedError,
 )
 from tai42_skeleton.operations.decorator import operation_metadata_of
-from tai42_skeleton.operations.limits import EffectiveLimits, LimitValues, Person
+from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, EffectiveLimits, LimitValues, Person
 from tai42_skeleton.operations.limits.usage import usage_of
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.sessions import template_ownership as ownership_ops
@@ -43,7 +45,7 @@ from tai42_skeleton.operations.sessions import template_reads, template_writes
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
-from tai42_skeleton.sessions import kind_registry
+from tai42_skeleton.sessions import environment_reach, kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.ownership import FILE_FEATURE, StoredFileOwnership
 
@@ -79,9 +81,9 @@ def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    """Each principal a person of one, its templates limit the figure ``limits["max_agents"]`` names."""
-    figures = {"max_agents": 20}
+def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Each principal a person of one, its templates limit and environment reach the figures ``limits`` names."""
+    figures: dict[str, Any] = {"max_agents": 20, "environment_reach": "custom"}
 
     async def _effective(principal_id: str) -> EffectiveLimits:
         return EffectiveLimits(
@@ -92,12 +94,13 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
                 max_lifetime_seconds=3600,
                 idle_shutdown_seconds=600,
                 network_reach="open",
-                environment_reach="custom",
+                environment_reach=figures["environment_reach"],
                 disk_class=None,
             ),
         )
 
     monkeypatch.setattr(template_writes, "effective_limits", _effective)
+    monkeypatch.setattr(environment_reach, "effective_limits", _effective)
     return figures
 
 
@@ -557,7 +560,180 @@ def test_a_network_above_the_ceiling_is_refused_at_validate_and_one_at_it_passes
     _in_app(body)
 
 
-def test_the_create_past_the_templates_limit_is_refused_429(limits: dict[str, int]) -> None:
+_BASE_REACH_REFUSAL = "your environment reach is the base image only; packages or an image are not yours to set"
+_LISTED_IMAGE = "registry.example/tools@sha256:" + "a" * 64
+
+
+def _allow_images(monkeypatch: pytest.MonkeyPatch, images: list[str]) -> None:
+    monkeypatch.setenv("TAI_SANDBOX_IMAGES", json.dumps(images))
+    reset_all_settings()
+
+
+def _save_doors(over: dict[str, Any]) -> list[Callable[[], Awaitable[Any]]]:
+    return [
+        lambda: template_writes.create_agent("second", **_fields(**over)),
+        lambda: template_writes.save_agent_version("assistant", **_fields(**over)),
+        lambda: template_writes.validate_agent(**_fields(**over)),
+    ]
+
+
+async def _active_version(name: str) -> int:
+    return (await _as("alice", lambda: template_reads.get_agent(name)))["version"]
+
+
+@pytest.mark.parametrize("environment", [{"packages": {"pip": ["x"]}}, {"image": _LISTED_IMAGE}])
+def test_at_the_base_reach_each_save_door_refuses_an_environment_that_sets_anything(
+    environment: dict[str, Any], limits: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _allow_images(monkeypatch, [_LISTED_IMAGE])
+
+    async def body() -> None:
+        await _create("alice", "assistant")
+        limits["environment_reach"] = "base"
+        for act in _save_doors({"environment": environment}):
+            with pytest.raises(BadRequestError, match=f"^{re.escape(_BASE_REACH_REFUSAL)}$") as refused:
+                await _as("alice", act)
+            assert refused.value.extra == {"field": "environment"}
+        assert await _active_version("assistant") == 1
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize("environment", [{}, {"packages": {"apt": [], "pip": [], "npm": []}}])
+def test_at_the_base_reach_each_save_door_passes_an_environment_that_sets_nothing(
+    environment: dict[str, Any], limits: dict[str, Any]
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        limits["environment_reach"] = "base"
+        for act in _save_doors({"environment": environment}):
+            await _as("alice", act)
+        assert await _active_version("assistant") == 2
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize(
+    ("images", "allowed"),
+    [([_LISTED_IMAGE, "registry.example/other:2"], f"{_LISTED_IMAGE}, registry.example/other:2"), ([], "none is set")],
+)
+def test_at_the_custom_reach_an_image_outside_the_deployment_s_images_is_refused_naming_them(
+    images: list[str], allowed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _allow_images(monkeypatch, images)
+    refusal = f"image registry.example/unlisted:1 is not one of the deployment's allowed images ({allowed})"
+
+    async def body() -> None:
+        await _create("alice", "assistant")
+        for act in _save_doors({"environment": {"image": "registry.example/unlisted:1"}}):
+            with pytest.raises(BadRequestError, match=f"^{re.escape(refusal)}$") as refused:
+                await _as("alice", act)
+            assert refused.value.extra == {"field": "environment"}
+
+    _in_app(body)
+
+
+def test_at_the_custom_reach_a_listed_image_and_packages_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    _allow_images(monkeypatch, [_LISTED_IMAGE])
+
+    async def body() -> None:
+        await _create("alice", "assistant")
+        environment = {"image": _LISTED_IMAGE, "packages": {"pip": ["x"]}}
+        for act in _save_doors({"environment": environment}):
+            await _as("alice", act)
+        assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["environment"] == {
+            "image": _LISTED_IMAGE,
+            "packages": {"apt": [], "pip": ["x"], "npm": []},
+        }
+
+    _in_app(body)
+
+
+def test_a_rollback_to_a_version_the_person_may_not_set_now_is_refused_and_one_to_a_plain_version_passes(
+    limits: dict[str, Any],
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        packaged = _fields(environment={"packages": {"pip": ["x"]}})
+        await _as("alice", lambda: template_writes.save_agent_version("assistant", **packaged))
+        await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields()))
+        limits["environment_reach"] = "base"
+        with pytest.raises(BadRequestError, match=f"^{re.escape(_BASE_REACH_REFUSAL)}$") as refused:
+            await _as("alice", lambda: template_writes.rollback_agent("assistant", 2))
+        assert refused.value.extra == {"field": "environment"}
+        assert await _active_version("assistant") == 3
+        rolled = await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
+        assert rolled["version"] == 1
+
+    _in_app(body)
+
+
+def test_a_rollback_to_a_version_whose_image_is_no_longer_listed_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _allow_images(monkeypatch, [_LISTED_IMAGE])
+
+    async def body() -> None:
+        await _create("alice", "assistant", environment={"image": _LISTED_IMAGE})
+        await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields()))
+        _allow_images(monkeypatch, [])
+        refusal = f"image {_LISTED_IMAGE} is not one of the deployment's allowed images (none is set)"
+        with pytest.raises(BadRequestError, match=f"^{re.escape(refusal)}$") as refused:
+            await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
+        assert refused.value.extra == {"field": "environment"}
+        assert await _active_version("assistant") == 2
+
+    _in_app(body)
+
+
+def test_a_rollback_to_an_unknown_version_is_not_found() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        with pytest.raises(NotFoundError, match=r"^agent assistant has no version 9$"):
+            await _as("alice", lambda: template_writes.rollback_agent("assistant", 9))
+
+    _in_app(body)
+
+
+def test_a_validate_with_no_principal_acting_fails_on_an_environment_that_sets_anything() -> None:
+    async def body() -> None:
+        with pytest.raises(OperationFailedError, match=f"^{re.escape(NO_PRINCIPAL_ACTS)}$"):
+            await template_writes.validate_agent(**_fields(environment={"packages": {"npm": ["x"]}}))
+        assert await template_writes.validate_agent(**_fields()) == {"valid": True}
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+def test_each_save_door_over_http_answers_the_base_reach_refusal_naming_environment(
+    door: str, limits: dict[str, Any]
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        limits["environment_reach"] = "base"
+        refused = await _http_save(door, {"environment": {"packages": {"pip": ["x"]}}})
+        assert (refused.status_code, response_json(refused)) == (
+            400,
+            {"error": _BASE_REACH_REFUSAL, "field": "environment"},
+        )
+
+    _in_app(body)
+
+
+def test_the_rollback_over_http_answers_the_base_reach_refusal_naming_environment(limits: dict[str, Any]) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant", environment={"packages": {"pip": ["x"]}})
+        await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields()))
+        limits["environment_reach"] = "base"
+        request = json_request("POST", "/api/agents/assistant/rollback", body={"version": 1}, name="assistant")
+        assert await _http_refusal(request, agents_router.rollback_agent) == {
+            "error": _BASE_REACH_REFUSAL,
+            "field": "environment",
+        }
+        assert await _active_version("assistant") == 2
+
+    _in_app(body)
+
+
+def test_the_create_past_the_templates_limit_is_refused_429(limits: dict[str, Any]) -> None:
     limits["max_agents"] = 2
 
     async def body() -> None:
@@ -573,7 +749,7 @@ def test_the_create_past_the_templates_limit_is_refused_429(limits: dict[str, in
 
 
 def test_two_creates_of_one_person_at_the_last_slot_admit_one(
-    limits: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    limits: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     limits["max_agents"] = 1
     locks = FakeAdvisoryLocks()
