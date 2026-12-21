@@ -121,8 +121,8 @@ async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue, *, 
 
     A park identity the builder refuses asks no driver: the park ends through
     :func:`~tai42_skeleton.interactions.delivery_ladder.end_unbound_park` (a park with no run delivers
-    nothing), what its turn held for the reply is finished unmade, and the record is cleared before the bound as on
-    every other path.
+    nothing), what its turn held for the reply is finished unmade, and the record is cleared before the bound (a park
+    with no run too); at the bound the close clears it.
     """
     run_delivery_id = due.run_delivery_id
     candidates = _due_candidates(due)
