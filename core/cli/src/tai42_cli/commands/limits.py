@@ -1,4 +1,4 @@
-"""``tai limits`` — the per-person settings: the four limits and the network reach.
+"""``tai limits`` — the per-person settings: the four limits, the two reaches and the disk class.
 
 Thin wrappers over ``/api/me/limits`` (the caller's own figures) and the admin-only
 ``/api/limits/{person}`` read and write. A ``<person>`` is a member id or any principal id of
@@ -16,7 +16,7 @@ from tai42_cli.commands._common import app_context, covers, emit_result, seg
 
 app = typer.Typer(
     name="limits",
-    help="Read and set the per-person limits and network reach.",
+    help="Read and set the per-person settings: the four limits, the two reaches and the disk class.",
     no_args_is_help=True,
 )
 
@@ -48,6 +48,11 @@ def _limit_override(value: str, *, option: str) -> int | None:
     if not 1 <= limit <= _LIMIT_MAX:
         raise refusal
     return limit
+
+
+def _setting_override(value: str) -> str | None:
+    """The override a reach or a disk class ``value`` names: the value itself, or ``None`` for ``default``."""
+    return None if value == "default" else value
 
 
 @app.command("me")
@@ -120,6 +125,23 @@ def set_limits(
             help="What the person's sessions reach: open, tools-only, or default to clear the override.",
         ),
     ] = None,
+    environment_reach: Annotated[
+        Literal["base", "custom", "default"] | None,
+        typer.Option(
+            "--environment-reach",
+            help=(
+                "What the person's agents may ask of their environment: custom, base, or default to clear the override."
+            ),
+        ),
+    ] = None,
+    disk_class: Annotated[
+        str | None,
+        typer.Option(
+            "--disk-class",
+            metavar="NAME|default",
+            help="The provider's class for the saved disks of the person's sessions, or default to clear the override.",
+        ),
+    ] = None,
 ) -> None:
     """Set a person's override (admin only); a setting not named stays as it is.
 
@@ -136,8 +158,8 @@ def set_limits(
         for name, value in limits.items()
         if value is not None
     }
-    if network_reach is not None:
-        body["network_reach"] = None if network_reach == "default" else network_reach
+    settings = {"network_reach": network_reach, "environment_reach": environment_reach, "disk_class": disk_class}
+    body.update({name: _setting_override(value) for name, value in settings.items() if value is not None})
     if not body:
         raise typer.BadParameter("name at least one setting to set")
     ctx_obj = app_context(ctx)

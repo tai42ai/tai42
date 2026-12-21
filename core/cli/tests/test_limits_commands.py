@@ -18,6 +18,8 @@ _PERSON = {
         "max_lifetime_seconds": 604800,
         "idle_shutdown_seconds": 1800,
         "network_reach": "open",
+        "environment_reach": "custom",
+        "disk_class": None,
     },
     "effective": {
         "max_open_sessions": 3,
@@ -25,6 +27,8 @@ _PERSON = {
         "max_lifetime_seconds": 604800,
         "idle_shutdown_seconds": 1800,
         "network_reach": "open",
+        "environment_reach": "custom",
+        "disk_class": None,
     },
 }
 
@@ -35,6 +39,8 @@ _MINE = {
     "max_lifetime_seconds": 604800,
     "idle_shutdown_seconds": 1800,
     "network_reach": "tools-only",
+    "environment_reach": "base",
+    "disk_class": "fast",
 }
 
 
@@ -54,6 +60,8 @@ def test_limits_me_prints_each_counted_limit_as_used_of_limit(monkeypatch: pytes
         ["max_lifetime_seconds", "604800"],
         ["idle_shutdown_seconds", "1800"],
         ["network_reach", "tools-only"],
+        ["environment_reach", "base"],
+        ["disk_class", "fast"],
     ]
 
 
@@ -99,6 +107,31 @@ def test_limits_set_network_reach_default_clears_it(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize(
+    ("argv", "sent"),
+    [
+        (["--environment-reach", "base"], {"environment_reach": "base"}),
+        (["--environment-reach", "custom"], {"environment_reach": "custom"}),
+        (["--environment-reach", "default"], {"environment_reach": None}),
+        (["--disk-class", "fast-ssd"], {"disk_class": "fast-ssd"}),
+        (["--disk-class", "default"], {"disk_class": None}),
+    ],
+)
+def test_limits_set_sends_the_environment_reach_and_the_disk_class_or_null_for_default(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], sent: dict
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("PUT", "/api/limits/usr-1")
+        bodies.append(json.loads(request.content))
+        return data_response(_PERSON)
+
+    result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", *argv])
+    assert result.exit_code == 0, result.output
+    assert bodies == [sent]
+
+
+@pytest.mark.parametrize(
     ("option", "setting"),
     [
         ("--max-open-sessions", "max_open_sessions"),
@@ -131,6 +164,7 @@ def test_limits_set_refuses_a_value_the_settings_do_not_admit(monkeypatch: pytes
         ["--max-lifetime-seconds", str(2**63)],
         ["--idle-shutdown-seconds", "soon"],
         ["--network-reach", "closed"],
+        ["--environment-reach", "any"],
         [],
     ):
         result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", *argv])

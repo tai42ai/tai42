@@ -119,12 +119,15 @@ async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_pe
 
     counted = ["--max-open-sessions", "2", "--max-agents", "7"]
     timed = ["--max-lifetime-seconds", "3600", "--idle-shutdown-seconds", "60"]
-    assert override(*counted, *timed, "--network-reach", "tools-only") == {
+    reaches = ["--network-reach", "tools-only", "--environment-reach", "base"]
+    assert override(*counted, *timed, *reaches, "--disk-class", "fast-ssd") == {
         "max_open_sessions": 2,
         "max_agents": 7,
         "max_lifetime_seconds": 3600,
         "idle_shutdown_seconds": 60,
         "network_reach": "tools-only",
+        "environment_reach": "base",
+        "disk_class": "fast-ssd",
     }
     assert mine() == {
         "max_open_sessions": "0 of 2",
@@ -132,9 +135,18 @@ async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_pe
         "max_lifetime_seconds": "3600",
         "idle_shutdown_seconds": "60",
         "network_reach": "tools-only",
+        "environment_reach": "base",
+        "disk_class": "fast-ssd",
     }
 
-    cleared = ["--max-open-sessions", "--max-lifetime-seconds", "--idle-shutdown-seconds", "--network-reach"]
+    cleared = [
+        "--max-open-sessions",
+        "--max-lifetime-seconds",
+        "--idle-shutdown-seconds",
+        "--network-reach",
+        "--environment-reach",
+        "--disk-class",
+    ]
     assert override(*(word for option in cleared for word in (option, "default"))) == {"max_agents": 7}
     assert override("--max-agents", "default") == {}
     assert mine() == {
@@ -143,6 +155,8 @@ async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_pe
         "max_lifetime_seconds": "604800",
         "idle_shutdown_seconds": "1800",
         "network_reach": "open",
+        "environment_reach": "custom",
+        "disk_class": "",
     }
 
 
