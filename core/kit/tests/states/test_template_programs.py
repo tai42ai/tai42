@@ -3,6 +3,8 @@ declarations check compile with exactly the variables their evaluators bind, or 
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 pytest.importorskip("jq")
@@ -146,7 +148,6 @@ async def test_reconcile_non_compiling_jq_is_refused() -> None:
                 reconcile={
                     "orphans": {"content": "this is (not jq"},
                     "close": {"content": "[]"},
-                    "resolutions": {"content": "[]"},
                 }
             )
         )
@@ -167,7 +168,11 @@ async def test_the_bodies_reading_no_stored_text_compile_and_the_others_are_neve
                 "stored": {"purpose": "input", "jq": {"content": "{% include 'programs/body' %}"}},
                 "sibling": {"purpose": "input", "jq": _REFUSED_BODY},
             },
-            reconcile={"orphans": _STORED_BODY, "close": _EMPTY_LIST, "resolutions": _EMPTY_LIST},
+            reconcile={
+                "orphans": _STORED_BODY,
+                "close": _EMPTY_LIST,
+                "input": {"schema": {"type": "object"}, "check": _EMPTY_LIST},
+            },
         )
     )
     rendered: list[TemplatedText] = []
@@ -186,7 +191,7 @@ async def test_the_bodies_reading_no_stored_text_compile_and_the_others_are_neve
         ({"declarations": {"schema": {"type": "object"}, "check": _REFUSED_BODY}}, "declarations check is refused"),
         ({"template_jq": {"bad": {"purpose": "input", "jq": _REFUSED_BODY}}}, "template_jq 'bad' is refused"),
         (
-            {"reconcile": {"orphans": _STORED_BODY, "close": _REFUSED_BODY, "resolutions": _EMPTY_LIST}},
+            {"reconcile": {"orphans": _STORED_BODY, "close": _REFUSED_BODY}},
             "reconcile close is refused",
         ),
     ],
@@ -196,6 +201,38 @@ async def test_a_body_reading_no_stored_text_is_refused_where_it_does_not_compil
     template = validate_template(program_template_doc(**section))
     with pytest.raises(TemplateValidationError, match=refusal):
         await compile_programs_reading_no_stored_text(template, _inline_content)
+
+
+async def test_reconcile_programs_compile_with_the_variables_they_run_with() -> None:
+    template = await _compiled(
+        program_template_doc(
+            reconcile={
+                "orphans": {"content": "[$parameters, $declarations, $previous] | []"},
+                "input": {
+                    "schema": {"type": "object"},
+                    "check": {"content": ".reason | IN($declarations.reasons[], $previous.reasons[], $parameters.r)"},
+                },
+                "close": {
+                    "content": "[$input.reason, $orphan.label, $declarations, $previous, $parameters] | []",
+                },
+            }
+        )
+    )
+    assert template.reconcile is not None
+
+
+@pytest.mark.parametrize(
+    ("label", "over"),
+    [
+        ("orphans", {"orphans": {"content": "$orphan"}}),
+        ("input check", {"input": {"schema": {"type": "object"}, "check": {"content": "$input.reason"}}}),
+        ("close", {"close": {"content": "$other"}}),
+    ],
+)
+async def test_a_reconcile_program_reading_an_unbound_variable_is_refused(label: str, over: dict[str, Any]) -> None:
+    reconcile = {"orphans": {"content": "[]"}, "close": {"content": "[]"}, **over}
+    with pytest.raises(TemplateValidationError, match=rf"^template 'demo' reconcile {label} is refused: "):
+        await _compiled(program_template_doc(reconcile=reconcile))
 
 
 def test_the_refusal_names_the_program_and_carries_jq_s_message() -> None:

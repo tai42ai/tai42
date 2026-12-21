@@ -4,12 +4,15 @@ schema rules its fragment is held to, parameter substitution, regime lookup and 
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 from tai42_contract.states.errors import TemplateValidationError
+from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.template import TemplatedText
 
+from tai42_kit.states.template_refs import state_template_program_bodies
 from tai42_kit.states.templates import (
     StateTemplate,
     regime_for,
@@ -344,27 +347,51 @@ async def test_update_may_write_any_regime_including_single() -> None:
 # --------------------------------------------------------------------------- #
 # reconcile                                                                     #
 # --------------------------------------------------------------------------- #
-async def test_reconcile_parses_three_jq_programs() -> None:
+async def test_reconcile_parses_its_programs_and_the_close_input() -> None:
     template = validate_template(
         program_template_doc(
             reconcile={
                 "orphans": {"content": "[.ledger[]? | {id, label: .id}]"},
-                "resolutions": {"content": "[.resolutions[]?]"},
-                "close": {"content": '[{op: "remove", path: ["ledger"], keys: [$id]}]'},
+                "close": {"content": '[{op: "remove_by_key", path: ["ledger"], key_field: "id", key: $orphan.id}]'},
+                "input": {"schema": {"type": "object"}, "check": {"content": ".reason != null"}},
             }
         )
     )
     assert template.reconcile is not None
     assert template.reconcile.orphans.content is not None
     assert template.reconcile.orphans.content.startswith("[.ledger")
+    assert template.to_document()["reconcile"]["input"] == {
+        "schema": {"type": "object"},
+        "check": {"content": ".reason != null"},
+    }
     assert (validate_template(template.to_document())).reconcile == template.reconcile
+
+
+@pytest.mark.parametrize("extra", [{}, {"input": {"schema": {"type": "object"}}}], ids=["no-input", "schema-only"])
+async def test_reconcile_emits_the_close_input_as_declared(extra: dict[str, Any]) -> None:
+    reconcile = {"orphans": {"content": "[]"}, "close": {"content": "[]"}, **extra}
+    template = validate_template(program_template_doc(reconcile=reconcile))
+    assert template.to_document()["reconcile"] == reconcile
+    assert (validate_template(template.to_document())).reconcile == template.reconcile
+
+
+async def test_a_blank_reconcile_input_check_is_refused() -> None:
+    with pytest.raises(TemplateValidationError) as excinfo:
+        validate_template(
+            program_template_doc(
+                reconcile={
+                    "orphans": {"content": "[]"},
+                    "close": {"content": "[]"},
+                    "input": {"schema": {"type": "object"}, "check": {"content": "  "}},
+                }
+            )
+        )
+    assert str(excinfo.value) == "reconcile input check must be a non-empty jq predicate or omitted"
 
 
 async def test_reconcile_missing_a_program_is_refused() -> None:
     with pytest.raises(ValidationError, match=r"reconcile\.close\n  Field required"):
-        validate_template(
-            program_template_doc(reconcile={"orphans": {"content": "."}, "resolutions": {"content": "."}})
-        )
+        validate_template(program_template_doc(reconcile={"orphans": {"content": "."}}))
 
 
 async def test_empty_or_badly_named_members_are_refused() -> None:
@@ -377,11 +404,7 @@ async def test_empty_or_badly_named_members_are_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq 'r' jq must be a non-empty"):
         validate_template(program_template_doc(template_jq={"r": {"purpose": "update", "jq": {"content": ""}}}))
     with pytest.raises(TemplateValidationError, match="reconcile close must be a non-empty"):
-        validate_template(
-            program_template_doc(
-                reconcile={"orphans": {"content": "."}, "close": {"content": "  "}, "resolutions": {"content": "."}}
-            )
-        )
+        validate_template(program_template_doc(reconcile={"orphans": {"content": "."}, "close": {"content": "  "}}))
 
 
 # --------------------------------------------------------------------------- #
@@ -405,15 +428,15 @@ async def test_reconcile_by_id_is_accepted_and_round_trips() -> None:
     doc = program_template_doc(
         reconcile={
             "orphans": {"id": "stored-orphans"},
-            "resolutions": {"content": "[.resolutions[]?]"},
             "close": {"id": "stored-close"},
+            "input": {"schema": {"type": "object"}, "check": {"id": "stored-check"}},
         }
     )
     template = validate_template(doc)
     assert template.reconcile is not None
     assert template.reconcile.orphans == TemplatedText(id="stored-orphans")
     assert template.reconcile.close == TemplatedText(id="stored-close")
-    assert template.to_document()["reconcile"]["orphans"] == {"id": "stored-orphans"}
+    assert template.to_document()["reconcile"] == doc["reconcile"]
     assert (validate_template(template.to_document())).reconcile == template.reconcile
 
 
@@ -429,7 +452,6 @@ async def test_program_body_with_a_stray_key_is_refused() -> None:
                 reconcile={
                     "orphans": {"content": ".", "extra": 1},
                     "close": {"content": "."},
-                    "resolutions": {"content": "."},
                 }
             )
         )
@@ -458,3 +480,20 @@ def test_a_fragment_is_checked_against_its_document_and_answered_with_the_defaul
     assert validate_template_fragment(typed, fragment) == {"type": "object", "properties": {"cap": {"type": "integer"}}}
     with pytest.raises(TemplateValidationError, match="not a property of the fragment"):
         validate_template_fragment(typed, {"type": "object", "properties": {"other": {"type": "string"}}})
+
+
+def test_the_program_bodies_are_listed_with_their_sites_in_document_order() -> None:
+    doc = program_template_doc(
+        declarations={"schema": {"type": "object"}, "check": {"id": "stored-declarations"}},
+        reconcile={
+            "orphans": {"id": "stored-orphans"},
+            "close": {"content": "[]"},
+            "input": {"schema": {"type": "object"}, "check": {"id": "stored-input"}},
+        },
+    )
+    bodies = state_template_program_bodies(StateTemplateDocument.model_validate(doc))
+    assert [(site, body) for site, body in bodies if site.startswith("reconcile")] == [
+        ("reconcile.orphans", TemplatedText(id="stored-orphans")),
+        ("reconcile.close", TemplatedText(content="[]")),
+        ("reconcile.input.check", TemplatedText(id="stored-input")),
+    ]

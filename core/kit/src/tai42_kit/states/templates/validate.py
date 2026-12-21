@@ -4,8 +4,8 @@ Parses a raw JSON document into a :class:`~tai42_kit.states.templates.model.Stat
 the document's shape (every section, the name law, no key outside the platform set) is the
 contract's :class:`~tai42_contract.states.models.StateTemplateDocument`; this module adds the
 rules that span sections — parameter markers against declared parameters, the
-fragment as an object schema, each parameter and declarations schema as a schema whose
-references resolve inside it, regime and program paths inside the fragment, program names and
+fragment as an object schema, each parameter, declarations and reconcile input schema as a schema
+whose references resolve inside it, regime and program paths inside the fragment, program names and
 params as jq identifiers, and every inline jq body non-empty. A consumer keeps its own documents
 beside the template under its own kind (validated through its registered attach validator).
 """
@@ -55,12 +55,16 @@ def _check_value_schema(schema: dict[str, Any], *, where: str) -> None:
         raise TemplateValidationError(str(exc)) from exc
 
 
+def _check_predicate(check: TemplatedText | None, *, where: str) -> None:
+    """An optional ``check`` given inline is non-empty."""
+    if check is not None and check.content is not None and is_empty_expression(check.content):
+        raise TemplateValidationError(f"{where} must be a non-empty jq predicate or omitted")
+
+
 def _check_declarations(declarations: StateTemplateDeclarations) -> None:
     """The declarations schema is a value schema (:func:`_check_value_schema`); an inline ``check`` is non-empty."""
     _check_value_schema(declarations.schema_, where="declarations schema")
-    check = declarations.check
-    if check is not None and check.content is not None and is_empty_expression(check.content):
-        raise TemplateValidationError("declarations check must be a non-empty jq predicate or omitted")
+    _check_predicate(declarations.check, where="declarations check")
 
 
 def _check_identifier_list(values: list[str], *, where: str) -> None:
@@ -103,9 +107,12 @@ def _check_template_jq(programs: dict[str, StateTemplateJq]) -> None:
 
 
 def _check_reconcile(reconcile: StateTemplateReconcile) -> None:
-    """Each inline reconcile program is non-empty."""
-    for label in ("orphans", "close", "resolutions"):
-        _check_program_body(getattr(reconcile, label), where=f"reconcile {label}")
+    """Each inline reconcile program is non-empty; the input schema is a value schema (:func:`_check_value_schema`)."""
+    _check_program_body(reconcile.orphans, where="reconcile orphans")
+    _check_program_body(reconcile.close, where="reconcile close")
+    if reconcile.input is not None:
+        _check_value_schema(reconcile.input.schema_, where="reconcile input schema")
+        _check_predicate(reconcile.input.check, where="reconcile input check")
 
 
 def _validate_fragment_schema(name: str, fragment: dict[str, Any]) -> None:
@@ -154,8 +161,8 @@ def _check_program_paths(programs: dict[str, StateTemplateJq], fragment: dict[st
 def validate_template_document(doc: Any) -> StateTemplateDocument:
     """The checks of a state-template document that read the document alone, whatever its fragment.
 
-    The document must carry ``kind == "state-template"``; each parameter and declarations
-    schema is a valid value schema, program names and params are jq identifiers, and every inline
+    The document must carry ``kind == "state-template"``; each parameter, declarations
+    and reconcile input schema is a valid value schema, program names and params are jq identifiers, and every inline
     jq body is non-empty. No body is rendered or compiled here:
     :func:`~tai42_kit.states.templates.programs.compile_programs` does both. Raises on the first
     violation: pydantic's ``ValidationError`` where the document does not parse as a

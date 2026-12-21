@@ -195,7 +195,11 @@ async def test_put_template_naming_ids_the_store_lacks_is_refused_with_every_sit
             "schema": {"id": "missing-fragment"},
             "declarations": {"schema": {"type": "object"}, "check": {"id": "jq/missing"}},
             "template_jq": {"any_due": {"purpose": "input", "jq": {"id": "jq/due"}}},
-            "reconcile": {"orphans": {"id": "jq/orphans"}, "close": {"content": "[]"}, "resolutions": {"id": "jq/res"}},
+            "reconcile": {
+                "orphans": {"id": "jq/orphans"},
+                "close": {"content": "[]"},
+                "input": {"schema": {"type": "object"}, "check": {"id": "jq/admit"}},
+            },
         }
     )
     with pytest.raises(TemplateValidationError) as caught:
@@ -205,7 +209,7 @@ async def test_put_template_naming_ids_the_store_lacks_is_refused_with_every_sit
         "stored id 'jq/missing' at declarations.check is not a stored template",
         "stored id 'jq/due' at template_jq.any_due.jq is not a stored template",
         "stored id 'jq/orphans' at reconcile.orphans is not a stored template",
-        "stored id 'jq/res' at reconcile.resolutions is not a stored template",
+        "stored id 'jq/admit' at reconcile.input.check is not a stored template",
     ]
     assert await svc.get_template("byidtpl") is None
 

@@ -27,6 +27,11 @@ def _declarations_doc(schema: dict[str, Any]) -> dict[str, Any]:
     return template_doc(declarations={"schema": schema})
 
 
+def _reconcile_input_doc(schema: dict[str, Any]) -> dict[str, Any]:
+    programs = {"orphans": {"content": "[]"}, "close": {"content": "[]"}}
+    return template_doc(reconcile={**programs, "input": {"schema": schema}})
+
+
 @pytest.mark.parametrize(
     ("doc", "message"),
     [
@@ -56,6 +61,16 @@ def _declarations_doc(schema: dict[str, Any]) -> dict[str, Any]:
             _declarations_doc({"minLength": -1}),
             "declarations schema breaks the JSON Schema rules at minLength: -1 is less",
             id="declarations-meta-schema-misfit",
+        ),
+        pytest.param(
+            _reconcile_input_doc({"type": "nope"}),
+            "reconcile input schema breaks the JSON Schema rules at type: 'nope' is not valid",
+            id="reconcile-input-meta-schema-misfit",
+        ),
+        pytest.param(
+            _reconcile_input_doc({"$ref": "#/$defs/missing"}),
+            "reconcile input schema breaks the JSON Schema rules at $ref: $ref '#/$defs/missing' does not resolve",
+            id="reconcile-input-unresolved-ref",
         ),
         pytest.param(
             _parameter_doc(

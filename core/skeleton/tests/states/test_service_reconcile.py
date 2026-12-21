@@ -19,10 +19,16 @@ pytestmark = pytest.mark.usefixtures("door_context")
 
 async def _attach_template(svc: StatesService, *, declarations: dict, options: dict | None = None) -> None:
     decl_template = _template_doc(
-        "m", declarations={"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}}
+        "m",
+        parameters={
+            "limit": {"schema": {"type": "integer"}, "default": 1},
+            "scale": {"schema": {"type": "integer"}, "default": 2},
+        },
+        declarations={"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
     )
     await svc.put_template(decl_template, replace=False)
-    await svc.attach("alerts", "m", AttachBody(path=["sub"], declarations=declarations, options=options or {}))
+    body = AttachBody(path=["sub"], parameters={"limit": 5}, declarations=declarations, options=options or {})
+    await svc.attach("alerts", "m", body)
 
 
 async def _noop() -> None:
@@ -33,14 +39,16 @@ async def test_attach_runs_reconciler_with_a_first_attach_context(svc: StatesSer
     await svc.put_declaration(_STATE)
     seen = []
     svc.register_attach_reconciler(lambda ctx: seen.append(ctx) or _noop())
-    await _attach_template(svc, declarations={"n": 1}, options={"on_orphan": "close"})
+    await _attach_template(svc, declarations={"n": 1}, options={"close": {}})
     (ctx,) = seen
     assert ctx.state == "alerts"
     assert ctx.template.name == "m"
     assert ctx.operation == "attach"
+    assert ctx.path == ["sub"]
+    assert ctx.parameters == {"limit": 5, "scale": 2}
     assert ctx.previous_declarations is None
     assert ctx.new_declarations == {"n": 1}
-    assert ctx.options == {"on_orphan": "close"}
+    assert ctx.options == {"close": {}}
 
 
 async def test_update_declarations_runs_reconciler_with_previous_and_options(svc: StatesService) -> None:
@@ -48,12 +56,14 @@ async def test_update_declarations_runs_reconciler_with_previous_and_options(svc
     await _attach_template(svc, declarations={"n": 1})
     seen = []
     svc.register_attach_reconciler(lambda ctx: seen.append(ctx) or _noop())
-    await svc.update_attachment_declarations("alerts", "m", {"n": 2}, options={"on_orphan": "refuse"})
+    await svc.update_attachment_declarations("alerts", "m", {"n": 2}, options={"close": {"n": 1}})
     (ctx,) = seen
     assert ctx.operation == "update_declarations"
+    assert ctx.path == ["sub"]
+    assert ctx.parameters == {"limit": 5, "scale": 2}
     assert ctx.previous_declarations == {"n": 1}
     assert ctx.new_declarations == {"n": 2}
-    assert ctx.options == {"on_orphan": "refuse"}
+    assert ctx.options == {"close": {"n": 1}}
     # options are a per-operation directive passed to the reconciler, never stored.
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     assert "options" not in store.attachments[("alerts", "m")]

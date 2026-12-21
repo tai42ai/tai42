@@ -33,7 +33,7 @@ class _AttachReconcileRecords:
     The :class:`~tai42_contract.states.AttachReconcileRecords` handle bound to one
     state and the attach's transaction ``conn``. Every call runs on that
     transaction: ``merge`` and the keyed ``apply`` write on it (so a reconciler's
-    resolution commits with the attach or rolls back with a refusal), and
+    record change commits with the attach or rolls back with a refusal), and
     ``read``/``list_subjects`` read on it too, so a reconciler sees its own
     in-flight merges. Writes are completed and audited through the service
     chokepoint exactly like any facet write.
@@ -73,17 +73,15 @@ class _AttachReconcileRecords:
 
 def _reconcile_refusal(context: AttachReconcileContext, orphans: list[tuple[StateSubject, dict[str, Any]]]) -> str:
     shown = orphans[:_RECONCILE_LIST_CAP]
-    listed = "; ".join(
-        f"[{subject.kind}:{subject.key}] {item.get('label', item.get('id'))} (id {item.get('id')})"
-        for subject, item in shown
-    )
+    listed = "; ".join(f"[{subject.kind}:{subject.key}] {item['label']} (id {item['id']})" for subject, item in shown)
     more = len(orphans) - len(shown)
     if more > 0:
         listed = f"{listed}; … and {more} more"
     return (
-        f"re-attaching template {context.template.name!r} on state {context.state!r} would orphan "
+        f"updating the declarations of template {context.template.name!r} on state {context.state!r} would orphan "
         f"{len(orphans)} open record item(s) the new declarations no longer cover: {listed}. "
-        'Re-attach with options {"orphans": "close", "resolution": "<not-done resolution>"} to close them.'
+        "Repeat the update with options.close — the close input the template's reconcile declares "
+        "({} when it declares none) — to close them."
     )
 
 
@@ -92,7 +90,7 @@ def _reconcile_orphans_extra(orphans: list[tuple[StateSubject, dict[str, Any]]])
 
     Carries each orphan's subject key/kind and the orphan item's id/label so a UI
     keys its resolve step on the data, not the prose. ``reconcile`` flags the one
-    refusal that has the close-with-resolution follow-up.
+    refusal the caller answers by repeating the update with ``options.close``.
     """
     return {
         "reconcile": True,
@@ -100,8 +98,8 @@ def _reconcile_orphans_extra(orphans: list[tuple[StateSubject, dict[str, Any]]])
             {
                 "subject": subject.key,
                 "kind": subject.kind,
-                "id": item.get("id"),
-                "label": item.get("label", item.get("id")),
+                "id": item["id"],
+                "label": item["label"],
             }
             for subject, item in orphans
         ],

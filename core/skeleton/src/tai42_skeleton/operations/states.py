@@ -274,9 +274,13 @@ async def attach_state_template(name: str, template: str, body: dict[str, Any]) 
 async def update_state_attachment(
     name: str, template: str, declarations: dict[str, Any], options: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Replace an attachment's static declaration values and reconcile ``options``.
+    """Replace an attachment's static declaration values.
 
-    Re-runs the attach validators and reconcilers and recomposes the effective schema.
+    ``options`` is a per-operation bag of directives for the attach reconcilers, never stored; its
+    ``close`` key, the close input the template's ``reconcile.input`` declares (``{}`` when it
+    declares none), closes the open records the new declarations orphan. Without it an update that
+    orphans records is refused with their list. Re-runs the attach validators and reconcilers
+    and recomposes the effective schema.
     """
     with states_door():
         held = await states_facet().update_attachment_declarations(name, template, declarations, options=options)

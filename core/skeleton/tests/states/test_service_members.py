@@ -1,8 +1,8 @@
-"""The states service's ``template_jq`` programs (input eval + update apply), name
-resolution across attachments, and the built-in template-document reconciler — driven
-against the in-memory ``FakeStatesStore`` (no live database). The op_id idempotency and the
-composing-regime refusal that need real Postgres semantics are pinned in
-``test_store_integration.py``; this file covers the evaluate-and-dispatch logic.
+"""The states service's ``template_jq`` programs (input eval + update apply) and name
+resolution across attachments — driven against the in-memory ``FakeStatesStore`` (no live
+database). The op_id idempotency and the composing-regime refusal that need real Postgres
+semantics are pinned in ``test_store_integration.py``; this file covers the
+evaluate-and-dispatch logic.
 """
 
 from __future__ import annotations
@@ -21,27 +21,22 @@ from tai42_kit.utils.data import JqBudgetExceededError
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.service import reconcile as reconcile_mod
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
-from .._textless_errors import textless_errors
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
 
 _ORIGIN = WriteOrigin(consumer="c")
 
-# The stored jq resources a by-id ``template_jq``/``reconcile`` program names, keyed by id →
+# The stored jq resources a by-id ``template_jq`` program names, keyed by id →
 # its jq body. Mutable, so a test can delete an id after save to exercise the run-time
 # fetch-failure door. Reset by the ``svc`` fixture.
 _STORED_PROGRAMS_BASE = {
     "stored-anything-due": "(.ledger // []) | length > 0",
     "stored-add": '[{op: "set", path: ["ledger"], value: ((.ledger // []) + [$input])}]',
-    "stored-orphans": "$new.allowed as $a|[(.ledger//[])[]|select(.id as $i|($a|index($i))==null)|{id,label:.id}]",
-    "stored-resolutions": '["closed"]',
-    "stored-close": '[{op: "set", path: ["ledger"], value: []}]',
 }
 _STORED_PROGRAMS: dict[str, str] = dict(_STORED_PROGRAMS_BASE)
 
@@ -302,95 +297,6 @@ async def test_qualified_unknown_program_on_an_attached_template_is_a_not_found(
 
 
 # --------------------------------------------------------------------------- #
-# the built-in template-document reconciler                                     #
-# --------------------------------------------------------------------------- #
-_RECON_TEMPLATE = StateTemplateDocument.model_validate(
-    {
-        "name": "reconciler",
-        "schema": {
-            "type": "object",
-            "properties": {
-                "ledger": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}
-            },
-        },
-        "declarations": {"schema": {"type": "object", "properties": {"allowed": {"type": "array"}}}},
-        "reconcile": {
-            "orphans": {
-                "content": (
-                    "$new.allowed as $a|[(.ledger//[])[]|select(.id as $i|($a|index($i))==null)|{id,label:.id}]"
-                )
-            },
-            "resolutions": {"content": '["closed"]'},
-            "close": {"content": '[{op: "set", path: ["ledger"], value: []}]'},
-        },
-    }
-)
-
-
-async def _attached_reconciler(svc: StatesService) -> None:
-    await svc.put_declaration(_STATE)
-    await svc.put_template(_RECON_TEMPLATE, replace=False)
-    await svc.attach(_STATE.name, "reconciler", AttachBody(path=[], declarations={"allowed": ["a", "c"]}))
-    await svc.replace(_STATE.name, _subject(), {"ledger": [{"id": "a"}, {"id": "c"}]}, origin=_ORIGIN)
-
-
-async def test_reconcile_refuses_a_declarations_edit_that_orphans(svc: StatesService) -> None:
-    await _attached_reconciler(svc)
-    with pytest.raises(TemplateValidationError, match="would orphan") as excinfo:
-        await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
-    # The refusal carries the orphan list as STRUCTURED data (not only prose), so the UI
-    # keys its resolve step on ``extra.orphans`` rather than matching the message.
-    extra = excinfo.value.extra
-    assert extra is not None
-    assert extra["reconcile"] is True
-    assert [o["id"] for o in extra["orphans"]] == ["c"]
-    # The refused declarations edit rolled back — the attachment still declares the old set.
-    attachments = await svc.list_attachments(_STATE.name, template="reconciler")
-    assert attachments[0]["declarations"] == {"allowed": ["a", "c"]}
-
-
-def test_states_door_propagates_structured_extra_to_the_operation_error() -> None:
-    # The one seam every states op runs through carries a StatesError's structured ``extra``
-    # onto the mapped operation error, so a 422 body exposes the orphan payload.
-    from tai42_skeleton.operations.errors import ValidationRejectedError
-    from tai42_skeleton.operations.states_door import states_door
-
-    payload = {"reconcile": True, "orphans": [{"subject": "s", "id": "c"}]}
-    with pytest.raises(ValidationRejectedError) as excinfo, states_door():
-        raise TemplateValidationError("would orphan …", extra=payload)
-    assert excinfo.value.extra == payload
-
-
-async def test_reconcile_closes_orphans_with_the_close_directive(svc: StatesService) -> None:
-    await _attached_reconciler(svc)
-    await svc.update_attachment_declarations(
-        _STATE.name, "reconciler", {"allowed": ["a"]}, options={"orphans": "close", "resolution": "closed"}
-    )
-    attachments = await svc.list_attachments(_STATE.name, template="reconciler")
-    assert attachments[0]["declarations"] == {"allowed": ["a"]}
-    view = await svc.read(_STATE.name, _subject())
-    assert view is not None
-    assert view.data["ledger"] == []
-
-
-async def test_reconcile_close_refuses_an_undeclared_resolution(svc: StatesService) -> None:
-    await _attached_reconciler(svc)
-    with pytest.raises(TemplateValidationError, match="not a not-done resolution"):
-        await svc.update_attachment_declarations(
-            _STATE.name, "reconciler", {"allowed": ["a"]}, options={"orphans": "close", "resolution": "nope"}
-        )
-
-
-async def test_reconcile_is_a_noop_when_nothing_orphans(svc: StatesService) -> None:
-    await _attached_reconciler(svc)
-    # Widening the allowed set orphans nothing, so the edit lands with no close.
-    await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a", "c", "d"]})
-    view = await svc.read(_STATE.name, _subject())
-    assert view is not None
-    assert view.data["ledger"] == [{"id": "a"}, {"id": "c"}]
-
-
-# --------------------------------------------------------------------------- #
 # loud-error branches (never a silent degrade)                                  #
 # --------------------------------------------------------------------------- #
 async def test_program_evaluation_failure_is_loud(svc: StatesService) -> None:
@@ -431,33 +337,6 @@ async def test_a_pool_fault_in_an_update_program_is_not_the_author_s_error(
         await svc.apply_template_jq(_STATE.name, _subject(), "add", {"id": "b"}, op_id=None, origin=_ORIGIN)
 
 
-async def test_a_pool_fault_in_a_reconcile_program_is_not_the_author_s_error(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _attached_reconciler(svc)
-    monkeypatch.setattr(reconcile_mod, "run_jq_first", _worker_lost)
-    # The attach-reconciler seam turns every fault but the author's refusal into the server's error.
-    with pytest.raises(RuntimeError, match=r"attach reconciler .* failed") as excinfo:
-        await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
-    assert isinstance(excinfo.value.__cause__, ComputeWorkerLostError)
-
-
-@textless_errors
-async def test_a_reconciler_that_raises_with_no_text_is_told_by_its_type(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch, error: Exception
-) -> None:
-    async def raises(*args: object, **kwargs: object) -> object:
-        raise error
-
-    await _attached_reconciler(svc)
-    monkeypatch.setattr(reconcile_mod, "run_jq_first", raises)
-    with pytest.raises(RuntimeError) as failed:
-        await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
-    assert str(failed.value) == (
-        f"attach reconciler for template 'reconciler' on state {_STATE.name!r} failed: {type(error).__name__}"
-    )
-
-
 async def _budget_exceeded(*_args: object, **_kwargs: object) -> object:
     raise JqBudgetExceededError("jq evaluation exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed")
 
@@ -484,17 +363,6 @@ async def test_an_update_program_past_its_budget_is_the_author_s_refusal(
         await svc.apply_template_jq(_STATE.name, _subject(), "add", {"id": "b"}, op_id=None, origin=_ORIGIN)
 
 
-async def test_a_reconcile_program_past_its_budget_is_the_author_s_refusal(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _attached_reconciler(svc)
-    monkeypatch.setattr(reconcile_mod, "run_jq_first", _budget_exceeded)
-    with pytest.raises(
-        TemplateValidationError, match=r"^reconcile orphans failed to evaluate: jq evaluation exceeded 10s"
-    ):
-        await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
-
-
 async def test_a_save_time_compile_past_its_budget_is_the_author_s_refusal(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -516,35 +384,6 @@ async def test_a_save_time_compile_past_its_budget_is_the_author_s_refusal(
         "template 'byid' template_jq 'any_due' is refused: "
         "jq compile exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed"
     )
-
-
-async def test_reconcile_unknown_directive_is_loud(svc: StatesService) -> None:
-    await _attached_reconciler(svc)
-    with pytest.raises(TemplateValidationError, match="unknown reconcile directive"):
-        await svc.update_attachment_declarations(
-            _STATE.name, "reconciler", {"allowed": ["a"]}, options={"orphans": "drop"}
-        )
-
-
-async def test_reconcile_orphans_returning_a_non_list_is_loud(svc: StatesService) -> None:
-    template = StateTemplateDocument.model_validate(
-        {
-            "name": "reconciler",
-            "schema": {"type": "object", "properties": {"ledger": {"type": "array"}}},
-            "declarations": {"schema": {"type": "object", "properties": {"allowed": {"type": "array"}}}},
-            "reconcile": {
-                "orphans": {"content": '"not a list"'},
-                "resolutions": {"content": "[]"},
-                "close": {"content": "[]"},
-            },
-        }
-    )
-    await svc.put_declaration(_STATE)
-    await svc.put_template(template, replace=False)
-    await svc.attach(_STATE.name, "reconciler", AttachBody(path=[], declarations={"allowed": []}))
-    await svc.replace(_STATE.name, _subject(), {"ledger": []}, origin=_ORIGIN)
-    with pytest.raises(TemplateValidationError, match="reconcile orphans must return a list"):
-        await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
 
 
 # --------------------------------------------------------------------------- #
@@ -706,56 +545,3 @@ async def test_input_program_by_id_unfetchable_at_run_time_is_loud(svc: StatesSe
         match=r"template 'byid' template_jq 'any_due' references stored id 'stored-anything-due'",
     ):
         await svc.eval_template_jq(_STATE.name, _subject(), "any_due", {})
-
-
-_RECON_BY_ID_TEMPLATE = StateTemplateDocument.model_validate(
-    {
-        "name": "reconciler",
-        "schema": {
-            "type": "object",
-            "properties": {
-                "ledger": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}
-            },
-        },
-        "declarations": {"schema": {"type": "object", "properties": {"allowed": {"type": "array"}}}},
-        "reconcile": {
-            "orphans": {"id": "stored-orphans"},
-            "resolutions": {"id": "stored-resolutions"},
-            "close": {"id": "stored-close"},
-        },
-    }
-)
-
-
-async def test_reconcile_by_id_programs_resolve_and_close(svc: StatesService) -> None:
-    # A reconcile whose three programs are stored by id renders each immediately before it runs;
-    # a declarations edit that orphans is closed through the by-id ``close`` program.
-    await svc.put_declaration(_STATE)
-    await svc.put_template(_RECON_BY_ID_TEMPLATE, replace=False)
-    await svc.attach(_STATE.name, "reconciler", AttachBody(path=[], declarations={"allowed": ["a", "c"]}))
-    await svc.replace(_STATE.name, _subject(), {"ledger": [{"id": "a"}, {"id": "c"}]}, origin=_ORIGIN)
-    await svc.update_attachment_declarations(
-        _STATE.name, "reconciler", {"allowed": ["a"]}, options={"orphans": "close", "resolution": "closed"}
-    )
-    view = await svc.read(_STATE.name, _subject())
-    assert view is not None
-    assert view.data["ledger"] == []
-
-
-async def test_reconcile_by_id_unfetchable_is_loud_at_save(svc: StatesService) -> None:
-    template = StateTemplateDocument.model_validate(
-        {
-            "name": "reconciler",
-            "schema": {"type": "object", "properties": {"ledger": {"type": "array"}}},
-            "declarations": {"schema": {"type": "object", "properties": {"allowed": {"type": "array"}}}},
-            "reconcile": {
-                "orphans": {"id": "ghost"},
-                "resolutions": {"content": "[]"},
-                "close": {"content": "[]"},
-            },
-        }
-    )
-    await svc.put_declaration(_STATE)
-    with pytest.raises(TemplateValidationError) as excinfo:
-        await svc.put_template(template, replace=False)
-    assert str(excinfo.value) == "stored id 'ghost' at reconcile.orphans is not a stored template"

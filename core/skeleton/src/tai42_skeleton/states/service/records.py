@@ -206,8 +206,8 @@ class _RecordMixin(_StatesServiceBase):
 
         Refuses a composing-path shape violation before the ledger insert, stamps ``_trace`` under a
         traced attach, and records one write row. A replayed ``op_id`` returns ``applied=False``;
-        guarded ops land in ``skipped``. With ``conn`` the write joins the caller's transaction (a
-        attach reconciler's resolution).
+        guarded ops land in ``skipped``. With ``conn`` the write joins the caller's transaction (an
+        attach reconciler's write).
         """
         self._ensure_available()
         if not isinstance(ops, list):

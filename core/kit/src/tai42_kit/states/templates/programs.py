@@ -29,15 +29,19 @@ from tai42_kit.utils.data.jq_util import compile_check
 # names, so every evaluator binds the same set.
 DECLARATIONS_CHECK_VARIABLES: tuple[str, ...] = ("parameters",)
 
-# The named jq variables each reconcile program reads beside its ``.``, per program. ``.``
-# holds the one thing the program maps (``orphans``/``close`` the record subtree,
-# ``resolutions`` the new declarations); everything else the reconciler supplies is a named
-# variable. A program compiles at upload with its label's names, so the reconcile evaluator
-# binds the same set for each label.
+# The named jq variables every reconcile program reads beside its ``.``: ``$parameters`` the
+# attachment's effective parameters, ``$declarations`` the declarations the update writes,
+# ``$previous`` the declarations before it.
+RECONCILE_CONTEXT_VARIABLES: tuple[str, ...] = ("parameters", "declarations", "previous")
+
+# The named jq variables of each reconcile program, by the program's label. ``.`` is the record's
+# attached subtree for ``orphans`` and ``close``, and the close input for ``input check``; ``close``
+# also reads ``$orphan``, one item ``orphans`` returned, and ``$input``, the admitted close input.
+# A program compiles at upload with its label's names, so every evaluator binds the same set.
 RECONCILE_JQ_VARIABLES: dict[str, tuple[str, ...]] = {
-    "orphans": ("previous", "new"),
-    "close": ("id", "resolution"),
-    "resolutions": (),
+    "orphans": RECONCILE_CONTEXT_VARIABLES,
+    "input check": RECONCILE_CONTEXT_VARIABLES,
+    "close": (*RECONCILE_CONTEXT_VARIABLES, "orphan", "input"),
 }
 
 #: Renders one program body to its jq text, raising :class:`TemplateRenderError` for a body that cannot be rendered.
@@ -127,13 +131,13 @@ async def _compile_template_jq(
 async def _compile_reconcile(
     template: StateTemplate | StateTemplateDocument, render: ProgramRender, judged: _Judged
 ) -> None:
-    if template.reconcile is None:
+    reconcile = template.reconcile
+    if reconcile is None:
         return
-    for label, text in (
-        ("orphans", template.reconcile.orphans),
-        ("close", template.reconcile.close),
-        ("resolutions", template.reconcile.resolutions),
-    ):
+    programs = [("orphans", reconcile.orphans), ("close", reconcile.close)]
+    if reconcile.input is not None and reconcile.input.check is not None:
+        programs.append(("input check", reconcile.input.check))
+    for label, text in programs:
         if not judged(text):
             continue
         try:
@@ -153,6 +157,7 @@ def template_jq_refusal(exc: TemplateJqCompileError) -> str:
 
 __all__ = [
     "DECLARATIONS_CHECK_VARIABLES",
+    "RECONCILE_CONTEXT_VARIABLES",
     "RECONCILE_JQ_VARIABLES",
     "ProgramRender",
     "compile_programs",

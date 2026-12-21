@@ -36,6 +36,7 @@ from tai42_contract.states.models import (
     StateTemplateDocument,
     StateTemplateJq,
     StateTemplateReconcile,
+    StateTemplateReconcileInput,
 )
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TEMPLATED_TEXT_ANNOTATION_KEY
 
@@ -82,15 +83,27 @@ def test_template_jq_program_binds_both_purposes_variables() -> None:
 
 
 @pytest.mark.parametrize(
-    ("field", "label", "variables"),
+    ("model", "field", "label", "variables"),
     [
-        ("orphans", "orphans program", ["previous", "new"]),
-        ("close", "close program", ["id", "resolution"]),
-        ("resolutions", "resolutions program", []),
+        (StateTemplateReconcile, "orphans", "reconcile orphans", ["parameters", "declarations", "previous"]),
+        (
+            StateTemplateReconcile,
+            "close",
+            "reconcile close",
+            ["parameters", "declarations", "previous", "orphan", "input"],
+        ),
+        (
+            StateTemplateReconcileInput,
+            "check",
+            "reconcile input check",
+            ["parameters", "declarations", "previous"],
+        ),
     ],
 )
-def test_reconcile_programs_carry_their_own_annotation(field: str, label: str, variables: list[str]) -> None:
-    payload = _annotation(StateTemplateReconcile, field)
+def test_reconcile_programs_carry_their_own_annotation(
+    model: type[BaseModel], field: str, label: str, variables: list[str]
+) -> None:
+    payload = _annotation(model, field)
     assert payload["label"] == label
     assert _variable_names(payload) == variables
 
@@ -99,8 +112,9 @@ def test_state_template_document_carries_every_program_annotation() -> None:
     defs = StateTemplateDocument.model_json_schema()["$defs"]
     assert EXPRESSION_ANNOTATION_KEY in defs["StateTemplateDeclarations"]["properties"]["check"]
     assert EXPRESSION_ANNOTATION_KEY in defs["StateTemplateJq"]["properties"]["jq"]
-    for field in ("orphans", "close", "resolutions"):
+    for field in ("orphans", "close"):
         assert EXPRESSION_ANNOTATION_KEY in defs["StateTemplateReconcile"]["properties"][field], field
+    assert EXPRESSION_ANNOTATION_KEY in defs["StateTemplateReconcileInput"]["properties"]["check"]
 
 
 @pytest.mark.parametrize("model", [PresetBody, PresetSeed])

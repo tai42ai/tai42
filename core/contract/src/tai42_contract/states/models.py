@@ -375,33 +375,42 @@ _TEMPLATE_JQ_ANNOTATION = expression_annotation(
     sample={"items": {"a": {"done": False}}},
 )
 
+_RECONCILE_CONTEXT_VARIABLES: list[tuple[str, str, Any]] = [
+    _PARAMETERS_VARIABLE,
+    ("declarations", "the declarations the update writes", {"items": []}),
+    ("previous", "the declarations before the update", _DECLARATIONS_SAMPLE),
+]
+
 _RECONCILE_ORPHANS_ANNOTATION = expression_annotation(
-    label="orphans program",
+    label="reconcile orphans",
     blurb="an open record's attached subtree",
-    variables=[
-        ("previous", "the declarations before the edit", _DECLARATIONS_SAMPLE),
-        ("new", "the declarations after the edit", {"items": []}),
-    ],
-    returns="a list of {id, label} objects naming the items the subtree orphans against the new declarations",
-    sample={"items": {"a": {"done": False}}},
+    variables=_RECONCILE_CONTEXT_VARIABLES,
+    returns=(
+        "a list of {id, label} objects naming the items the subtree holds that the new declarations no longer cover; "
+        "id and label are strings, any other key travels to close on $orphan"
+    ),
+    sample={"items": {"a": {"open": True}}},
+)
+
+_RECONCILE_INPUT_CHECK_ANNOTATION = expression_annotation(
+    label="reconcile input check",
+    blurb="the close input the caller supplied",
+    variables=_RECONCILE_CONTEXT_VARIABLES,
+    returns="true to admit the input; a string is the refusal's message",
+    caveats=["any other result refuses the input"],
+    sample={},
 )
 
 _RECONCILE_CLOSE_ANNOTATION = expression_annotation(
-    label="close program",
-    blurb="the orphan's record subtree",
+    label="reconcile close",
+    blurb="the orphaned record's attached subtree",
     variables=[
-        ("id", "the orphaned item's id", "a"),
-        ("resolution", "the not-done resolution the close names", "dropped"),
+        *_RECONCILE_CONTEXT_VARIABLES,
+        ("orphan", "one item the orphans program returned, whole", {"id": "a", "label": "a"}),
+        ("input", "the close input the caller supplied, admitted against reconcile.input", {}),
     ],
-    returns="a batch (list) of template-relative ops that closes the orphan",
-    sample={"done": False},
-)
-
-_RECONCILE_RESOLUTIONS_ANNOTATION = expression_annotation(
-    label="resolutions program",
-    blurb="the new declarations",
-    returns="a list of the not-done resolution names a close may name",
-    sample={"items": []},
+    returns="a list of template-relative ops that closes the orphan",
+    sample={"items": {"a": {"open": True}}},
 )
 
 
@@ -468,14 +477,29 @@ class StateTemplateJq(BaseModel):
         return data
 
 
+class StateTemplateReconcileInput(BaseModel):
+    """What a reconcile close takes from the caller: the JSON Schema of the input object, and an optional jq check.
+
+    The wire key ``schema`` is the attribute ``schema_`` (alias) because a ``schema`` field
+    would shadow ``BaseModel.schema``.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    schema_: dict[str, Any] = Field(alias="schema")
+    check: Annotated[
+        TemplatedText | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _RECONCILE_INPUT_CHECK_ANNOTATION})
+    ] = None
+
+
 class StateTemplateReconcile(BaseModel):
     """The ``reconcile`` section of a state-template document.
 
-    Three jq programs the store runs to settle a state's OPEN records on a declarations edit —
-    ``orphans`` names the items a record subtree orphans against the new declarations,
-    ``resolutions`` names the not-done resolutions a close may name, and ``close`` returns the op
-    batch that closes one orphan. Each is a :class:`~tai42_contract.template.TemplatedText` (inline
-    ``content`` or a stored ``id``).
+    The programs the platform runs at a declarations update to settle the state's open records:
+    ``orphans`` names the items of a record's attached subtree the new declarations no longer cover,
+    ``close`` returns the template-relative op batch that closes one of them, and ``input`` declares
+    what a close takes from the caller. Each program is a
+    :class:`~tai42_contract.template.TemplatedText` (inline ``content`` or a stored ``id``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -484,9 +508,7 @@ class StateTemplateReconcile(BaseModel):
         TemplatedText, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _RECONCILE_ORPHANS_ANNOTATION})
     ]
     close: Annotated[TemplatedText, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _RECONCILE_CLOSE_ANNOTATION})]
-    resolutions: Annotated[
-        TemplatedText, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _RECONCILE_RESOLUTIONS_ANNOTATION})
-    ]
+    input: StateTemplateReconcileInput | None = None
 
 
 class StateTemplateDocument(BaseModel):
@@ -542,11 +564,10 @@ class AttachBody(BaseModel):
     """An attach request placing a template's fragment at a path in a state's document.
 
     ``path`` is where the fragment lands; the request also carries the attachment's parameter
-    values, its static ``declarations``, and ``options`` — a free-form, per-operation directive
-    bag a registered attach reconciler reads (how to reconcile OPEN records against the new
-    declarations). ``options`` is passed to the reconcilers for THIS attach only, never stored or
-    served back. ``migration`` rewrites the state's stored documents into the recomposed schema, and
-    is recorded in the state's migration history. Every other key is refused.
+    values, its static ``declarations``, and ``options`` — the per-operation bag of directives the
+    attach reconcilers read, never stored or served back. ``migration`` rewrites the state's
+    stored documents into the recomposed schema, and is recorded in the state's migration history.
+    Every other key is refused.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -554,7 +575,15 @@ class AttachBody(BaseModel):
     path: list[str] = Field(default_factory=list)
     parameters: dict[str, Any] = Field(default_factory=dict)
     declarations: dict[str, Any] = Field(default_factory=dict)
-    options: dict[str, Any] = Field(default_factory=dict)
+    options: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "A per-operation bag of directives for the attach reconcilers, never stored or served back. The "
+            "platform's reconciler reads one key, `close`: an object, the close input the template's "
+            "`reconcile.input` declares (`{}` when it declares none); its presence tells a declarations update to "
+            "close the records the new declarations orphan instead of refusing."
+        ),
+    )
     migration: StateMigration | None = None
 
 

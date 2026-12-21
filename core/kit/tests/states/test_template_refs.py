@@ -26,7 +26,7 @@ def _document() -> StateTemplateDocument:
             reconcile={
                 "orphans": {"id": "jq/orphans"},
                 "close": {"content": "[]"},
-                "resolutions": {"id": "jq/resolutions"},
+                "input": {"schema": {"type": "object"}, "check": {"id": "jq/input"}},
             },
         )
     )
@@ -37,7 +37,7 @@ def test_a_document_names_its_schema_then_each_program_s_stored_ids_in_document_
         TemplateRef(id="jq/check", site="declarations.check"),
         TemplateRef(id="jq/due", site="template_jq.due.jq"),
         TemplateRef(id="jq/orphans", site="reconcile.orphans"),
-        TemplateRef(id="jq/resolutions", site="reconcile.resolutions"),
+        TemplateRef(id="jq/input", site="reconcile.input.check"),
     ]
     assert state_template_program_refs(_document()) == programs
     assert state_template_template_refs(_document()) == [TemplateRef(id="schemas/base", site="schema"), *programs]
@@ -49,7 +49,7 @@ def test_every_program_body_is_listed_by_id_or_inline() -> None:
         "template_jq.due.jq",
         "reconcile.orphans",
         "reconcile.close",
-        "reconcile.resolutions",
+        "reconcile.input.check",
     ]
 
 

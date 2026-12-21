@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-kit"
-version = "35.1.0"
+version = "35.1.1"
 description = "Generic leaf helpers, settings primitives, pooled clients, and LLM/AI factories for the TAI ecosystem."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -89,7 +89,7 @@ llm = [
     "langchain-core>=1.8.2,<2",
     "langchain-openai>=1.6.7",
     "langgraph>=1.2.12,<2",
-    "langgraph-checkpoint>=4.2.0",
+    "langgraph-checkpoint>=4.4.1",
     "langgraph-checkpoint-redis>=0.5.2,<0.6",
     # The kit builds the Redis checkpoint saver's client itself and injects it,
     # never leaving the saver to build one from a URL.

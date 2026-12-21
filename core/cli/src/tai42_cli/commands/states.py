@@ -193,10 +193,19 @@ def update_state_attachment(
     declarations: Annotated[str, typer.Option("--declarations", help="The attachment declaration values JSON object.")],
     options: Annotated[
         str | None,
-        typer.Option("--options", help="The reconcile options JSON object passed to attach reconcilers."),
+        typer.Option(
+            "--options",
+            help=(
+                "The reconcile options JSON object passed to the attach reconcilers; the platform's reconciler reads "
+                "its `close` key, the close input that closes the records the new declarations orphan."
+            ),
+        ),
     ] = None,
 ) -> None:
-    """Replace an attachment's static declaration values, with optional reconcile options."""
+    """Replace an attachment's declaration values.
+
+    `--options '{"close": {...}}'` closes the open records the new declarations orphan.
+    """
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {"declarations": parse_json_object(declarations, param_hint="--declarations")}
     if options is not None:

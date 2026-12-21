@@ -36,7 +36,9 @@ def test_document_reaches_typed_subshapes() -> None:
     assert set(declarations["properties"]) == {"schema", "check"}
 
     reconcile = _resolve(props["reconcile"], defs)
-    assert set(reconcile["properties"]) == {"orphans", "close", "resolutions"}
+    assert set(reconcile["properties"]) == {"orphans", "close", "input"}
+    reconcile_input = _resolve(reconcile["properties"]["input"], defs)
+    assert set(reconcile_input["properties"]) == {"schema", "check"}
 
     object_branch = next(b for b in props["template_jq"]["anyOf"] if b.get("type") == "object")
     template_jq = _resolve(object_branch["additionalProperties"], defs)

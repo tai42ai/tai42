@@ -358,8 +358,8 @@ async def test_core_stack_template_parameter_with_a_null_default_round_trips(
                 "declarations": {"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
                 "reconcile": {
                     "orphans": {"content": "[]"},
-                    "close": {"content": "."},
-                    "resolutions": {"content": "[]"},
+                    "close": {"content": "[]"},
+                    "input": {"schema": {"type": "object"}, "check": {"content": "true"}},
                 },
             }
         },

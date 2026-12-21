@@ -214,12 +214,11 @@ class _AttachmentMixin(_StatesServiceBase):
         ``body.migration`` rewrites them (``origin`` completes each rewrite's ledger row). The
         reconcilers and the attach write share ONE transaction, so a reconciler's record writes
         commit with the attach or roll back together with a refusal, and are judged with the rest.
-        ``body.options`` is a per-operation directive passed to the reconcilers, never stored.
-        The state's pending
-        saves are applied first; the validators and reconcilers read the committed records of the
-        subjects held by a failed save or by a reply's outcome, and the held saves are returned. The admission and the
-        write run under the attachments lock, so what the validators judge cannot change before
-        the write.
+        ``body.options`` is a per-operation directive bag passed to the reconcilers, never stored.
+        The state's pending saves are applied first; the validators and reconcilers read the committed
+        records of the subjects held by a failed save or by a reply's outcome, and the held saves are
+        returned. The admission and the write run under the attachments lock, so what the validators
+        judge cannot change before the write.
         """
         self._ensure_available()
         options = dict(body.options or {})
@@ -241,6 +240,8 @@ class _AttachmentMixin(_StatesServiceBase):
                     state,
                     admitted.template_doc,
                     "attach",
+                    path=admitted.path,
+                    parameters=admitted.resolved,
                     previous_declarations=None,
                     new_declarations=admitted.declarations,
                     options=options,
@@ -314,9 +315,11 @@ class _AttachmentMixin(_StatesServiceBase):
         """Rewrite an attachment's declarations, which the effective schema does not depend on.
 
         Re-runs every registered attach validator and reconciler before the write. The reconcilers
-        and the write share ONE transaction. ``options`` is a per-operation directive
-        passed to the reconcilers, never stored. The state's pending saves are applied first;
-        the saves held by a failed save or by a reply's outcome are returned. Runs under the attachments lock.
+        and the write share ONE transaction. ``options`` is a per-operation directive bag
+        passed to the reconcilers, never stored; the platform's own reads its ``close`` key, the
+        close input that closes the records the new declarations orphan. The state's pending saves
+        are applied first; the saves held by a failed save or by a reply's outcome are returned.
+        Runs under the attachments lock.
         """
         self._ensure_available()
         declarations = dict(declarations or {})
@@ -342,6 +345,8 @@ class _AttachmentMixin(_StatesServiceBase):
                     state,
                     template_doc,
                     "update_declarations",
+                    path=path,
+                    parameters=dict(row["parameters"] or {}),
                     previous_declarations=dict(row["declarations"] or {}),
                     new_declarations=declarations,
                     options=options,

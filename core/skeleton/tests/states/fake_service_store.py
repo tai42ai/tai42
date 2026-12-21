@@ -26,6 +26,7 @@ from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.schema_change import ChangedDeclaration, HeldUnderLock
+from tai42_skeleton.states.store.trace import _refuse_composing_shape
 
 from .._fakes.template_renderer import FakeTemplateRenderer
 
@@ -352,10 +353,11 @@ class FakeStatesStore:
         conn=None,
         check_outbox=True,
     ):
-        decl, _entry = await self._entry(catalog, state)
+        decl, entry = await self._entry(catalog, state)
         # The real store validates the subject inside the write txn from the locked declaration's
         # subject_kinds; mirror that so the service's admission refusals still fire end to end.
         await validate_subject_in_txn(list(decl["subject_kinds"]), subject)
+        _refuse_composing_shape(ops, entry.regime_paths)
         self.applied_origins.append(origin)
         # Mirror the store's chokepoint so the service-level provenance test is end to
         # end: compose the state's traced paths from its attachments + templates and stamp
@@ -375,6 +377,8 @@ class FakeStatesStore:
         if traced:
             stamp_trace(applied_ops, traced, trace_stamp(origin))
         doc = apply_path_ops(current or {}, applied_ops)
+        if validate:
+            validate_document(entry.validator, doc)
         self.records[key] = doc
         return (True, doc, 1.0, guarded_skipped)
 
