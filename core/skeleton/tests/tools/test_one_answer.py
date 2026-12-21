@@ -23,7 +23,7 @@ from pydantic_core import to_jsonable_python
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import ClientToolError
-from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_OUT, nested
+from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -189,6 +189,7 @@ def test_a_returned_media_is_its_content_block_to_a_model_and_a_client(way: str)
         ("deep_across_a_model", "$" + ".k" * 200),
         ("secret_cycle", "$.s[0]"),
         ("secret_deep", "$.s" + ".k" * 253),
+        ("bytes_in_a_model_in_a_secret", "$.s"),
     ],
 )
 def test_an_answer_json_cannot_write_is_refused_once_by_its_place_at_every_door(
@@ -289,6 +290,26 @@ def test_a_secrets_content_is_its_json_revealed_to_a_client_and_masked_to_a_mode
         [text] = wired.content
         assert isinstance(text, TextContent)
         assert (wired.structured_content, json.loads(text.text)) == ({"s": content}, {"s": content})
+
+    _served(body)
+
+
+@pytest.mark.parametrize("way", ["deep_list_probe", "deep_list_preset"])
+def test_a_list_as_deep_as_the_bound_is_answered_in_process_and_fails_the_wires_wrap_as_its_conversion(
+    way: str,
+) -> None:
+    async def body() -> None:
+        await app.preset_manager.register("deep_list_preset", "deep_list_probe", {}, [], "d")
+        assert await app.tools.run_tool(way, {"levels": 254}) == nested_lists(254)
+        assert await (await client_tool_handle(way)).invoke({"levels": 254}) == nested_lists(254)
+        async with Client(app._fast_mcp) as client:
+            refused = await client.call_tool(way, {"levels": 254}, raise_on_error=False)
+            answered = await client.call_tool(way, {"levels": 253}, raise_on_error=False)
+        [told] = refused.content
+        assert isinstance(told, TextContent)
+        failure = f"Error calling tool {way!r}: Maximum serialization depth exceeded"
+        assert (refused.is_error, told.text) == (True, failure)
+        assert (answered.is_error, answered.structured_content) == (False, {"result": nested_lists(253)})
 
     _served(body)
 

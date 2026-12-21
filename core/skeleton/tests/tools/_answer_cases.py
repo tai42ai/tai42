@@ -97,6 +97,14 @@ def nested(levels: int) -> Any:
     return value
 
 
+def nested_lists(levels: int) -> Any:
+    """``levels`` lists, each holding the next, the last holding ``1``."""
+    value: Any = 1
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
 def _around_a_model(levels: int) -> Any:
     """200 mappings around a model holding ``levels`` mappings."""
     value: Any = Shot(img=nested(levels))
@@ -161,6 +169,7 @@ CASES: dict[str, Callable[[], Any]] = {
     "secret_plain": lambda: {"s": SecretValue("plain")},
     "secret_cycle": lambda: {"s": SecretValue(_holding_itself([]))},
     "secret_deep": lambda: {"s": SecretValue(nested(254))},
+    "bytes_in_a_model_in_a_secret": lambda: {"s": SecretValue(Raw(raw=b"\xff"))},
     "door_error": lambda: _raise(MissingDoorContextError("a write")),
     "cycle_in_a_model": lambda: {"m": Shot(img=_holding_itself({}))},
     "deep_in_a_model": lambda: {"m": Shot(img=nested(300))},
