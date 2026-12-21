@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
 from pydantic import BaseModel
+from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
@@ -78,6 +79,8 @@ class StepAlreadyResolvedError(ParkIndexError):
 
 class MemberAnsweredError(ParkIndexError):
     """A member already answered was given a different answer; the first stands and nothing is written."""
+
+    __tai_error_kind__ = ErrorKind.CONFLICT
 
     def __init__(self, thread_id: str, step: str, member: str) -> None:
         """Name the step and its ``member``."""

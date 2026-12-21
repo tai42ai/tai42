@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.interactions import (
     ChainedResume,
     ResumeBuffered,
@@ -190,6 +191,7 @@ async def test_a_different_answer_to_an_answered_member_is_refused_and_its_giver
         await index.buffer(THREAD, step, "a", {"answer": 2}, waiter=second)
 
     assert (refused.value.thread_id, refused.value.step, refused.value.member) == (THREAD, step, "a")
+    assert error_kind(refused.value) is ErrorKind.CONFLICT
     barrier = await index.read_barrier(THREAD, step)
     assert barrier is not None
     assert (barrier.outputs, barrier.waiters) == ({"a": {"answer": 1}}, ())
