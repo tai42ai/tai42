@@ -162,7 +162,7 @@ _ANSWER_SCHEMA = {
 
 
 def test_input_schema_preset_path_preserves_suspended_interaction():
-    # The input-schema routing path (``_route``) also validates the result against an
+    # A preset with an authored input schema also validates its result against its
     # ``output_schema``. A suspending call's park sentinel is a SUSPEND signal, NOT the
     # tool's output: validation must NOT apply to it — the flattened
     # ``{"interaction_id": ...}`` would fail the result schema
@@ -399,7 +399,7 @@ async def _register_relay_presets() -> None:
 def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_validated_in_process(
     data: dict[str, Any], preset_manager_restored: Any
 ) -> None:
-    # In process a park is recognised by TYPE off the armed gate only, so a non-pausing tool's
+    # In process a park is recognised by its type alone, so a non-pausing tool's
     # marker-shaped result is the tool's output and the preset's output schema refuses it.
     async def go() -> list[str]:
         await remove_every_surface_tool()

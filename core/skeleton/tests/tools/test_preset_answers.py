@@ -13,7 +13,9 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from fastmcp import Client
 from fastmcp.exceptions import ToolError
+from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from tai42_contract.errors import ErrorKind
@@ -85,6 +87,11 @@ async def _by_handle(name: str) -> Any:
     return await (await client_tool_handle(name)).invoke({})
 
 
+async def _by_the_mcp_edge(name: str) -> Any:
+    async with Client(app._fast_mcp) as client:
+        return await client.call_tool(name, {})
+
+
 @pytest.mark.parametrize("call", [_by_run_tool, _by_handle], ids=["run-tool", "handle"])
 @pytest.mark.parametrize("answer", [5, False, 1.5, None, "5"], ids=repr)
 def test_an_answer_of_a_function_naming_no_return_type_keeps_its_type(
@@ -104,21 +111,46 @@ def test_an_answer_of_a_function_naming_no_return_type_keeps_its_type(
 
 @pytest.mark.parametrize(
     ("call", "on_the_loop"),
-    [(_by_run_tool, True), (_by_offloading_run_tool, False), (_by_handle, True)],
-    ids=["run-tool", "offloading-run-tool", "handle"],
+    [(_by_run_tool, True), (_by_offloading_run_tool, False), (_by_handle, True), (_by_the_mcp_edge, False)],
+    ids=["run-tool", "offloading-run-tool", "handle", "mcp-edge"],
 )
-def test_a_plain_function_leaves_the_loops_thread_only_for_a_call_that_offloads_it(
+def test_a_plain_function_runs_where_the_calls_door_runs_it(
     call: Callable[[str], Awaitable[Any]], on_the_loop: bool
 ) -> None:
-    def answering() -> int:
-        """Answer the thread it runs on."""
-        return threading.get_ident()
+    threads: list[int] = []
+
+    def answering() -> None:
+        """Note the thread it runs on."""
+        threads.append(threading.get_ident())
 
     async def body() -> None:
-        for name in (_BASE, _PRESET):
-            assert (await call(name) == threading.get_ident()) is on_the_loop
+        await app.preset_manager.register("outer", _PRESET, {}, [], "d")
+        for name in (_BASE, _PRESET, f"{_PRESET}_exta", "outer"):
+            threads.clear()
+            await call(name)
+            assert [thread == threading.get_ident() for thread in threads] == [on_the_loop], name
 
-    _over_tool(answering, body)
+    _over_tool(answering, body, extensions=[["exta"]])
+
+
+def test_a_call_a_body_makes_runs_a_plain_function_where_its_own_door_runs_it() -> None:
+    threads: list[int] = []
+
+    def answering() -> None:
+        """Note the thread it runs on."""
+        threads.append(threading.get_ident())
+
+    async def body() -> None:
+        @app.tools.tool(force=True)
+        async def calling() -> None:
+            """Call the branch from a body, by a door that does not offload."""
+            await _by_run_tool(f"{_PRESET}_exta")
+            await _by_handle(f"{_PRESET}_exta")
+
+        await _by_offloading_run_tool("calling")
+        assert threads == [threading.get_ident()] * 2
+
+    _over_tool(answering, body, extensions=[["exta"]])
 
 
 @pytest.mark.usefixtures("sleeps")
@@ -185,6 +217,15 @@ def test_an_output_schemas_refusal_is_the_stages_words_after_one_run_of_the_body
     _over(lambda: {"k": "v"}, body, output_schema={"type": "object", "required": ["z"]})
 
 
+@pytest.mark.parametrize("call", [_by_run_tool, _by_handle], ids=["run-tool", "handle"])
+def test_a_returned_generator_is_answered_as_the_list_of_its_values(call: Callable[[str], Awaitable[Any]]) -> None:
+    async def body(runs: list[int]) -> None:
+        for name in (_BASE, _PRESET):
+            assert await call(name) == [1, 2]
+
+    _over(lambda: (number for number in (1, 2)), body)
+
+
 def test_an_output_map_answers_the_mapped_value() -> None:
     async def body(runs: list[int]) -> None:
         assert await app.tools.run_tool(_PRESET, {}) == "v"
@@ -193,9 +234,15 @@ def test_an_output_map_answers_the_mapped_value() -> None:
     _over(lambda: {"k": "v"}, body, output_map=".k")
 
 
-def test_a_failed_calls_answer_passes_the_output_stage_as_it_is() -> None:
-    failed = CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True)
-
+@pytest.mark.parametrize(
+    "failed",
+    [
+        CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True),
+        ToolResult(content=[TextContent(type="text", text="upstream down")], is_error=True),
+    ],
+    ids=["mcp-result", "tool-result"],
+)
+def test_a_failed_calls_answer_passes_the_output_stage_as_it_is(failed: CallToolResult | ToolResult) -> None:
     async def body(runs: list[int]) -> None:
         envelope = await app.tools.run_tool(_BASE, {})
         assert envelope["isError"] is True

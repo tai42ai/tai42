@@ -11,6 +11,7 @@ from fastmcp.tools.tool_transform import TransformedTool
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 from tai42_contract.presets import PresetOutputStage
+from tai42_contract.secrets import SecretValue
 from tai42_kit.model_refusals import unknown_field_text
 
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
@@ -46,15 +47,29 @@ class PresetTool(TransformedTool):
                 given[name] = copy.deepcopy(schema["default"])
         if self.authored_arguments is not None:
             return await self.authored_arguments(given)
-        return {**given, **{name: hidden.default for name, hidden in self.transform_args.items()}}
+        return {**given, **{name: fixed_value_copy(hidden.default) for name, hidden in self.transform_args.items()}}
+
+
+def fixed_value_copy(value: Any) -> Any:
+    """A call's own copy of ``value``, which a preset fixes for every call, so a base that changes it changes no other.
+
+    A :class:`SecretValue` leaf is immutable and refuses a copy, so it is the same object in the copy.
+    """
+    if isinstance(value, SecretValue):
+        return value
+    if isinstance(value, dict):
+        return {key: fixed_value_copy(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fixed_value_copy(item) for item in value]
+    return copy.deepcopy(value)
 
 
 def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]) -> None:
-    """Refuse ``arguments`` a transformed ``tool`` does not present, or that lack one it requires.
+    """Refuse ``arguments`` a preset ``tool`` does not present, or that lack one it requires.
 
     A preset with an authored input schema validates its caller's object itself, so it is left to it.
     """
-    if not isinstance(tool, TransformedTool) or (isinstance(tool, PresetTool) and tool.authored_input):
+    if not isinstance(tool, PresetTool) or tool.authored_input:
         return
     missing = [name for name in tool.parameters.get("required", []) if name not in arguments]
     unknown = [name for name in arguments if name not in tool.parameters.get("properties", {})]
@@ -64,4 +79,4 @@ def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]
         raise ToolArgumentsRefusedError(tool.name, "; ".join(refusals))
 
 
-__all__ = ["PresetTool", "refuse_unpresented_arguments"]
+__all__ = ["PresetTool", "fixed_value_copy", "refuse_unpresented_arguments"]

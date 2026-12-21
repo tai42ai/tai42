@@ -7,6 +7,7 @@ then validates the base's result, refusing loudly with text that never quotes a 
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 import mcp.types
@@ -25,6 +26,7 @@ from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_skeleton.presets import bind as bind_module
 from tai42_skeleton.presets.bind import merge_fixed, preset_bind
 from tai42_skeleton.presets.maps import PresetMapError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_result
@@ -132,6 +134,25 @@ async def test_input_map_reshapes_the_caller_object_and_reads_fixed():
     assert tool.parameters == _PLACE_SCHEMA
     out = await tool.run({"place": "xy"})
     assert out.structured_content == {"payload": {"where": "xy", "img": "pinned"}, "image": "pinned"}
+
+
+@pytest.mark.parametrize("run", [_in_process, _mcp_edge])
+async def test_a_property_of_a_boolean_schema_may_be_left_out(run: Callable[[Tool, dict[str, Any]], Awaitable[Any]]):
+    tool = await preset_bind(
+        _app(_runner()),
+        "runner",
+        {},
+        name="p",
+        input_schema={"type": "object", "properties": {"any": True, "none": False}},
+        input_map="{payload: .}",
+    )
+    for given in ({}, {"any": 1}):
+        answered = await run(tool, given)
+        value = answered.structuredContent if isinstance(answered, mcp.types.CallToolResult) else answered
+        assert value == {"payload": given, "image": "x"}
+    with pytest.raises(ToolArgumentsRefusedError, match="does not match the preset's input_schema"):
+        await run(tool, {"none": 1})
+    assert tool.parameters["properties"] == {"any": {}, "none": {"not": {}}}
 
 
 async def test_input_map_reads_fixed_in_its_stored_form(monkeypatch: pytest.MonkeyPatch):

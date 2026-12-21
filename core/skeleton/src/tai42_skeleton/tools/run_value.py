@@ -275,15 +275,15 @@ def naming_unencodable_leaf(tool_name: str) -> Iterator[None]:
         raise ToolResultEncodingError(tool_name, exc.path) from exc
 
 
-def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
+def refuse_unencodable(tool_name: str, value: Any) -> None:
     """Refuse a reduced run value no JSON encoder can render: a lone UTF-16 surrogate it kept walkable.
 
-    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path from ``path``,
-    ``value``'s place in the whole return. A park signal is a marker object, never a wire result,
-    and is not checked.
+    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path. A park signal is a
+    marker object, never a wire result, and is not checked.
     """
     if isinstance(value, ParkSignal):
         return
+    path = "$"
     if isinstance(value, RunEnd):
         value, path = value.result, _child_path(path, "result")
     offending_path = find_lone_surrogate(value, path)
@@ -291,17 +291,16 @@ def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
         raise ToolResultEncodingError(tool_name, offending_path)
 
 
-def tool_run_value(tool_name: str, result: Any, path: str = "$") -> Any:
+def tool_run_value(tool_name: str, result: Any) -> Any:
     """The run value of ``result``, what ``tool_name``'s callable body returned or a part of it.
 
     ``result`` reduced by :func:`serialize_tool_result`, refused with the
     :class:`ToolResultEncodingError` naming ``tool_name`` and the path when no JSON encoder can
     render it: a leaf the reduction cannot render, or a lone surrogate (:func:`refuse_unencodable`).
-    ``path`` is ``result``'s place in the whole return, the root of the path a refusal names.
     """
     with naming_unencodable_leaf(tool_name):
-        value = serialize_tool_result(result, path)
-    refuse_unencodable(tool_name, value, path)
+        value = serialize_tool_result(result)
+    refuse_unencodable(tool_name, value)
     return value
 
 

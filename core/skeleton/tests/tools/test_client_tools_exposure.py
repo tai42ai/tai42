@@ -3,9 +3,9 @@
 An injected fastmcp ``Context`` param must NOT reach the advertised handle schema (the
 model would be asked to supply it), and the handle must still run through the in-process
 ``bridge_context`` so ``ctx.sample()`` falls back to the platform LLM — exactly as
-``run_tool`` does. A preset (a ``TransformedTool``) is exposed too and its handle runs the
-preset's own transformed tool: its fixed values, input routing, input and output maps and
-output schema hold as on every other door. An extension branch over a preset runs the preset.
+``run_tool`` does. A preset is exposed too and its handle runs the preset in process: its fixed
+values, input routing, input and output maps and output schema hold as on every other door. An
+extension branch over a preset runs the preset.
 """
 
 from __future__ import annotations

@@ -208,11 +208,11 @@ class _BranchBindingMixin(_ToolBindingBase):
         orig_desc = kwargs.pop("description", None) or (func.description if is_obj else inspect.getdoc(func))
 
         # The base tool's declared OUTPUT schema, which a shape-preserving branch that declares
-        # none of its own inherits. A transformed tool advertises its own; any other base's is
+        # none of its own inherits. A preset advertises its own; any other base's is
         # derived from its callable (the base is bound AFTER its branches, so it is not yet a
         # registered Tool to read from).
         resolve_branch_base: Callable[[], Callable[..., Any]]
-        if isinstance(func, TransformedTool):
+        if isinstance(func, PresetTool):
             resolve_branch_base = partial(self._branch_base_callable, func)
             base_output_schema = func.output_schema
         else:

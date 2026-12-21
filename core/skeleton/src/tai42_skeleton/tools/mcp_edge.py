@@ -272,7 +272,9 @@ class McpToolEdgeMiddleware(Middleware):
         with live_door_scope(self._door, subject, attribute=True):
             try:
                 binding = self._app._tool_binding
-                return await binding.run_tool(name, arguments, door_call=_McpToolCall(binding, context, call_next))
+                return await binding.run_tool(
+                    name, arguments, offload_sync=True, door_call=_McpToolCall(binding, context, call_next)
+                )
             except (OperationError, DoorError, UndeclaredPauseError) as exc:
                 # A refusal of the seam — the gate, the door admission, the bound identity's
                 # authorization before the tool ran, an undeclared park after — answers the edge's

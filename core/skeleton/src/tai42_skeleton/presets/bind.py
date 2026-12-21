@@ -60,7 +60,6 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import ArgTransform, forward_raw
 from tai42_contract.presets import PresetOutputStage
-from tai42_contract.secrets import SecretValue
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data import JqProgramError, run_jq_first
 from tai42_kit.utils.data.json_schema_util import (
@@ -73,7 +72,7 @@ from tai42_skeleton.presets.maps import resolve_preset_maps
 from tai42_skeleton.presets.output_stage import apply_output_stage_live
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
-from tai42_skeleton.tools.binding.preset_tool import PresetTool
+from tai42_skeleton.tools.binding.preset_tool import PresetTool, fixed_value_copy
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
 from tai42_skeleton.tools.stage_frames import stage_frame
 
@@ -224,8 +223,27 @@ def _preset_tool(
     )
     tool.stage = stage
     if authored is not None:
-        tool.parameters, tool.authored_arguments = authored
+        input_schema, tool.authored_arguments = authored
+        tool.parameters = _with_property_objects(input_schema)
     return tool
+
+
+def _with_property_objects(schema: dict[str, Any]) -> dict[str, Any]:
+    """``schema`` with each property's boolean schema as the object schema of the same meaning.
+
+    A tool's parameters are read as objects, an omitted argument's default among them.
+    """
+    properties = schema.get("properties", {})
+    if not any(isinstance(subschema, bool) for subschema in properties.values()):
+        return schema
+    objects: dict[bool, dict[str, Any]] = {True: {}, False: {"not": {}}}
+    return {
+        **schema,
+        "properties": {
+            name: dict(objects[subschema]) if isinstance(subschema, bool) else subschema
+            for name, subschema in properties.items()
+        },
+    }
 
 
 def merge_fixed(mapped: dict[str, Any], fixed: dict[str, Any], *, preset: str) -> dict[str, Any]:
@@ -234,7 +252,7 @@ def merge_fixed(mapped: dict[str, Any], fixed: dict[str, Any], *, preset: str) -
     Recurses where both sides hold a dict at a key; any other key on both sides raises
     :class:`~fastmcp.exceptions.ToolError` naming its dotted path. Neither input is mutated:
     ``fixed`` is a bind's shared constants reused across every call, so a fixed-only subtree is
-    copied into the result (:func:`_copy_baked_default`).
+    copied into the result (:func:`fixed_value_copy`).
     """
     return _merge_fixed(mapped, fixed, preset=preset, path="")
 
@@ -244,7 +262,7 @@ def _merge_fixed(mapped: dict[str, Any], fixed: dict[str, Any], *, preset: str, 
     for key, fixed_value in fixed.items():
         dotted = f"{path}{key}"
         if key not in mapped:
-            merged[key] = _copy_baked_default(fixed_value)
+            merged[key] = fixed_value_copy(fixed_value)
             continue
         mapped_value = mapped[key]
         if isinstance(mapped_value, dict) and isinstance(fixed_value, dict):
@@ -327,7 +345,7 @@ def deep_merge(baked: dict[str, Any], caller: dict[str, Any]) -> dict[str, Any]:
     # loop below by either a recursion result or the caller's own value): deep-copy their
     # values so the returned object owns them and can never reach back into the shared defaults.
     merged: dict[str, Any] = {
-        key: (value if key in caller else _copy_baked_default(value)) for key, value in baked.items()
+        key: (value if key in caller else fixed_value_copy(value)) for key, value in baked.items()
     }
     for key, caller_value in caller.items():
         baked_value = baked.get(key)
@@ -336,24 +354,6 @@ def deep_merge(baked: dict[str, Any], caller: dict[str, Any]) -> dict[str, Any]:
         else:
             merged[key] = caller_value
     return merged
-
-
-def _copy_baked_default(value: Any) -> Any:
-    """Deep-copy a baked-only value while ALIASING immutable ``SecretValue`` leaves.
-
-    :func:`deep_merge` deep-copies a baked-only subtree so a consumer mutating the merged
-    payload can never poison the bind's shared defaults. A :class:`SecretValue` refuses
-    deepcopy (its ``__reduce__`` raises) and is immutable, so it is aliased in place; its
-    enclosing dict/list containers are still copied, keeping every mutable subtree private
-    to the returned object.
-    """
-    if isinstance(value, SecretValue):
-        return value
-    if isinstance(value, dict):
-        return {key: _copy_baked_default(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_copy_baked_default(item) for item in value]
-    return copy.deepcopy(value)
 
 
 def _payload_arguments(
@@ -388,12 +388,13 @@ def _payload_arguments(
                 "JSON object so the caller's fields can deep-merge over it"
             )
         baked_payload_defaults = raw_baked_payload
+    constants = {key: value for key, value in fixed_kwargs.items() if key != payload_arg}
 
     async def route_payload(caller_object: dict[str, Any]) -> dict[str, Any]:
         # Step 1: validate the caller's OWN object, so a caller mistake surfaces verbatim.
         _validate_caller_object(name, caller_object, input_schema)
         if not baked_payload_present:
-            return {payload_arg: caller_object, **fixed_kwargs}
+            return {**fixed_value_copy(constants), payload_arg: caller_object}
         # The baked payload is a set of DEFAULTS: deep-merge the caller OVER it,
         # caller-wins-per-key. The merged object is what the base tool actually sees.
         merged = deep_merge(baked_payload_defaults, caller_object)
@@ -406,8 +407,6 @@ def _payload_arguments(
             raise FastMCPValidationError(
                 f"preset {name!r}'s baked payload defaults produce an input that does not match its input_schema: {exc}"
             ) from exc
-        # Spread ``fixed_kwargs`` first so the merged value overrides the baked payload
-        # key while EVERY other baked kwarg stays its absolute hidden constant.
-        return {**fixed_kwargs, payload_arg: merged}
+        return {**fixed_value_copy(constants), payload_arg: merged}
 
     return route_payload

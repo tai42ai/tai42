@@ -13,7 +13,7 @@ from tai42_kit.utils.unset import without_unset
 from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall
-from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
+from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body, offloading_plain_functions
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
@@ -58,7 +58,8 @@ class _DispatchMixin(_ResolutionMixin):
         ``asyncio.to_thread`` instead of inline on the event loop — a blocking sync tool then
         cannot starve the loop. ``asyncio.to_thread`` copies the current contextvars into the
         thread, so ``without_injected_parameters``' ctx/``Depends`` resolution still sees the
-        active context.
+        active context. A plain function a branch over a preset runs follows ``offload_sync`` too,
+        whichever door calls the branch.
 
         ``continues_chain`` and ``extras`` are in-process seam keywords ONLY (no request model, MCP
         argument, or tool argument sets them), forwarded to :func:`dispatch_scope`:
@@ -115,11 +116,11 @@ class _DispatchMixin(_ResolutionMixin):
                 await self._authorize_execution_dispatch(execution_identity, key, arguments)
             if door_call is not None:
                 door_tool = await self.resolve_door_target(key)
-                with await self._call_connection(door_tool, arguments):
+                with await self._call_connection(door_tool, arguments), offloading_plain_functions(offload_sync):
                     return await self._run_door_call(key, door_tool, arguments, door_call, scope)
             mcp_tool = await self._resolve_run_target(key)
-            with await self._call_connection(mcp_tool, arguments):
-                return await self._run_in_process(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
+            with await self._call_connection(mcp_tool, arguments), offloading_plain_functions(offload_sync):
+                return await self._run_in_process(key, mcp_tool, arguments, scope=scope)
 
     async def _call_connection(self, tool: Tool | None, arguments: dict[str, Any]) -> AbstractContextManager[None]:
         """Resolve the acting principal's connection of the connector ``tool``'s item names, noted on the run's row.
@@ -145,7 +146,7 @@ class _DispatchMixin(_ResolutionMixin):
         return await door_call.settle(scope, result)
 
     async def _run_in_process(
-        self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, offload_sync: bool, scope: DispatchScope
+        self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, scope: DispatchScope
     ) -> Any:
         """Run the tool's in-process body and observe its result on ``scope``.
 
@@ -155,7 +156,7 @@ class _DispatchMixin(_ResolutionMixin):
         parent re-walks). The raise unwinds the scope before ``observe``, so no state binding
         update applies and the row records the failure.
         """
-        result = await self._dispatch_tool(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
+        result = await self._dispatch_tool(key, mcp_tool, arguments, scope=scope)
         await self._refuse_an_undeclared_park(key, parked=isinstance(result, ParkSignal))
         scope.observe(result)
         return result
@@ -169,9 +170,7 @@ class _DispatchMixin(_ResolutionMixin):
         if parked and not await self.pauses(key):
             raise UndeclaredPauseError(key)
 
-    async def _dispatch_tool(
-        self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, offload_sync: bool, scope: DispatchScope
-    ) -> Any:
+    async def _dispatch_tool(self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, scope: DispatchScope) -> Any:
         """Invoke ``key``'s resolved tool's in-process body, each attempt recorded on ``scope``.
 
         Arguments already stripped of the ``UNSET`` marker and authorized, and the call's connection
@@ -187,6 +186,6 @@ class _DispatchMixin(_ResolutionMixin):
         (:func:`in_process_answer`), so its refusal fails no attempt.
         """
         retry_policy = self._retry_policy_for(key, mcp_tool)
-        body = in_process_body(key, mcp_tool, self._app.fastmcp, offload_sync=offload_sync)
+        body = in_process_body(key, mcp_tool, self._app.fastmcp)
         returned = await dispatch_with_retry(key, retry_policy, lambda: body(arguments), on_attempt=scope.note_attempt)
         return await in_process_answer(key, mcp_tool, returned)

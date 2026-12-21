@@ -8,7 +8,9 @@ attempt.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from fastmcp import FastMCP
@@ -30,17 +32,31 @@ from tai42_skeleton.tools.tool_errors import staged_value
 
 type InProcessBody = Callable[[Mapping[str, Any]], Awaitable[Any]]
 
+# Whether the innermost dispatch runs a plain function's body off the loop. An extension branch over a preset runs the
+# preset inside its own body, where the dispatch is ambient.
+_offloads_plain_functions: ContextVar[bool] = ContextVar("tai42_offloads_plain_functions", default=False)
 
-def in_process_body(name: str, tool: Tool, fastmcp: FastMCP, *, offload_sync: bool = False) -> InProcessBody:
+
+@contextmanager
+def offloading_plain_functions(offload: bool) -> Iterator[None]:
+    """One dispatch, whose in-process bodies run a plain (non-coroutine) function on a worker thread if ``offload``."""
+    token = _offloads_plain_functions.set(offload)
+    try:
+        yield
+    finally:
+        _offloads_plain_functions.reset(token)
+
+
+def in_process_body(name: str, tool: Tool, fastmcp: FastMCP) -> InProcessBody:
     """The body of ``tool``, which a call dispatches as ``name``, as one attempt runs it on the call's arguments.
 
-    With ``offload_sync`` a plain (non-coroutine) function runs on a worker thread.
+    A plain (non-coroutine) function runs where the dispatch says (:func:`offloading_plain_functions`).
     """
     if isinstance(tool, PresetTool):
-        return _preset_body(tool, in_process_body(name, tool.parent_tool, fastmcp, offload_sync=offload_sync))
+        return _preset_body(tool, in_process_body(name, tool.parent_tool, fastmcp))
     if not isinstance(tool, FunctionTool):
         raise RuntimeError(f"Tool {name!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-    return _function_body(name, tool, fastmcp, offload_sync=offload_sync)
+    return _function_body(name, tool, fastmcp)
 
 
 def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
@@ -56,7 +72,7 @@ def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
     return run_preset
 
 
-def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP, *, offload_sync: bool) -> InProcessBody:
+def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcessBody:
     """The body of the function ``tool``: its arguments validated, then its ``fn`` run."""
     # ``without_injected_parameters`` strips the fastmcp Context / ``Depends``
     # params from the signature AND, when called, resolves and injects them
@@ -67,17 +83,16 @@ def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP, *, offload_s
     resolved_fn = without_injected_parameters(tool.fn)
     # A coroutine tool runs on the loop and is never offloaded: its author keeps CPU
     # work off the loop through ``tai42_app.compute``. Only a sync callable is
-    # offloaded, and only when the caller opted in. ``iscoroutinefunction`` tracks the
+    # offloaded, and only when the dispatch opted in. ``iscoroutinefunction`` tracks the
     # wrapped async-ness through ``without_injected_parameters``.
-    offload = offload_sync and not inspect.iscoroutinefunction(resolved_fn)
-
-    # A stable per-(resolved_fn, offload) wrapper: fastmcp caches
-    # ``resolved_fn``, so this reuses one makefun wrapper across calls and
-    # ``get_cached_typeadapter`` below hits its process-global LRU instead of
-    # thrashing it with a per-call throwaway.
-    safe_wrapper = _validation_wrapper(resolved_fn, offload)
+    plain = not inspect.iscoroutinefunction(resolved_fn)
 
     async def run_function(arguments: Mapping[str, Any]) -> Any:
+        # A stable per-(resolved_fn, offload) wrapper: fastmcp caches
+        # ``resolved_fn``, so this reuses one makefun wrapper across calls and
+        # ``get_cached_typeadapter`` below hits its process-global LRU instead of
+        # thrashing it with a per-call throwaway.
+        safe_wrapper = _validation_wrapper(resolved_fn, plain and _offloads_plain_functions.get())
         # In-process Context bridge: this invocation has no connected client, so
         # an injected ``ctx.elicit()`` routes to the interactions ``ask``
         # waiter and ``ctx.sample()`` falls back to the platform LLM. The bridge
@@ -131,4 +146,10 @@ async def in_process_answer(name: str, tool: Tool, returned: Any) -> Any:
     return await run_preset_stages(tool, returned, tool_return_value(name, returned))
 
 
-__all__ = ["InProcessBody", "in_process_answer", "in_process_body", "run_preset_stages"]
+__all__ = [
+    "InProcessBody",
+    "in_process_answer",
+    "in_process_body",
+    "offloading_plain_functions",
+    "run_preset_stages",
+]
