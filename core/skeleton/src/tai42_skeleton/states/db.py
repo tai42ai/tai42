@@ -91,7 +91,10 @@ class StatesSettings(TaiBaseSettings):
         description="Longest a reader waits in seconds for pending writes to its state to be applied.",
     )
     outbox_shutdown_grace_seconds: float = Field(
-        default=20.0, ge=0, description="Seconds shutdown waits for pending writes being applied to finish."
+        default=20.0,
+        ge=0,
+        description="Seconds shutdown lets pending writes being applied and deferred calls being run finish before it "
+        "cancels them.",
     )
 
     @model_validator(mode="after")

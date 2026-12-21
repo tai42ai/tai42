@@ -39,6 +39,7 @@ from tai42_skeleton.connectors.token_injection import (
     is_token_expired,
 )
 
+from .._fakes.failing_mcp_client import failing_mcp_client
 from .._fakes.no_arguments_input_model import no_arguments_input_model
 from . import mcp_fakes
 from .conftest import (
@@ -390,7 +391,7 @@ def _marker() -> mcp.types.CallToolResult:
     return _result(is_error=True, texts=[f"{CONNECTOR_ERROR_PREFIX}{json.dumps({'code': 'token_expired'})}"])
 
 
-async def _call(config: TaiMCPConfig, pool: _FakePool, transport: str = "http"):
+async def _call(config: TaiMCPConfig, pool: _FakePool | FastMCPClient, transport: str = "http"):
     async def run(client, meta):
         return await client.call_tool_mcp("send", {}, meta=meta)
 
@@ -765,6 +766,10 @@ def test_a_managed_auth_error_result_carries_its_errors_kind(exc, kind):
     assert payload["error_kind"] == kind
 
 
+def _protocol_error(code: int) -> McpError:
+    return McpError(mcp.types.ErrorData(code=code, message="refused"))
+
+
 def test_the_unavailable_and_the_dispatch_failed_results_carry_their_kind():
     config = _acme_entry(url="https://acme.test/mcp/mail")
     unavailable = extract_connector_error_payload(ti.upstream_mcp_unavailable_result(config))
@@ -778,16 +783,26 @@ def test_the_unavailable_and_the_dispatch_failed_results_carry_their_kind():
 @pytest.mark.parametrize(
     ("failure", "kind"),
     [
-        (McpError(mcp.types.ErrorData(code=408, message="Timed out")), ErrorKind.TIMED_OUT),
-        (McpError(mcp.types.ErrorData(code=mcp.types.INTERNAL_ERROR, message="boom")), ErrorKind.UPSTREAM_ERROR),
+        (_protocol_error(408), ErrorKind.TIMED_OUT),
+        (_protocol_error(mcp.types.INVALID_PARAMS), ErrorKind.BAD_INPUT),
+        (_protocol_error(mcp.types.METHOD_NOT_FOUND), ErrorKind.NOT_FOUND),
+        (_protocol_error(mcp.types.URL_ELICITATION_REQUIRED), ErrorKind.UNAUTHORIZED),
+        (_protocol_error(mcp.types.INTERNAL_ERROR), ErrorKind.UPSTREAM_ERROR),
         (RuntimeError("Invalid structured content"), ErrorKind.UPSTREAM_ERROR),
     ],
-    ids=["the client's timeout", "a protocol error", "an invalid response"],
+    ids=[
+        "the client's timeout",
+        "a refused argument",
+        "a missing method",
+        "a needed authorisation",
+        "an internal error",
+        "an invalid response",
+    ],
 )
 async def test_a_dispatch_failure_is_of_the_kind_of_what_ended_it(monkeypatch, acme, failure, kind):
     _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="secret"))
     with pytest.raises(ti.McpDispatchError) as raised:
-        await _call(_acme_entry(url="https://acme.test/mcp/mail"), _FakePool([failure]))
+        await _call(_acme_entry(url="https://acme.test/mcp/mail"), failing_mcp_client(failure))
     assert error_kind(raised.value) is kind
     assert raised.value.__cause__ is failure
 

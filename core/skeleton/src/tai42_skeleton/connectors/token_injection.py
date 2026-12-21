@@ -27,7 +27,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
-import httpx
 import mcp
 from mcp.shared.exceptions import McpError
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
@@ -83,8 +82,9 @@ class McpDispatchError(Exception):
     Raised only from the call seam (:func:`with_managed_auth`) — the single point that performs the
     remote ``tools/call`` — for a protocol error / timeout (``McpError``) or a response that violated
     the tool's advertised output schema (the calling SDK's validation ``RuntimeError``). It
-    carries the entry title, the tool name and its own error kind (``timed_out`` for the client's
-    timeout, else ``upstream_error``), and chains the original failure as ``__cause__``.
+    carries the entry title, the tool name and the failure's error kind (the one the client's lease
+    stamped on an ``McpError``, ``upstream_error`` for an invalid response), and chains the original
+    failure as ``__cause__``.
 
     A dedicated type so the dispatch seam types exactly the remote-call failures into a
     structured tool-error result, while a local misconfiguration (an empty resolved token, a
@@ -610,8 +610,7 @@ async def _call_once(
         if isinstance(exc, ClientDisconnectedError):
             raise
         if isinstance(exc, (McpError, RuntimeError)):
-            timed_out = isinstance(exc, McpError) and exc.error.code == httpx.codes.REQUEST_TIMEOUT
-            kind = ErrorKind.TIMED_OUT if timed_out else ErrorKind.UPSTREAM_ERROR
+            kind = error_kind(exc) if isinstance(exc, McpError) else ErrorKind.UPSTREAM_ERROR
             raise McpDispatchError(config.title, tool_name, kind) from exc
         raise
     if token is not None and is_token_expired(extract_connector_error_payload(result)):

@@ -72,9 +72,11 @@ class StatePendingSavesPage(BaseModel):
 class StatePendingSaveRetried(BaseModel):
     """A retried pending save's state after its records phase.
 
-    ``applied`` — it landed whole and is gone; ``pending`` — it waits behind an older save or a
-    contended subject; ``calls`` / ``running`` — its records applied and its calls are queued or
-    running; ``failed`` — it failed again (``last_error`` says why).
+    ``applied`` — it landed whole and is gone; ``pending`` — its records are not applied yet: it waits
+    behind an older save, for a subject another write holds, or for its next try after a failure that
+    may pass; ``calls`` / ``running`` — its records applied and its calls are queued or running;
+    ``failed`` — it failed again. ``last_error`` is the last failure recorded since the retry, ``null`` when
+    there is none.
     """
 
     id: str

@@ -2,8 +2,8 @@
 
 ``remote_tool`` is a tool descriptor as a remote server advertises it, its output schema the
 server's (none by default); ``served`` binds it on the app's server under an app context and
-patches the adapter's client with a ``WireClient``, whose ``sent`` lists the arguments of every
-remote call in order.
+patches the adapter's client with the one given: a ``WireClient``, whose ``sent`` lists the arguments
+of every remote call in order, or a pooled client.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import mcp.types
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.clients.impl.mcp import FastMCPClient
 
 from tai42_skeleton.app.instance import app
 
@@ -72,7 +73,7 @@ def remote_tool(input_schema: dict[str, Any], output_schema: dict[str, Any] | No
 
 
 @contextlib.contextmanager
-def wire(client: WireClient):
+def wire(client: WireClient | FastMCPClient):
     """Route every remote call of the adapter to ``client``."""
     with patch(_CLIENT, return_value=client):
         yield client
@@ -90,7 +91,7 @@ def bind_remote_tool(input_schema: dict[str, Any], output_schema: dict[str, Any]
 @contextlib.asynccontextmanager
 async def served(
     input_schema: dict[str, Any],
-    client: WireClient,
+    client: WireClient | FastMCPClient,
     manifest: Any = None,
     *,
     output_schema: dict[str, Any] | None = None,

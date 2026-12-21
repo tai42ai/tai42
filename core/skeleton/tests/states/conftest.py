@@ -50,7 +50,7 @@ from tai42_kit.time_testing import park_until
 import tai42_skeleton.states.store as store_module
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.outbox import calls as calls_mod
-from tai42_skeleton.states.outbox.predicates import HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
+from tai42_skeleton.states.outbox.predicates import DUE, HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -1644,7 +1644,7 @@ def _outbox_row_by_id(cur, pg, norm, params):
 @_on(r"^SELECT id, status, record_keys, .* AS retry_in FROM state_outbox WHERE id = %s FOR UPDATE$")
 def _outbox_lock_row(cur, pg, norm, params):
     row = pg.outbox.get(params[0])
-    cur._one = None if row is None else {**row, "retry_in": _retry_in(pg, row)}
+    cur._one = None if row is None else {**row, "due": (_retry_in(pg, row) or 0) <= 0, "retry_in": _retry_in(pg, row)}
 
 
 @_exact(
@@ -1672,9 +1672,8 @@ def _outbox_delete(cur, pg, norm, params):
 
 
 @_on(
-    r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "
-    r".* WHERE id = %\(id\)s AND (status = 'pending' "
-    r"AND \(next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp\(\)\)"
+    r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "  # noqa: S608 a fake-store match pattern, never executed
+    rf".* WHERE id = %\(id\)s AND (status = 'pending' AND {re.escape(DUE)}"
     r"|status = 'running' AND claimed_by = %\(claim\)s) "
     r"RETURNING status, attempts, extract\(epoch FROM next_attempt_at - clock_timestamp\(\)\)::float8 AS retry_in$"
 )

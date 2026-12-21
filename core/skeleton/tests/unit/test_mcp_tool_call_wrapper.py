@@ -20,6 +20,7 @@ from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionCredential, ConnectorRef, ResolvedConnection
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.clients.impl.mcp import FastMCPClient
 
 # Import the app first so ``app`` is bound, so the adapter import
 # chain resolves against a constructed app.
@@ -41,6 +42,7 @@ from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     mcp_tool_call_wrapper,
 )
 
+from .._fakes.failing_mcp_client import failing_mcp_client
 from .._fakes.no_arguments_input_model import no_arguments_input_model
 
 CONN_ID = "11111111-1111-1111-1111-111111111111"
@@ -154,7 +156,7 @@ def _ok_result(payload: dict):
 _CLIENT = "tai42_skeleton.tools.adapters.mcp_tool_to_func.FastMCPClient"
 
 
-async def _run_wrapper(*, client: _FakeMcpClient, config: TaiMCPConfig):
+async def _run_wrapper(*, client: _FakeMcpClient | FastMCPClient, config: TaiMCPConfig):
     # The wrapper builds its own ``FastMCPClient`` — patch the class so it
     # returns the scripted fake (the ``current(config=...)`` contract matches).
     with patch(_CLIENT, return_value=client):
@@ -627,9 +629,9 @@ def _mcp_error(message: str, *, code: int | None = None):
     return McpError(mcp.types.ErrorData(code=mcp.types.INTERNAL_ERROR if code is None else code, message=message))
 
 
-@pytest.mark.parametrize(("code", "kind"), [(408, "timed_out"), (None, "upstream_error")])
+@pytest.mark.parametrize(("code", "kind"), [(408, "timed_out"), (-32602, "bad_input"), (None, "upstream_error")])
 def test_a_dispatch_failed_result_carries_the_kind_of_its_failure(code: int | None, kind: str):
-    client = _FakeMcpClient(responses=[_mcp_error("upstream", code=code)])
+    client = failing_mcp_client(_mcp_error("upstream", code=code))
 
     result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
 

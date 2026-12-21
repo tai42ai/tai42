@@ -131,8 +131,10 @@ async def list_state_pending_saves(
 async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
     """Requeue a failed pending save and apply its records now; answer its status after that.
 
-    ``applied`` when the save landed whole and is gone; ``calls`` or ``running`` while its calls
-    are queued or running; ``failed`` (with ``last_error``) when it failed again.
+    ``applied`` when the save landed whole and is gone; ``pending`` while its records wait behind an
+    older save, for a subject another write holds, or for the next try after a failure that may pass;
+    ``calls`` or ``running`` while its calls are queued or running; ``failed`` when it failed again.
+    ``last_error`` is the last failure recorded since the retry, ``null`` when there is none.
     """
     row_id = _row_id(id)
     with states_door():

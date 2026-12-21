@@ -117,7 +117,7 @@ def _not_applicable_now(row: OutboxRow, retry_in: float | None) -> RowApply | No
         return RowApply("awaiting", held_by=row.id)
     if row.status != "pending":
         return RowApply("not_pending")
-    if retry_in is not None and retry_in > 0:
+    if retry_in is not None:
         return RowApply("retry", retry_in=retry_in)
     return None
 
@@ -298,8 +298,10 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
 
     No claim (another runner holds it, an older row on its subjects is outstanding, or it is not
     due) is a no-op. A call a lapsed claim interrupted is re-run only when its kind reports it
-    resumable; otherwise the row fails. Every end of a claimed call is recorded on the row, except
-    where this run is itself cancelled: the row then stays claimed until its lease lapses.
+    resumable; otherwise the row fails. The end of a claimed call is recorded on the row, with three
+    exceptions: a run that is itself cancelled, or whose store cannot be reached to record the end,
+    leaves the row claimed until its lease lapses; a run whose claim another runner took leaves the
+    row to that runner.
     """
     store = service._store
     me = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
