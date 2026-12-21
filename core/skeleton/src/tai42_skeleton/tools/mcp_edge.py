@@ -118,7 +118,7 @@ def _is_wire_object(returned: Any) -> bool:
 def wire_result(tool: Tool, returned: Any, value: Any) -> ToolResult:
     """The result a client reads of a run of ``tool`` whose body ``returned`` and whose run's value is ``value``.
 
-    A return the wire has its own object for is that object, made by the function's tool. A run's end answers the result
+    A return the wire has its own object for is that object, made by its base tool. A run's end answers the result
     it holds, as its base tool answers it; the end itself is the platform's alone. Any other run is ``value`` under
     ``tool``'s advertised schema, its secrets revealed, each block the body returned carried as a block.
     """
