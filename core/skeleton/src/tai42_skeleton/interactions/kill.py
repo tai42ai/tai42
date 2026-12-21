@@ -58,6 +58,7 @@ from tai42_kit.interactions.park_waited import live_barrier
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.channels.settle import complete_owed_settle
+from tai42_skeleton.interactions.bound_raise import log_raise_and_go_on_at_bound
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
@@ -181,38 +182,29 @@ async def _kill_frame(due: KillDue) -> AsyncIterator[Exception | None]:
 async def _kill_park_step(due: KillDue, *, at_bound: bool) -> None:
     """Kill the park through the kit, the driver that binds its continuation owning it.
 
-    A run's kill takes down the run's own waiters and tells any other; a step's abort tells every waiter. A completion
-    (``at_bound`` false) propagates a raise. At the bound a raise is logged and the close goes on, except a live drive's
-    :class:`DriveInProgressError`, which propagates there too.
+    A run's kill takes down the run's own waiters and tells any other; a step's abort tells every waiter. A raise goes
+    as :func:`log_raise_and_go_on_at_bound` says.
     """
-    try:
+    with log_raise_and_go_on_at_bound(
+        at_bound, logger, "closing park %s at its bound: its kill failed; the close goes on", due.interaction_id
+    ):
         await kill(
             due.interaction_id,
             due.reason,
             continuation_tool=due.continuation_tool,
             run_delivery_id=None if due.terminal is None else due.run_delivery_id,
         )
-    except DriveInProgressError:
-        raise
-    except Exception:
-        if not at_bound:
-            raise
-        logger.exception("closing park %s at its bound: its kill failed; the close goes on", due.interaction_id)
 
 
 async def _finish_unmade(due: KillDue, *, at_bound: bool) -> None:
     """Finish unmade what the park turn of ``due`` held for the killed run's reply: the run ends without one."""
-    try:
+    with log_raise_and_go_on_at_bound(
+        at_bound,
+        logger,
+        "closing the kill of %s at its bound: finishing its turn's held writes failed; the close goes on",
+        due.interaction_id,
+    ):
         await finish_turn_writes_unmade(held_turn(due.state_context))
-    except DriveInProgressError:
-        raise
-    except Exception:
-        if not at_bound:
-            raise
-        logger.exception(
-            "closing the kill of %s at its bound: finishing its turn's held writes failed; the close goes on",
-            due.interaction_id,
-        )
 
 
 async def _end_killed_park(store: InteractionStore, due: KillDue, *, at_bound: bool) -> None:

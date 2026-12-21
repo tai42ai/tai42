@@ -255,7 +255,8 @@ async def redeliver_due_continuations_once() -> int:
     opens once (``giveup_since``, the backoff restarting at its base) and :func:`deliver_park_giveup`
     is attempted off the record: a live drive (``DriveInProgressError``) moves the deadline and
     nothing else happens; any other raise is logged. At or past its deadline plus one horizon the
-    give-up is made at the bound instead, which closes the record (:func:`_close_resume_at_bound`).
+    give-up is made at the bound instead, and the close clears the record (:func:`_close_resume_at_bound`); a raise
+    other than a live drive's leaves it standing for the next pass.
     A record that aged out (``CONTINUATION_DROPPED``) is logged at error and stated once as
     ``interactions_resume_abandoned`` with no run id. A no-op (returns 0) when the interactions
     store is unconfigured.

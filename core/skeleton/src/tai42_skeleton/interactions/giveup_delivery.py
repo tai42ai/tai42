@@ -20,10 +20,10 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, RunFailed, RunTe
 from tai42_contract.states import SubjectCandidates
 from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
-from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_wait import give_up
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.interactions.bound_raise import log_raise_and_go_on_at_bound
 from tai42_skeleton.interactions.continuation import giveup_drive_value
 from tai42_skeleton.interactions.continuation_due import clear_due, ticket_stands
 from tai42_skeleton.interactions.continuation_frame import continuation_scope
@@ -76,24 +76,21 @@ def _park_scope(due: ContinuationDue) -> AbstractAsyncContextManager[None]:
 
 
 async def _give_up_through_driver(due: ContinuationDue, *, at_bound: bool) -> Any:
-    """The kit's give-up of ``due``'s park, what it returned (``None`` where no driver ended the park).
+    """The kit's give-up of ``due``'s park: what it returned, ``None`` where it raised at the bound.
 
-    Before the bound a raise propagates. At the bound a raise is logged and read as no driver having ended the park,
-    a live drive's :class:`DriveInProgressError` aside, which propagates there too.
+    The kit returns ``None`` where no driver ended the park. Before the bound a raise propagates. At the bound a raise
+    is logged and the close goes on as though no driver had ended the park (:func:`log_raise_and_go_on_at_bound`).
     """
-    try:
+    with log_raise_and_go_on_at_bound(
+        at_bound,
+        logger,
+        "resume for interaction %s (run %s): its give-up at the bound failed; the close goes on as though no driver "
+        "had ended the park",
+        due.interaction_id,
+        due.run_delivery_id,
+    ):
         return await give_up(due.interaction_id, _abandoned_failure(due.interaction_id, at_bound=at_bound))
-    except DriveInProgressError:
-        raise
-    except Exception:
-        if not at_bound:
-            raise
-        logger.exception(
-            "resume for interaction %s (run %s): its give-up at the bound failed; no driver ended the park",
-            due.interaction_id,
-            due.run_delivery_id,
-        )
-        return None
+    return None
 
 
 async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue, *, at_bound: bool) -> None:
