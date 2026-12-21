@@ -6,10 +6,17 @@ connections.
 
 from __future__ import annotations
 
-import pytest
-from tai42_kit.loop_bound_testing import loop_resources_released
+from collections.abc import AsyncIterator
 
-__all__ = ["integration_test_releases_its_loop", "loop_resources_released"]
+import pytest
+from tai42_kit.loop_bound_testing import loop_bound_resources_released_at_exit
+
+
+@pytest.fixture
+async def loop_resources_released() -> AsyncIterator[None]:
+    """Release the kit resources kept for the test's event loop at teardown."""
+    async with loop_bound_resources_released_at_exit():
+        yield
 
 
 @pytest.fixture(autouse=True)

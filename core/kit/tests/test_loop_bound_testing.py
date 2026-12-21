@@ -1,74 +1,37 @@
-"""The loop release for tests: a test that takes it has its loop's pooled clients closed at its teardown.
-
-The fixture runs in a pytest session of its own, over a pooled client that logs each close, so a
-test's teardown is seen from outside it.
-"""
+"""The loop release for tests: what the running loop holds is released as the block exits, however it exits."""
 
 from __future__ import annotations
 
-import subprocess
-import sys
-from pathlib import Path
-
-_INI = """\
-[pytest]
-asyncio_mode = auto
-asyncio_default_fixture_loop_scope = function
-"""
-
-_CONFTEST = """\
-from tai42_kit.loop_bound_testing import loop_resources_released
-
-__all__ = ["loop_resources_released"]
-"""
-
-_TESTS = """\
-from pathlib import Path
-
 import pytest
-from tai42_kit.clients.base import PooledClient
 
-CLOSED = Path(__file__).with_name("closed.log")
+from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
+from tai42_kit.loop_bound_testing import loop_bound_resources_released_at_exit
 
-
-class LoggedClient(PooledClient):
-    async def _create(self, **kwargs: object) -> object:
-        return kwargs["url"]
-
-    async def _close(self, client: object) -> None:
-        with CLOSED.open("a") as log:
-            log.write(f"{client}\\n")
+from .loop_bound._registries import closer, registry_with
 
 
-async def lease(url: str) -> None:
-    async with LoggedClient().current(url=url):
-        pass
+async def test_the_loop_s_resources_are_released_as_the_block_exits() -> None:
+    log: list[str] = []
+    rmap: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry)
+
+    async with loop_bound_resources_released_at_exit():
+        registry = await registry_with(rmap, closer(log, "registry"))
+        assert log == []
+
+    assert log == ["registry"]
+    assert registry.has_live_resources is False
 
 
-@pytest.mark.usefixtures("loop_resources_released")
-async def test_a_test_that_takes_the_release_leases() -> None:
-    await lease("released")
+async def test_the_loop_s_resources_are_released_when_the_block_raises() -> None:
+    log: list[str] = []
+    rmap: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry)
 
+    async def lease_then_fail() -> None:
+        async with loop_bound_resources_released_at_exit():
+            await registry_with(rmap, closer(log, "registry"))
+            raise RuntimeError("the block failed")
 
-async def test_a_test_without_it_leases() -> None:
-    await lease("kept")
-"""
+    with pytest.raises(RuntimeError, match="the block failed"):
+        await lease_then_fail()
 
-
-def test_a_test_that_takes_the_release_has_its_loop_s_pooled_clients_closed(tmp_path: Path) -> None:
-    (tmp_path / "pytest.ini").write_text(_INI)
-    (tmp_path / "conftest.py").write_text(_CONFTEST)
-    (tmp_path / "test_leases.py").write_text(_TESTS)
-
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", str(tmp_path)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert "2 passed" in run.stdout
-    assert (tmp_path / "closed.log").read_text().splitlines() == ["released"]
+    assert log == ["registry"]
