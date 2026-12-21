@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract the kinds register through — the tai42_app
     # handle and the AgentKind plug point.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=38.0,<39",
     # Leaf helpers: the settings machinery and the sandbox support the kinds run on.
     "tai42-kit>=35.1,<36",
@@ -50,7 +50,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
     # The claude_code engine's modules run on it in a session's image; their tests import it
     # here, at the version the lock holds.
@@ -58,13 +58,13 @@ dev = [
     # The engine's bridge server is an ``mcp`` server of this major, whose ``Server`` takes its
     # handlers by decorator.
     "mcp>=1.23,<2",
-    # Test-only: tests/test_claude_code_doors.py and tests/test_claude_kind_registration.py
-    # drive the claude_code kind through the skeleton's own readers of a kind and its registration. Resolved
+    # Test-only: the claude_code kind's door and registration tests drive the kind
+    # through the skeleton's own readers of a kind and its registration. Resolved
     # from PyPI under a --no-sources install, or from the local checkout named in
     # [tool.uv.sources] below when those overrides apply. This is a DEV/TEST-only
     # dependency, NEVER a runtime one — the shipped wheel stays contract-facing and
-    # never imports tai42-skeleton (the ruff banned-api guard enforces that for src;
-    # those two test files are the only, per-file-exempted importers).
+    # never imports tai42-skeleton (the ruff banned-api guard enforces that for the
+    # package source; those two tests are the only, per-file-exempted importers).
     "tai42-skeleton>=61.0,<62",
 ]
 
@@ -122,7 +122,7 @@ ignore = ["N815", "TRY003"]
 "tai42_skeleton".msg = "tai42-agents imports tai42-contract + tai42-kit only; it is contract-facing and never imports tai42-skeleton."
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

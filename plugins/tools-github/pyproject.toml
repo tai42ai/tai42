@@ -26,7 +26,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract these tools register through — the tai42_app
     # handle and the tool facet.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=38.0,<39",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the GitHub REST module wires to.
@@ -50,7 +50,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
 
@@ -91,7 +91,7 @@ ignore = ["N815", "TRY003"]
 "tai42_skeleton".msg = "tai42-tools-github is contract-facing: it never imports tai42-skeleton."
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

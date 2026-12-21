@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract — Channel/ChannelDelivery/ChannelDeliveryError
     # and the tai42_app handle the plugin registers through.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=38.0,<39",
     # HttpxClient (pooled outbound HTTP), RedisClient (correlation store),
     # TaiBaseSettings + the settings cache registry. [redis] pulls redis-py, whose
@@ -33,7 +33,7 @@ dependencies = [
     "tai42-kit[redis]>=35.1,<36",
     # Imported directly (transport error types).
     "httpx>=0.28",
-    # Imported directly by inbound.py (Request/Response handler types).
+    # The inbound route imports it directly (Request/Response handler types).
     "starlette>=0.40",
     # SecretStr for the credentials and the settings base/config.
     "pydantic>=2.12",
@@ -59,7 +59,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
 
@@ -74,11 +74,11 @@ include = ["tai42_channel_whatsapp*"]
 tai42_channel_whatsapp = ["py.typed", "tai-plugin.yml", "docs/*", "docs/images/*"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
-# helper imports are relative (``from .conftest``), which resolve the same under
-# the scoped rootdir here and the repo-root rootdir of a whole-repo run.
+# helper imports are relative (``from .conftest``), resolving the same under the
+# scoped rootdir here and the repo-root rootdir of a whole-repo run.
 addopts = ["--import-mode=importlib"]
 # The root check scripts, which the import-graph test imports.
 pythonpath = ["../../scripts"]
