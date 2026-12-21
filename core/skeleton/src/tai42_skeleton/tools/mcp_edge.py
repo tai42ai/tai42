@@ -155,7 +155,7 @@ class _McpToolCall:
         """``resolved``, the tool whose retry policy and connection the seam reads.
 
         A client runs what the server it calls serves: a name that server does not serve is an unknown tool, though
-        another server of the app serve it.
+        another server of the app serves it.
         """
         fastmcp_context = self._context.fastmcp_context
         if fastmcp_context is None:

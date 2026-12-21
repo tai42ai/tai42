@@ -25,17 +25,19 @@ _SURROGATE_CEILING = 0xE000
 
 
 class ToolResultEncodingError(Exception):
-    """A tool's reduced result holds a lone UTF-16 surrogate no JSON encoder can render.
+    """A tool's result holds a place no JSON encoder can render.
 
-    Carries the ``tool_name`` that produced it and the ``json_path`` of the offending
-    string leaf, so each door refuses loudly — naming the tool and the location — without
-    ever putting the un-encodable value into the error (which would itself fail to encode).
-    A standalone exception rather than an ``OperationError``: this module
-    does not import ``operations``; each door maps it to its own edge error.
+    That place is a lone UTF-16 surrogate, an object no encoder writes, a model's or dataclass's
+    member its own JSON cannot write (bytes that are no text among them), a container that holds
+    itself, or a container nested past the encoder's depth bound. Carries the ``tool_name`` that
+    produced it and the ``json_path`` of that place, so each door refuses loudly — naming the tool
+    and the location — without ever putting the un-encodable value into the error (which would
+    itself fail to encode). A standalone exception rather than an ``OperationError``: this module
+    does not import ``operations``; each door answers it in its own form, in its words.
     """
 
     def __init__(self, tool_name: str, json_path: str) -> None:
-        """Record the ``tool_name`` and the ``json_path`` of the un-encodable string leaf."""
+        """Record the ``tool_name`` and the ``json_path`` of the un-encodable place."""
         super().__init__(f"tool {tool_name!r} produced a result that cannot be JSON-encoded at {json_path}")
         self.tool_name = tool_name
         self.json_path = json_path
@@ -47,9 +49,9 @@ class UnencodableLeafError(Exception):
     Raised inside the walk when a leaf (a pydantic model / dataclass holding a lone surrogate in a
     dict key it owns, or another member JSON cannot encode) fails to reduce — WITHOUT
     deep-reducing its internals — and at a container that holds itself or lies past the depth
-    bound. Never leaves ``run_value`` as itself: each reduction
-    point catches it and re-raises the door-appropriate named error (``ToolResultEncodingError``
-    / edge error) carrying the same path, so a bad leaf becomes the named refusal, never a 500.
+    bound. Never leaves ``run_value`` as itself: each reduction point catches it and re-raises it
+    as the tool's :class:`ToolResultEncodingError` carrying the same path, so a bad leaf becomes
+    the named refusal, never a 500.
     """
 
     def __init__(self, path: str) -> None:

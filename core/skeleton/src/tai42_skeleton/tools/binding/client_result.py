@@ -1,8 +1,8 @@
 """What a client-tool handle hands its engine of one run of a tool.
 
-A result that holds a media block and is no error is handed as its MCP content, the one form both
-branches of the handle hand it in; any other result as the value ``run_tool`` makes of it. A secret
-is masked in either.
+A result that holds a media block and is no error is handed as its MCP content, whether the handle's
+tool is a function or a preset; any other result as the value ``run_tool`` makes of it. A secret is
+masked in either.
 """
 
 from __future__ import annotations

@@ -1,10 +1,9 @@
-"""What the client-tool handle hands of a tool's result that holds a media, on both of its branches.
+"""What the client-tool handle hands of a tool's result that holds a media, for a tool and a preset over it.
 
-One tool, ``media_probe``, is called through its own handle (the function branch) and through a
-registered preset over it (the transformed branch). A result holding a media block and no error is
-handed as its MCP content on both; an error result as its whole envelope with its ``isError``; any
-other result as the value ``run_tool`` makes of it, in which a media, wherever it sits, is its
-block's JSON at its place.
+One tool, ``media_probe``, is called through its own handle and through the handle of a registered
+preset over it. A result holding a media block and no error is handed as its MCP content by both; an
+error result as its whole envelope with its ``isError``; any other result as the value ``run_tool``
+makes of it, in which a media, wherever it sits, is its block's JSON at its place.
 """
 
 from __future__ import annotations
@@ -84,7 +83,7 @@ def _lead(text: str) -> TextContent:
 
 _IMAGE = image().to_image_content()
 
-# Each case's MCP content, handed alike on both branches.
+# Each case's MCP content, handed alike for the tool and the preset.
 _MEDIA_CONTENT: dict[str, list[ContentBlock]] = {
     "image": [_IMAGE],
     "audio": [CASES["audio"]().to_audio_content()],

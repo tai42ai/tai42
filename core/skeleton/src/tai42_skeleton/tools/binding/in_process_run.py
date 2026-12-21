@@ -143,7 +143,7 @@ async def _run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
 
 
 def output_mapped(tool: Tool, returned: Any) -> bool:
-    """Whether an output map of a preset ``tool`` is made of made the answer a value of its own, not ``returned``'s."""
+    """Whether an output map of a preset in ``tool``'s chain made the answer a value of its own, not ``returned``'s."""
     if _passes_the_stages(returned):
         return False
     while isinstance(tool, PresetTool):

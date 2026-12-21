@@ -237,9 +237,9 @@ class ClientTool(Protocol):
     arguments do not validate; the call is refused before the body runs (the tier fence, the
     caller's reach, the identity's authorization, the call's connection, the tool no longer
     registered), in the refusal's own words; the body raised; a driver reached a FAILED terminal;
-    the result cannot be handed (it cannot be JSON-encoded). Every other error is raised raw (a park
-    signal from a tool that does not declare it can pause — :class:`UndeclaredPauseError` —, the ask
-    park seam's refusal of a caller ask that cannot land —
+    the result cannot be handed (it cannot be JSON-encoded); a preset's output stage refused it.
+    Every other error is raised raw (a park signal from a tool that does not declare it can pause —
+    :class:`UndeclaredPauseError` —, the ask park seam's refusal of a caller ask that cannot land —
     :class:`~tai42_contract.interactions.CallerAskNoLanding` —, a dispatch under no door context,
     cancellation).
     """

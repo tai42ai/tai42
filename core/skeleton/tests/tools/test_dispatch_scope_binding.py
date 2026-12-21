@@ -217,7 +217,7 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
     # HIGH: an async-park ``SuspendedInteraction`` returned up through the in-process
     # ``run_tool`` door is NOT a clean output. The binding's UPDATES must not apply (a park
     # writes nothing to state), while its INJECTIONS — which ran BEFORE the dispatch — stand,
-    # and the run row records ``parked``. This mirrors the MCP edge's so both
+    # and the run row records ``parked``. The MCP edge runs the same seam, so both
     # doors share one invariant: updates run ONLY on a real output.
     seen: dict[str, Any] = {}
     fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
