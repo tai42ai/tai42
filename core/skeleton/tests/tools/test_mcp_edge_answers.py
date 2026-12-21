@@ -157,6 +157,11 @@ def test_a_body_reads_the_live_requests_context() -> None:
     _serving(body, asking)
 
 
+def _one_tool_kit() -> Any:
+    """A toolkit factory; the refusal comes before it is read."""
+    raise AssertionError("a refused toolkit is not read")
+
+
 @pytest.mark.parametrize("option", [{"timeout": 1.0}, {"run_in_thread": False}], ids=["timeout", "thread"])
 def test_an_option_no_run_of_a_tool_reads_is_refused_at_its_registration(option: dict[str, Any]) -> None:
     async def body() -> None:
@@ -166,6 +171,8 @@ def test_an_option_no_run_of_a_tool_reads_is_refused_at_its_registration(option:
 
         with pytest.raises(TypeError, match=next(iter(option))):
             app.tools.tool(force=True, **option)(plain)
+        with pytest.raises(TypeError, match=next(iter(option))):
+            app.tools.toolkit(**option)(_one_tool_kit)
 
     _serving(body)
 

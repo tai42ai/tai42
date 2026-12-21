@@ -11,6 +11,7 @@ from fastmcp.exceptions import NotFoundError
 from fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, Field
+from tai42_contract.doors.errors import MissingDoorContextError
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SecretValue
 
@@ -96,6 +97,14 @@ def nested(levels: int) -> Any:
     return value
 
 
+def _around_a_model(levels: int) -> Any:
+    """200 mappings around a model holding ``levels`` mappings."""
+    value: Any = Shot(img=nested(levels))
+    for _ in range(200):
+        value = {"k": value}
+    return value
+
+
 def _raise(error: Exception) -> Any:
     raise error
 
@@ -146,4 +155,9 @@ CASES: dict[str, Callable[[], Any]] = {
     "rate_limited": _rate_limited,
     "timed_out": lambda: _raise(httpx.ReadTimeout(TIMED_OUT)),
     "not_found": lambda: _raise(NotFoundError("the page is gone")),
+    "door_error": lambda: _raise(MissingDoorContextError("a write")),
+    "cycle_in_a_model": lambda: {"m": Shot(img=_holding_itself({}))},
+    "deep_in_a_model": lambda: {"m": Shot(img=nested(300))},
+    "deep_across_a_model": lambda: _around_a_model(100),
+    "deep_254_across_a_model": lambda: _around_a_model(53),
 }

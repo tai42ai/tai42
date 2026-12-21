@@ -46,6 +46,7 @@ pytestmark = pytest.mark.usefixtures(
 _TOOL = "answer_probe"
 _PRESET = "answer_preset"
 _NAMED = "named_probe"
+_SELF_CALLING = "self_calling_probe"
 _WAYS = [_TOOL, _PRESET, f"{_TOOL}_exta", f"{_PRESET}_exta"]
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -58,6 +59,13 @@ _MANIFEST = {
     ],
 }
 _BLOCK_JSON = to_jsonable_python(BLOCK)
+
+
+def _around(value: Any) -> Any:
+    """``value`` inside 200 mappings, each holding the next under ``k``."""
+    for _ in range(200):
+        value = {"k": value}
+    return value
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +111,7 @@ async def _edge(name: str, case: str) -> Any:
         ("text_bytes_in_a_model", {"raw": "hi"}),
         ("bytes_in_a_base64_model", {"raw": "-_8="}),
         ("deep_254", nested(254)),
+        ("deep_254_across_a_model", _around({"img": nested(53)})),
         ("text_bytes_in_a_set", ["aGk="]),
         ("bytes_in_a_set", ["/w=="]),
         ("image_in_a_model", {"img": _BLOCK_JSON}),
@@ -174,6 +183,9 @@ def test_a_returned_media_is_its_content_block_to_a_model_and_a_client(way: str)
         ("mapping_holding_itself", "$.self"),
         ("cycle_below", "$.a.b"),
         ("deep_255", "$" + ".k" * 254),
+        ("cycle_in_a_model", "$.m"),
+        ("deep_in_a_model", "$.m"),
+        ("deep_across_a_model", "$" + ".k" * 200),
     ],
 )
 def test_an_answer_json_cannot_write_is_refused_once_by_its_place_at_every_door(
@@ -319,6 +331,7 @@ def test_refused_arguments_are_told_once_and_are_no_failure_of_the_body(
         ("rate_limited", RATE_LIMITED),
         ("timed_out", TIMED_OUT),
         ("not_found", "the page is gone"),
+        ("door_error", "a write ran under no door context"),
     ],
 )
 def test_a_bodys_failure_is_framed_alike_for_a_model_and_a_client(way: str, case: str, text: str) -> None:
@@ -328,6 +341,21 @@ def test_a_bodys_failure_is_framed_alike_for_a_model_and_a_client(way: str, case
         wired = await _edge(way, case)
         framed = f"Error calling tool {way!r}: {text}"
         assert (str(handed.value), wired.is_error, wired.content[0].text) == (framed, True, framed)
+
+    _served(body)
+
+
+def test_a_refusal_naming_the_tool_its_body_met_is_told_alike_for_a_model_and_a_client() -> None:
+    refusal = f"tool {_SELF_CALLING!r} produced a result that cannot be JSON-encoded at $.k"
+
+    async def body() -> None:
+        with pytest.raises(ClientToolError) as handed:
+            await (await client_tool_handle(_SELF_CALLING)).invoke({})
+        async with Client(app._fast_mcp) as client:
+            wired = await client.call_tool(_SELF_CALLING, {}, raise_on_error=False)
+        [told] = wired.content
+        assert isinstance(told, TextContent)
+        assert (str(handed.value), wired.is_error, told.text) == (refusal, True, refusal)
 
     _served(body)
 

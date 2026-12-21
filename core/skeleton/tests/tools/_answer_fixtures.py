@@ -1,8 +1,11 @@
 """The test-only tools: ``answer_probe`` gives a named answer, with no schema; ``named_probe``,
-``raw_probe`` and ``encoded_probe`` a model each declares.
+``raw_probe`` and ``encoded_probe`` a model each declares; ``self_calling_probe`` answers what a call of
+itself answers.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
@@ -34,3 +37,11 @@ def raw_probe() -> Raw:
 def encoded_probe() -> EncodedRaw:
     """Answer bytes that are no text."""
     return EncodedRaw(raw=b"\xfb\xff")
+
+
+@tai42_app.tools.tool
+async def self_calling_probe(inner: bool = False) -> Any:
+    """Answer a lone surrogate when ``inner``, else what a call of this tool with ``inner`` answers."""
+    if inner:
+        return {"k": "a\ud83d"}
+    return await tai42_app.tools.run_tool("self_calling_probe", {"inner": True})

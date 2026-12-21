@@ -23,9 +23,9 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.interactions import CallerAskNoLanding, ParkSignal, RunTerminalFailed
+from tai42_contract.interactions import ParkSignal, RunTerminalFailed
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
-from tai42_contract.tools import ClientTool, ClientToolError, UndeclaredPauseError
+from tai42_contract.tools import ClientTool, ClientToolError
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.llm.models import check_tool_name
 from tai42_kit.utils.unset import without_unset
@@ -40,7 +40,7 @@ from tai42_skeleton.tools.binding.in_process_run import in_process_body
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.tool_errors import framed_failure_words, tool_error_words
+from tai42_skeleton.tools.tool_errors import body_failure_words, is_body_failure, refusal_words
 
 logger = logging.getLogger(__name__)
 
@@ -86,22 +86,20 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
     """
     if isinstance(exc, RunTerminalFailed):
         return ClientToolError(tool_name, failed_outcome_text(exc.outcome))
-    words = tool_error_words(exc)
-    if words is not None:
-        return ClientToolError(tool_name, words)
-    logger.warning("in-process tool %r failed: %s", tool_name, error_text(exc), exc_info=exc)
-    return ClientToolError(tool_name, framed_failure_words(tool_name, exc))
+    if refusal_words(tool_name, exc) is None:
+        logger.warning("in-process tool %r failed: %s", tool_name, error_text(exc), exc_info=exc)
+    return ClientToolError(tool_name, body_failure_words(tool_name, exc))
 
 
 class _ClientToolCall:
     """One client-tool handle's call in the handle's own form, as the ``run_tool`` seam dispatches it.
 
-    Remembers the tool body's own last failure, so the handle maps that
-    failure — and nothing of the seam around it (the gate, the identity gate, validation, the park
-    refusal) — to a model-visible tool error once the seam's retry has spent its attempts; and what
-    the handle hands of the run that settled, :attr:`handed`. An undeclared park and the ask park
-    seam's caller-ask refusal (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the
-    body are no failure of its own: both propagate raw.
+    Remembers the tool body's own last failure, so the handle maps that failure — and nothing of the seam
+    around it (the gate, the identity gate, the park refusal) — to a model-visible tool error once the
+    seam's retry has spent its attempts; and what the handle hands of the run that settled, :attr:`handed`.
+    An undeclared park and the ask park seam's caller-ask refusal
+    (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the body are no failure of its own:
+    both propagate raw.
     """
 
     def __init__(self, binding: _ClientToolsMixin, tool_obj: Tool) -> None:
@@ -126,17 +124,10 @@ class _ClientToolCall:
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once on ``arguments``."""
-        name = self._tool_obj.name
         try:
-            return await in_process_body(name, tool, self._binding._app.fastmcp)(arguments)
-        except (UndeclaredPauseError, CallerAskNoLanding):
-            # An undeclared park refused by a dispatch inside the body is a registration fault, and the
-            # ask park seam's caller-ask refusal ends the run that asked: each propagates raw, never as
-            # a tool error the model could route around.
-            raise
+            return await in_process_body(self._tool_obj.name, tool, self._binding._app.fastmcp)(arguments)
         except Exception as exc:
-            # The body refuses its own arguments; a refusal naming another tool is of a call the body made.
-            if not (isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == name):
+            if is_body_failure(exc):
                 self.body_failure = exc
             raise
 

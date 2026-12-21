@@ -269,10 +269,17 @@ def _walk(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
             on_path.discard(id(value))
     if isinstance(value, (bytes, bytearray)):
         return _base64(value)
+    # The encoder counts its depth bound from what it is handed: the leaf goes to it as deep as it sits.
+    depth = len(on_path)
+    for _ in range(depth):
+        value = [value]
     try:
-        return _jsonable(value, by_alias=by_alias)
-    except (PydanticSerializationError, UnicodeError) as exc:
+        reduced = _jsonable(value, by_alias=by_alias)
+    except (PydanticSerializationError, ValueError) as exc:
         raise UnencodableLeafError(path) from exc
+    for _ in range(depth):
+        reduced = reduced[0]
+    return reduced
 
 
 def serialize_tool_result(result: Any, path: str = "$") -> Any:

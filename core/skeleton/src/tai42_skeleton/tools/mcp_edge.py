@@ -25,17 +25,17 @@ from tai42_contract.interactions import (
     SUSPENDED_INTERACTION_MARKER_SCHEMA,
     ParkSignal,
     RunEnd,
+    RunTerminalFailed,
 )
 from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.interactions.park_marker import carries_park_marker
 from tai42_kit.media import holds_media_content
 
-from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.in_process_run import in_process_body, output_mapped
 from tai42_skeleton.tools.binding.preset_tool import base_tool_of
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, content_form
-from tai42_skeleton.tools.tool_errors import framed_failure_words
+from tai42_skeleton.tools.run_value import content_form
+from tai42_skeleton.tools.tool_errors import body_failure_words, is_body_failure, refusal_words
 
 if TYPE_CHECKING:
     from fastmcp.server.middleware import MiddlewareContext
@@ -138,6 +138,13 @@ class _UnservedToolError(NotFoundError):
     """The server a call came in on serves no tool of its name."""
 
 
+def _failure_error(name: str, exc: Exception) -> ToolError:
+    """The tool error a client reads of the failure ``exc`` of a call of ``name``; one that is no refusal is logged."""
+    if refusal_words(name, exc) is None:
+        logger.exception("Error calling tool %r", name)
+    return ToolError(body_failure_words(name, exc))
+
+
 class _McpToolCall:
     """The MCP ``tools/call`` in the wire's own form, as the ``run_tool`` seam dispatches it.
 
@@ -149,7 +156,20 @@ class _McpToolCall:
         self._binding = binding
         self._context = context
         self._name: str = context.message.name
+        self.body_failure: Exception | None = None
         self.result: ToolResult | None = None
+
+    async def dispatch(self, arguments: dict[str, Any]) -> None:
+        """Run the call through the ``run_tool`` seam; the body's own failure is the tool error a client reads of it.
+
+        A run that failed on a terminal is not: the edge delivers its outcome whole.
+        """
+        try:
+            await self._binding.run_tool(self._name, arguments, offload_sync=True, door_call=self)
+        except Exception as exc:
+            if exc is not self.body_failure or isinstance(exc, RunTerminalFailed):
+                raise
+            raise _failure_error(self._name, exc) from exc
 
     async def target(self, resolved: Tool | None) -> Tool:
         """``resolved``, the tool whose retry policy and connection the seam reads.
@@ -166,7 +186,12 @@ class _McpToolCall:
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once, under the live request's context."""
-        return await in_process_body(self._name, tool, self._binding._app.fastmcp)(arguments)
+        try:
+            return await in_process_body(self._name, tool, self._binding._app.fastmcp)(arguments)
+        except Exception as exc:
+            if is_body_failure(exc):
+                self.body_failure = exc
+            raise
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make the client's result, refuse one that reads as a park no body signalled, and record the run.
@@ -239,7 +264,6 @@ class McpToolEdgeMiddleware(Middleware):
         """Dispatch the MCP ``tools/call`` through the ``run_tool`` seam, which runs the tool: ``call_next`` is not."""
         from tai42_contract.doors import DoorError
         from tai42_contract.errors import OperationError
-        from tai42_contract.interactions import RunTerminalFailed
         from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
         from tai42_contract.tools import UndeclaredPauseError
 
@@ -254,7 +278,7 @@ class McpToolEdgeMiddleware(Middleware):
             binding = self._app._tool_binding
             call = _McpToolCall(binding, context)
             try:
-                await binding.run_tool(name, arguments, offload_sync=True, door_call=call)
+                await call.dispatch(arguments)
             except (OperationError, DoorError, UndeclaredPauseError) as exc:
                 # A refusal of the seam — the gate, the door admission, the bound identity's
                 # authorization before the tool ran, an undeclared park after — answers the edge's
@@ -287,10 +311,6 @@ class McpToolEdgeMiddleware(Middleware):
                 # that did not finish in time): the client reads the message as a named refusal.
                 raise ToolError(str(exc)) from exc
             except Exception as exc:
-                # One naming another tool refused a call this tool's body made: this tool's own failure.
-                if isinstance(exc, (ToolArgumentsRefusedError, ToolResultEncodingError)) and exc.tool_name == name:
-                    raise ToolError(str(exc)) from exc
-                logger.exception("Error calling tool %r", name)
-                raise ToolError(framed_failure_words(name, exc)) from exc
+                raise _failure_error(name, exc) from exc
         assert call.result is not None  # noqa: S101 a run the seam returned has settled
         return call.result
