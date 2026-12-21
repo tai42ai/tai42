@@ -8,7 +8,7 @@ holder set (:func:`configuration_holders`) — the settings calling a tool and t
 map extending it, the gather's own legs over the configuration, then every referee registered on
 the action's seam. A stored preset body the reference walk cannot read fails the gather with its
 500, except in the delete of a preset whose own body the walk cannot read: that delete is the
-door that clears such a body, so it is held by the readable composers alone. The refusal and the
+door that clears such a body, so of the composers only the readable ones hold it. The refusal and the
 preview render the caller's view: a holder the caller may not read — under a feature tag the
 caller's role may not read, or a record of an owned kind outside the caller's reach — is shown
 as a count, never by name.
