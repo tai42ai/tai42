@@ -41,7 +41,7 @@ import zlib
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, TypeIs, cast
 from zoneinfo import ZoneInfo
 
 import pydantic
@@ -227,6 +227,22 @@ def _walk_dict(value: dict[Any, Any], path: str) -> Any:
     )
 
 
+def _is_class_path(ident: Any) -> TypeIs[list[str]]:
+    return isinstance(ident, list) and all(isinstance(name, str) for name in ident)
+
+
+def _langchain_revives(ident: tuple[str, ...]) -> bool:
+    """Whether an lc:1 constructor with this id is revived on read: LangChain allows it and the reader admits it.
+
+    The reader is built with no JSON allowlist, so it admits only the library's safe types, after LangChain maps
+    the id to its import path.
+    """
+    allowed = LC_REVIVER.allowed_class_paths
+    return (allowed is None or ident in allowed) and _is_safe_json_type(
+        list(LC_REVIVER.import_mappings.get(ident, ident))
+    )
+
+
 def _walk_langchain(value: Serializable, path: str) -> Any:
     data = value.to_json()
     if data.get("type") != "constructor":
@@ -234,8 +250,7 @@ def _walk_langchain(value: Serializable, path: str) -> Any:
     kwargs = data.get("kwargs", {})
     # Read back, the value is revived by LangChain's reviver; refuse here what it would not revive.
     ident = tuple(data["id"])
-    allowed = LC_REVIVER.allowed_class_paths
-    if allowed is not None and ident not in allowed:
+    if not _langchain_revives(ident):
         raise _refuse(value, path, f"LangChain will not revive {ident!r} from a checkpoint")
     if LC_REVIVER.init_validator is not None:
         try:
@@ -480,9 +495,10 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
 
     The write side is the library serializer, except that a :class:`SharedValue` the walk kept as a marker
     is written as its ``dataclass`` envelope. On read, a kit envelope is decoded by the kit
-    table; an envelope that cannot be decoded, and any other lc:2 constructor envelope that is not a
-    type the library itself marks safe (the kit writes none), raises
-    :class:`CheckpointSerializationError` and is recorded for the read in progress.
+    table; an envelope that cannot be decoded, any other lc:2 constructor envelope that is not a
+    type the library itself marks safe (the kit writes none), and any lc:1 constructor envelope the
+    kit write gate refuses, raises :class:`CheckpointSerializationError` and is recorded for the read
+    in progress.
     """
 
     def _decode_kit(self, value: dict[str, Any]) -> Any:
@@ -518,10 +534,10 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
                 record_failure(error)
                 raise error from exc
         ident = value.get("id")
-        if (
-            value.get("lc") == 2
-            and value.get("type") == "constructor"
-            and not (isinstance(ident, list) and _is_safe_json_type(ident))
+        lc = value.get("lc")
+        if value.get("type") == "constructor" and (
+            (lc == 2 and not (_is_class_path(ident) and _is_safe_json_type(ident)))
+            or (lc == 1 and not (_is_class_path(ident) and _langchain_revives(tuple(ident))))
         ):
             error = CheckpointSerializationError(
                 f"checkpoint envelope {ident!r} cannot be decoded: not a value the kit codec wrote"
