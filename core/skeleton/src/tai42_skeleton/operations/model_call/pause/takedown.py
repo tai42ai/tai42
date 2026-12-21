@@ -155,7 +155,8 @@ async def _end_left_step(paused: PausedStep) -> None:
     The step's lease holder ends a step held by another. One beside which a run it alone waited on is driven, that
     drive asked to stop, is handed to the platform's step abort, whose kill-due record ends it once that drive parks
     again or lets go. Any other failure is logged as an error and the end it follows stands: that end is landed before,
-    and the step stays indexed for the next call on its thread, which ends it.
+    and the step stays indexed, ended by the next call on a named thread; on a thread minted for the run no call
+    comes, and it stands until its index entries lapse.
     """
     try:
         driven = await _abort_left_step(paused)
