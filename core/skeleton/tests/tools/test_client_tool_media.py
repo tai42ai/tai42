@@ -3,9 +3,9 @@
 One tool, ``media_probe``, is called through its own handle (the function branch) and through a
 registered preset over it (the transformed branch). A result holding a media block and no error is
 handed as its MCP content on both; an error result as its whole envelope with its ``isError``; any
-other result as the value ``run_tool`` makes of it. On the function branch a media content block
-nested inside a value is refused, naming its place in the whole return. ``run_tool`` reads each
-media item of a returned list or tuple as its block's JSON and refuses a media nested deeper.
+other result as the value ``run_tool`` makes of it. A media nested inside a value is refused on
+both, naming its place in the whole return. ``run_tool`` reads each media item of a returned list
+or tuple as its block's JSON and refuses a media nested deeper.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-import pydantic_core
 import pytest
 from fastmcp import Client
 from mcp.types import ContentBlock, TextContent
@@ -61,6 +60,21 @@ def _within_handles(body: Callable[[dict[str, ClientTool]], Awaitable[Any]]) -> 
 def _handed_on_both_branches(case: str) -> tuple[Any, Any]:
     async def body(handles: dict[str, ClientTool]) -> tuple[Any, Any]:
         return await handles[_TOOL].invoke({"case": case}), await handles[_PRESET].invoke({"case": case})
+
+    return _within_handles(body)
+
+
+def _refusals_on_both_branches(case: str) -> dict[str, str]:
+    """The words each branch's handle refuses ``case`` in, by the name it is called by."""
+
+    async def body(handles: dict[str, ClientTool]) -> dict[str, str]:
+        refusals: dict[str, str] = {}
+        for name, handle in handles.items():
+            with pytest.raises(ClientToolError) as caught:
+                await handle.invoke({"case": case})
+            refusals[name] = str(caught.value)
+        assert set(refusals) == {_TOOL, _PRESET}
+        return refusals
 
     return _within_handles(body)
 
@@ -227,63 +241,32 @@ def test_an_error_result_is_handed_as_its_whole_envelope_on_both_branches(case: 
         ("image_beside_list_image", "$[1][0]"),
     ],
 )
-def test_a_media_nested_in_a_value_cannot_be_json_encoded_on_the_function_branch(
+def test_a_media_nested_in_a_value_cannot_be_json_encoded_on_both_branches(
     case: str, path: str, preset_manager_restored
 ):
-    async def body(handles: dict[str, ClientTool]) -> None:
-        with pytest.raises(ClientToolError) as caught:
-            await handles[_TOOL].invoke({"case": case})
-        assert str(caught.value) == f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at {path}"
-
-    _within_handles(body)
-
-
-def test_a_media_nested_beside_an_image_through_the_preset_is_its_conversions_content(preset_manager_restored):
-    async def body(handles: dict[str, ClientTool]) -> Any:
-        return await handles[_PRESET].invoke({"case": "image_beside_mapping_image"})
-
-    by_preset = _within_handles(body)
-    assert [type(block).__name__ for block in by_preset] == ["ImageContent", "TextContent"]
-    assert by_preset[0] == _IMAGE
-
-
-def _as_json(case: str) -> Any:
-    return to_jsonable_python(CASES[case]())
-
-
-def _as_json_text(case: str) -> str:
-    return pydantic_core.to_json(CASES[case]()).decode()
+    for name, refusal in _refusals_on_both_branches(case).items():
+        assert refusal == f"tool {name!r} produced a result that cannot be JSON-encoded at {path}"
 
 
 @pytest.mark.parametrize(
-    ("case", "path", "through_preset"),
+    ("case", "path"),
     [
-        ("mapping_audio_block", "$.clip", lambda: _as_json("mapping_audio_block")),
-        ("model_image_block", "$.shot", lambda: _as_json("model_image_block")),
-        ("dataclass_image_block", "$.shot", lambda: _as_json("dataclass_image_block")),
-        ("list_in_list_image_block", "$[0][0]", lambda: _as_json_text("list_in_list_image_block")),
-        ("mapping_text_resource", "$.note", lambda: _as_json("mapping_text_resource")),
-        (
-            "image_beside_mapping_image_block",
-            "$[1].thumb",
-            lambda: [_IMAGE, text_block(pydantic_core.to_json({"thumb": image_block()}).decode())],
-        ),
+        ("mapping_audio_block", "$.clip"),
+        ("model_image_block", "$.shot"),
+        ("dataclass_image_block", "$.shot"),
+        ("list_in_list_image_block", "$[0][0]"),
+        ("mapping_text_resource", "$.note"),
+        ("image_beside_mapping_image_block", "$[1].thumb"),
     ],
 )
-def test_a_nested_media_content_block_is_refused_on_the_function_branch_naming_its_place(
-    case: str, path: str, through_preset: Callable[[], Any], preset_manager_restored
+def test_a_nested_media_content_block_is_refused_on_both_branches_naming_its_place(
+    case: str, path: str, preset_manager_restored
 ):
-    async def body(handles: dict[str, ClientTool]) -> Any:
-        with pytest.raises(ClientToolError) as caught:
-            await handles[_TOOL].invoke({"case": case})
-        assert str(caught.value) == (
-            f"tool {_TOOL!r} produced a result with a media content block nested at {path}: "
+    for name, refusal in _refusals_on_both_branches(case).items():
+        assert refusal == (
+            f"tool {name!r} produced a result with a media content block nested at {path}: "
             "a media content block is returned alone or as an item of a list"
         )
-        return await handles[_PRESET].invoke({"case": case})
-
-    # Through the preset the conversion writes the nested block into a text or a value, as it does today.
-    assert _within_handles(body) == through_preset()
 
 
 @pytest.mark.parametrize("case", ["mapping_link", "mapping_secret_image_block"])

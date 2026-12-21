@@ -3,8 +3,8 @@
 A result that holds a media block and is no error is handed as its MCP content, the one form both
 branches of the handle hand it in; any other result as the value ``run_tool`` makes of it. A secret
 is masked in either. What the handle cannot hand is refused as a model-visible
-:class:`~tai42_contract.tools.ClientToolError`: a content no JSON encoder can render, and, on the
-function branch, a media nested inside a value, which the tool's conversion would write as text.
+:class:`~tai42_contract.tools.ClientToolError`: a content no JSON encoder can render, and a media
+nested inside a value, which the tool's conversion would write as text.
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ def _is_media_return(returned: Any) -> bool:
 
 
 def _refuse_nested_media_of_a_return(tool_name: str, returned: Any) -> None:
-    """Refuse a media content block nested in a function's return ``returned``, or in an item beside a media."""
+    """Refuse a media content block nested in a body's return ``returned``, or in an item beside a media."""
     if not _is_media_return(returned):
         _refuse_nested_media(tool_name, returned, "$")
     elif isinstance(returned, (list, tuple)):
@@ -144,10 +144,9 @@ def handed_result(tool: Tool, returned: Any, value: Any) -> Any:
     A media return (a media block, alone or as an item of a list or tuple) is handed as the content the
     function's conversion makes of it, masked; a returned ``ToolResult`` as its content where that holds a media and
     it is no error. Any other return is handed as ``value``, the run's value, masked. A media content block nested in
-    a part of a function tool's return is refused, naming its place.
+    a part of the return is refused, naming its place.
     """
-    if not isinstance(tool, PresetTool):
-        _refuse_nested_media_of_a_return(tool.name, returned)
+    _refuse_nested_media_of_a_return(tool.name, returned)
     content = _returned_content(tool, returned)
     return mask_secrets(value) if content is None else _handed_content(tool.name, content)
 

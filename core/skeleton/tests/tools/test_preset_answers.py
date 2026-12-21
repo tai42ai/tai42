@@ -8,6 +8,7 @@ again.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -50,21 +51,74 @@ _TEXT_K = {"type": "object", "properties": {"k": {"type": "string"}}, "required"
 
 def _over(answer: Callable[[], Any], body: Callable[[list[int]], Awaitable[Any]], **preset: Any) -> Any:
     """Run ``body`` with a tool answering ``answer()`` and a preset over it served; it gets the runs of the tool."""
+    runs: list[int] = []
+
+    async def answering() -> Any:
+        """Answer the case."""
+        runs.append(1)
+        return answer()
+
+    return _over_tool(answering, lambda: body(runs), **preset)
+
+
+def _over_tool(tool: Callable[[], Any], body: Callable[[], Awaitable[Any]], **preset: Any) -> Any:
+    """Run ``body`` with the function ``tool`` and a preset over it served."""
 
     async def run() -> Any:
-        runs: list[int] = []
         async with app.app_context(Manifest.model_validate({"extensions_modules": ["tests.presets._ext_fixtures"]})):
-
-            @app.tools.tool(force=True, name=_BASE, retry=_RETRIES_BAD_INPUT)
-            async def answering() -> Any:
-                """Answer the case."""
-                runs.append(1)
-                return answer()
-
+            app.tools.tool(force=True, name=_BASE, retry=_RETRIES_BAD_INPUT)(tool)
             await app.preset_manager.register(_PRESET, _BASE, {}, preset.pop("extensions", []), "d", **preset)
-            return await body(runs)
+            return await body()
 
     return asyncio.run(run())
+
+
+async def _by_run_tool(name: str) -> Any:
+    return await app.tools.run_tool(name, {})
+
+
+async def _by_offloading_run_tool(name: str) -> Any:
+    return await app.tools.run_tool(name, {}, offload_sync=True)
+
+
+async def _by_handle(name: str) -> Any:
+    return await (await client_tool_handle(name)).invoke({})
+
+
+@pytest.mark.parametrize("call", [_by_run_tool, _by_handle], ids=["run-tool", "handle"])
+@pytest.mark.parametrize("answer", [5, False, 1.5, None, "5"], ids=repr)
+def test_an_answer_of_a_function_naming_no_return_type_keeps_its_type(
+    answer: Any, call: Callable[[str], Awaitable[Any]]
+) -> None:
+    async def answering():
+        """Answer the case."""
+        return answer
+
+    async def body() -> None:
+        for name in (_BASE, _PRESET):
+            answered = await call(name)
+            assert (type(answered), answered) == (type(answer), answer)
+
+    _over_tool(answering, body)
+
+
+@pytest.mark.parametrize(
+    ("call", "on_the_loop"),
+    [(_by_run_tool, True), (_by_offloading_run_tool, False), (_by_handle, True)],
+    ids=["run-tool", "offloading-run-tool", "handle"],
+)
+def test_a_plain_function_leaves_the_loops_thread_only_for_a_call_that_offloads_it(
+    call: Callable[[str], Awaitable[Any]], on_the_loop: bool
+) -> None:
+    def answering() -> int:
+        """Answer the thread it runs on."""
+        return threading.get_ident()
+
+    async def body() -> None:
+        for name in (_BASE, _PRESET):
+            assert (await call(name) == threading.get_ident()) is on_the_loop
+
+    _over_tool(answering, body)
 
 
 @pytest.mark.usefixtures("sleeps")
@@ -92,13 +146,14 @@ def test_an_answer_no_encoder_renders_is_refused_by_its_place_after_one_run_of_t
 
 
 @pytest.mark.usefixtures("sleeps")
-def test_bytes_that_are_no_text_fail_a_preset_as_they_fail_its_tool() -> None:
+@pytest.mark.parametrize("call", [_by_run_tool, _by_handle], ids=["run-tool", "handle"])
+def test_bytes_that_are_no_text_fail_a_preset_as_they_fail_its_tool(call: Callable[[str], Awaitable[Any]]) -> None:
     async def body(runs: list[int]) -> None:
         failures: list[tuple[type[Exception], str, int]] = []
         for name in (_BASE, _PRESET):
             runs.clear()
             with pytest.raises(UnicodeDecodeError) as failed:
-                await app.tools.run_tool(name, {})
+                await call(name)
             failures.append((failed.type, str(failed.value), len(runs)))
         assert failures[0] == failures[1]
         assert failures[1][2] == 1
