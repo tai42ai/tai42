@@ -63,8 +63,7 @@ dev = [
     # from PyPI under a --no-sources install, or from the local checkout named in
     # [tool.uv.sources] below when those overrides apply. This is a DEV/TEST-only
     # dependency, NEVER a runtime one — the shipped wheel stays contract-facing and
-    # never imports tai42-skeleton (the ruff banned-api guard enforces that for the
-    # package source; those two tests are the only, per-file-exempted importers).
+    # never imports tai42-skeleton (the ruff banned-api guard below enforces that).
     "tai42-skeleton>=61.0,<62",
 ]
 
@@ -92,8 +91,7 @@ cache-keys = [{ file = "pyproject.toml" }]
 # these source overrides are not part of wheel metadata. tai42-contract + tai42-kit are
 # runtime dependencies; tai42-skeleton is a TEST-ONLY dependency (the dev extra above)
 # wired here solely for the two tests that drive it — the shipped wheel is
-# contract-facing and never imports it (the ruff banned-api guard enforces that for
-# src, with those two test files as the only per-file exemptions).
+# contract-facing and never imports it (the ruff banned-api guard below enforces that).
 [tool.uv.sources]
 tai42-contract = { workspace = true }
 tai42-kit = { workspace = true }

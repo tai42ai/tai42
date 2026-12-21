@@ -33,7 +33,7 @@ dependencies = [
     "tai42-kit[redis]>=35.1,<36",
     # Imported directly (transport error types).
     "httpx>=0.28",
-    # The inbound route imports it directly (Request/Response handler types).
+    # The inbound and provisioning routes import it directly (Request/Response handler types).
     "starlette>=0.40",
     # SecretStr for the credentials and the settings base/config.
     "pydantic>=2.12",

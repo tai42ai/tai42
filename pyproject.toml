@@ -61,9 +61,9 @@ timeout = 120
 # that owns the signal, and a thread the test started keeps the process from exiting.
 timeout_method = "thread"
 
-# Lint config for the root-level check scripts and their tests — the only Python
-# here not owned by a workspace member. Mirrors every member's ruff regime; src
-# marks the check script modules on the test import path as first-party.
+# Lint config for the root-level scripts, their tests and the repo-integrity tests —
+# the only Python here not owned by a workspace member. Mirrors every member's ruff
+# regime; src marks the script modules on the test import path as first-party.
 [tool.ruff]
 src = ["scripts"]
 target-version = "py313"
