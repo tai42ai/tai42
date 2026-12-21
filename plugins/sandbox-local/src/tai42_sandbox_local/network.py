@@ -18,6 +18,7 @@ from tai42_contract.sandbox import SandboxError, SandboxNetwork
 from tai42_kit.sandbox import HostProcess, run_host_process
 from tai42_kit.sandbox.network import ReachPolicy, tier_rules
 
+from tai42_sandbox_local.computes import holder_gone
 from tai42_sandbox_local.holder import RESULT_FIFO, RULES_FIFO, RuleAnswer, RuleLists
 
 # The one nameserver a session knows: an address of the documentation range, so no host's, which
@@ -83,7 +84,7 @@ async def write_rule_lists(compute_directory: Path, lists: RuleLists, *, owner: 
         finally:
             os.close(result)
     except (BrokenPipeError, EOFError) as exc:
-        raise _gone(owner) from exc
+        raise holder_gone(owner) from exc
     except TimeoutError as exc:
         raise SandboxError(f"the namespace holder of {owner} did not answer within {ANSWER_SECONDS:g} s") from exc
     finally:
@@ -92,17 +93,13 @@ async def write_rule_lists(compute_directory: Path, lists: RuleLists, *, owner: 
         raise SandboxError(f"the namespace holder of {owner} could not apply the rules: {answer.error}")
 
 
-def _gone(owner: str) -> SandboxError:
-    return SandboxError(f"the namespace holder of {owner} is gone")
-
-
 def _open_fifo(compute_directory: Path, name: str, way: int, owner: str) -> int:
     try:
         return os.open(compute_directory / name, way | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
         # A fifo no process reads answers ENXIO to a writer; a directory removed has none.
         if exc.errno in (errno.ENXIO, errno.ENOENT):
-            raise _gone(owner) from exc
+            raise holder_gone(owner) from exc
         raise SandboxError(f"the fifo {compute_directory / name} cannot be opened: {exc}") from exc
 
 

@@ -124,7 +124,7 @@ class RowApply:
     record keys; ``failed`` — the apply failed deterministically and the row is now failed;
     ``retry`` — the row, or the older one it is ordered behind, is pending in its backoff, attempted
     now or not, and due in ``retry_in`` seconds; ``contended`` — a key lock was not granted in time.
-    ``error`` carries the failure for ``failed`` / ``contended``, and for a ``retry`` attempted now.
+    ``error`` carries the failure for ``failed`` / ``contended``, and for a ``retry`` whose apply met one.
     """
 
     outcome: Literal["applied", "not_pending", "awaiting", "held", "failed", "retry", "contended"]

@@ -40,6 +40,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocki
 from tai42_sandbox_local import provider
 from tai42_sandbox_local.computes import HostComputes, end_compute, record_holder
 from tai42_sandbox_local.holder import HolderPlan
+from tai42_sandbox_local.host_tools import find_host_tools
 from tai42_sandbox_local.network import RESOLVER, pasta_argv, rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount, RootPlan
@@ -593,6 +594,24 @@ async def test_a_compute_that_does_not_take_the_reach_is_returned_by_its_row(
     assert sorted(await sandbox._apply_reach_policy(_NO_REACH)) == ["sbx-ws", "sbx-ws-2"]
     for ref in (first, second):
         await sandbox._destroy_compute(ref)
+
+
+async def test_a_holder_that_fails_a_compute_of_no_row_is_named_by_the_compute_s_directory(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, caplog: pytest.LogCaptureFixture
+) -> None:
+    ref = await sandbox._bring_up(
+        HostComputes(local_root),
+        find_host_tools("none"),
+        ComputeMarkers(workspace_key="ws", row_id=None, durability="ephemeral", network="none"),
+        disks=lambda _compute: (),
+        tier="none",
+        way_hosts=(),
+        check=lambda _reach: None,
+    )
+    fake_host.fail("iptables")
+    assert await sandbox._apply_reach_policy(_NO_REACH) == []
+    assert f"the namespace holder of the compute {compute_directory_of(ref)} could not apply the rules: " in caplog.text
+    await sandbox._destroy_compute(ref)
 
 
 @pytest.mark.parametrize("creator", ["recorded", "stopped"])

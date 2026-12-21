@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import TargetConversationConfig
+from tai42_contract.errors import UnavailableError
 from tai42_contract.states.errors import SubjectRefusedError
 from tai42_contract.states.models import (
     AttachBody,
@@ -25,7 +26,8 @@ from tai42_contract.states.models import (
     StateTemplateDocument,
     WriteOrigin,
 )
-from tai42_kit.db import apply_migrations
+from tai42_kit.clients.impl.postgres import pinned_connection
+from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
@@ -35,15 +37,16 @@ from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.db import states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.store.writes import person_gate_key
 
 from .._env_gated_tiers import require_real_pg
 from ..states.fake_service_store import _FakeStorage
-from ..states.outbox.conftest import SCHEMA, execute
+from ..states.outbox.conftest import SCHEMA, execute, set_states_env
 from .conftest import (
     LuaEnv,
     _channel_route,
@@ -161,6 +164,18 @@ async def _person_rows(state: str) -> list[tuple[Any, ...]]:
 
 async def _outbox_rows(state: str) -> list[tuple[Any, ...]]:
     return await execute("SELECT id FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
+
+
+async def test_a_settle_past_its_bound_is_unavailable_and_says_to_retry_the_erase(states, monkeypatch):
+    svc, _state = states
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.2")
+    async with pinned_connection(component_store_settings(STATES_COMPONENT)) as writer:
+        await writer.execute(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (person_gate_key(_subject()),)
+        )
+        with pytest.raises(UnavailableError, match=r"did not finish within 0\.2s; retry the erase$") as raised:
+            await svc.settle_person_writes("agent", "echo", _PERSON)
+    assert raised.value.status == 503
 
 
 async def test_a_write_admitted_before_the_erase_settles_its_gate_commits_first_and_is_then_erased(

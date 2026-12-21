@@ -335,14 +335,19 @@ class _OutboxStore(_StoreBase):
     ) -> tuple[str, int, float | None] | None:
         """Record one failed attempt; a transient one below ``max_attempts`` backs off, any other fails the row.
 
-        The records phase expects the row ``pending`` and counts the attempt here; the calls phase
+        The records phase expects the row ``pending`` and due, so a failure met in its backoff
+        records nothing, and counts the attempt here; the calls phase
         expects it ``running`` under ``claim`` (whose claim already counted the attempt), and a retry
         returns it to ``calls`` with the claim released. Returns the row's status, its attempts and
         the seconds until its next attempt (``None`` for a failed row) after, or ``None`` when the row
         is not in the expected state.
         """
         retry_status = "pending" if phase == "records" else "calls"
-        expect = "status = 'pending'" if phase == "records" else "status = 'running' AND claimed_by = %(claim)s"
+        expect = (
+            "status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())"
+            if phase == "records"
+            else "status = 'running' AND claimed_by = %(claim)s"
+        )
         retry = "%(transient)s AND attempts + %(inc)s < %(max)s"
         async with self._write_cursor(None) as cur:
             await cur.execute(
@@ -369,6 +374,16 @@ class _OutboxStore(_StoreBase):
             )
             row = await cur.fetchone()
             return None if row is None else (row["status"], int(row["attempts"]), row["retry_in"])
+
+    async def outbox_pending_due_in(self, row_id: int) -> float | None:
+        """Seconds until ``pending`` row ``row_id`` is due, 0 once it is; ``None`` when it is no longer pending."""
+        async with self._read_cursor(None) as cur:
+            await cur.execute(
+                f"SELECT {_RETRY_IN} FROM state_outbox WHERE id = %s AND status = 'pending'",  # noqa: S608 constant expression, no input
+                (row_id,),
+            )
+            row = await cur.fetchone()
+            return None if row is None else max(0.0, row["retry_in"] or 0.0)
 
     async def outbox_fail(self, row_id: int, *, phase: str, error: str, claim: str | None) -> bool:
         """Fail row ``row_id`` outright (``running`` under ``claim``); ``False`` when the claim no longer holds."""

@@ -95,9 +95,7 @@ class _Held:
         """The way into the holder's namespaces a session's command takes."""
         holder = RecordedHolder(process=ComputeHolder.of_process(self.pid), boot_id=current_boot_id())
         tools = self.host.tools
-        return NamespaceEntry(
-            owner=f"session {self.host.compute}", holder=holder, nsenter=tools.nsenter, setpriv=tools.setpriv
-        )
+        return NamespaceEntry(owner=_OWNER, holder=holder, nsenter=tools.nsenter, setpriv=tools.setpriv)
 
     @contextlib.contextmanager
     def command(self, *argv: str) -> Iterator[tuple[list[str], tuple[int, ...]]]:

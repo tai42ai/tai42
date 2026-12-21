@@ -738,6 +738,27 @@ def test_pg_pool_timeout_is_an_unavailable_transport_error():
     assert is_transport_error(timeout) is True
 
 
+def _pg_server_error(severity: bytes) -> Exception:
+    """An operational error as the server sends it, under a connection-class code whatever its ``severity``."""
+    from psycopg.errors import SqlclientUnableToEstablishSqlconnection
+    from psycopg.pq import DiagnosticField
+
+    return SqlclientUnableToEstablishSqlconnection(
+        "refused", info={DiagnosticField.SEVERITY_NONLOCALIZED: severity, DiagnosticField.SQLSTATE: b"08001"}
+    )
+
+
+@pytest.mark.parametrize(
+    "make_error",
+    [lambda: _pg_server_error(b"ERROR"), lambda: _pg_lost_connection_error()],
+    ids=["server_error", "lost_connection"],
+)
+def test_pg_operational_error_is_an_unavailable_transport_error(make_error):
+    error = make_error()
+    assert error_kind(error) is ErrorKind.UNAVAILABLE
+    assert is_transport_error(error) is True
+
+
 def _pg_lost_connection_error() -> Exception:
     import psycopg
 
@@ -752,8 +773,13 @@ def _pg_pool_timeout_error() -> Exception:
 
 @pytest.mark.parametrize(
     "make_error",
-    [_pg_lost_connection_error, _pg_pool_timeout_error],
-    ids=["operational_error", "pool_timeout"],
+    [
+        _pg_lost_connection_error,
+        _pg_pool_timeout_error,
+        lambda: _pg_server_error(b"FATAL"),
+        lambda: _pg_server_error(b"PANIC"),
+    ],
+    ids=["operational_error", "pool_timeout", "server_fatal", "server_panic"],
 )
 async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make_error):
 
@@ -768,6 +794,24 @@ async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make
         assert pool.closed is True
         async with client.current(dsn="postgresql://u@h/db") as fresh:
             assert fresh is not pool
+    finally:
+        await release_loop_bound_resources()
+
+
+async def test_pg_server_error_in_a_lease_goes_through_and_keeps_the_pool(monkeypatch):
+    from tai42_kit.loop_bound import release_loop_bound_resources
+
+    _pg_fake_pool(monkeypatch)
+    client = pg_mod.PostgresClient()
+    error = _pg_server_error(b"ERROR")
+    try:
+        with pytest.raises(type(error)) as raised:
+            async with client.current(dsn="postgresql://u@h/db") as pool:
+                raise error
+        assert raised.value is error
+        assert pool.closed is False
+        async with client.current(dsn="postgresql://u@h/db") as again:
+            assert again is pool
     finally:
         await release_loop_bound_resources()
 

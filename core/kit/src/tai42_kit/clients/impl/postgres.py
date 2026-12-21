@@ -17,7 +17,7 @@ from psycopg import AsyncConnection
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import TupleRow
 from psycopg.types.json import Json
-from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from psycopg_pool import AsyncConnectionPool
 from tai42_contract.errors import ErrorKind, register_error_kind
 
 from tai42_kit.clients.backoff import connect_retry_delay
@@ -27,8 +27,9 @@ from tai42_kit.clients.settings import PostgresConnectionOptions, PostgresConnec
 
 logger = logging.getLogger(__name__)
 
-# The pool could not hand out a working connection within its wait, whatever the cause.
-register_error_kind(PoolTimeout, ErrorKind.UNAVAILABLE, transport=True)
+# The database could not serve the work: no connection was had or kept, a pool's ``PoolTimeout`` among them,
+# or the server ended the statement for a state of its own.
+register_error_kind(psycopg.OperationalError, ErrorKind.UNAVAILABLE, transport=True)
 
 # ``Json`` is re-exported so callers wrap jsonb params through the pooled
 # client's own module rather than importing psycopg directly — every pg
@@ -348,6 +349,9 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
     database's deployment settings read when the pool is built; a second settings
     prefix resolving to the same DSN with different values raises. Compose
     ``PostgresConnectionSettings`` for the connection kwargs.
+
+    An error the server answers on a connection that lives on (a lock timeout, a
+    deadlock) reaches the caller as the driver's own error, and the pool stays.
     """
 
     def _identity(self, **kwargs) -> dict:
@@ -395,6 +399,16 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
         import psycopg
 
         return (psycopg.OperationalError,)
+
+    def _is_disconnection_error(self, exc: BaseException) -> bool:
+        """Whether ``exc`` says the connection is lost, read from the error's severity.
+
+        The server ends the session on ``FATAL`` and ``PANIC``, never on ``ERROR``; an error with
+        no severity came from the driver or the pool.
+        """
+        if not super()._is_disconnection_error(exc):
+            return False
+        return not (isinstance(exc, psycopg.Error) and exc.diag.severity_nonlocalized == "ERROR")
 
 
 @asynccontextmanager

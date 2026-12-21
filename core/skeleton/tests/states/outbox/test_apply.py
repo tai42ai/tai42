@@ -10,12 +10,17 @@ import pytest
 from psycopg.errors import AdminShutdown
 from tai42_contract.monitoring import TraceContext
 from tai42_contract.states.errors import StatePendingSaveFailedError
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.db import component_store_settings
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
+from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from ..._refused_characters import refused_characters
@@ -58,6 +63,27 @@ async def test_the_records_and_the_rows_removal_commit_together(
     assert (await apply_row(bed.svc, row)).outcome == "applied"
     assert await bed.status(row) is None
     assert await execute("SELECT data FROM state_records WHERE state = %s", (bed.state,)) == [({"n": 1},)]
+
+
+async def test_a_key_lock_held_past_the_lock_timeout_is_contended_and_spends_no_attempt(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.2")
+    row = await bed.enqueue(bed.write(bed.subject(), [_set("n", 1)]))
+    lock_waits = outbox_metrics().lock_waits._value.get()
+    async with (
+        client_ctx(PostgresClient, component_store_settings(STATES_COMPONENT)) as pool,
+        pool.connection() as holder,
+    ):
+        await holder.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (record_key(bed.state, bed.subject()),)
+        )
+        outcome = await apply_row(bed.svc, row)
+        assert not pool.closed
+    assert outcome.outcome == "contended"
+    assert outbox_metrics().lock_waits._value.get() == lock_waits + 1
+    assert await execute("SELECT status, attempts FROM state_outbox WHERE id = %s", (row,)) == [("pending", 0)]
+    assert (await apply_row(bed.svc, row)).outcome == "applied"
 
 
 async def test_two_rows_on_one_subject_apply_in_id_order_whatever_the_arrival(bed: OutboxBed) -> None:

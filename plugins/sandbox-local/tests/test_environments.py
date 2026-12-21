@@ -242,6 +242,20 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
     await all_ended(fake_host.holder_pids())
 
 
+async def test_a_holder_that_fails_a_prepare_is_named_by_the_preparation_s_key(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
+) -> None:
+    fake_host.fail("iptables")
+    with pytest.raises(SandboxError) as failed:
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose, isolation="none")
+    assert str(failed.value).startswith(
+        "the local provider could not write the namespace's rules: "
+        f"the namespace holder of the preparation of {K1} could not apply the rules: "
+    )
+    assert _preparations(local_root) == []
+    await all_ended(fake_host.holder_pids())
+
+
 async def _kept_by_the_host(*args: object) -> list[Path]:
     raise SandboxError("the host kept it")
 

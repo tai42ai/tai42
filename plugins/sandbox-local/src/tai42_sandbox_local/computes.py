@@ -99,6 +99,11 @@ class RecordedHolder:
         return self.boot_id == current_boot_id() and self.process.stands()
 
 
+def holder_gone(owner: str) -> SandboxError:
+    """The failure of an act on a holder that no longer stands, ``owner`` naming whose namespaces it held."""
+    return SandboxError(f"the namespace holder of {owner} is gone")
+
+
 class HostComputes:
     """The compute directories under one root of the host, which every worker on it shares."""
 

@@ -23,7 +23,6 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from psycopg import OperationalError
 from psycopg.errors import LockNotAvailable
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import TraceContext
@@ -55,7 +54,7 @@ _in_flight: set[asyncio.Task[Any]] = set()
 
 def is_transient(exc: BaseException) -> bool:
     """Whether a failure may pass on a retry: a timeout, an unavailable dependency, a lost connection."""
-    return isinstance(exc, OperationalError) or error_kind(exc) in _TRANSIENT_KINDS
+    return error_kind(exc) in _TRANSIENT_KINDS
 
 
 def spawn_tracked(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[Any]:
@@ -216,7 +215,10 @@ def _report_divergence(row: OutboxRow, provisional: list[ApplyResult], applied: 
 async def _attempt_failed(
     store: PostgresStatesStore, row_id: int, phase: str, exc: BaseException, *, claim: str | None
 ) -> RowApply:
-    """Record one failed attempt: back off when transient and attempts remain, else fail the row loudly."""
+    """Record one failed attempt: back off when transient and attempts remain, else fail the row loudly.
+
+    A record-part failure on a row still ``pending`` that is not due is no attempt: the answer is its backoff.
+    """
     transient = is_transient(exc)
     outcome = await store.outbox_record_failure(
         row_id,
@@ -228,6 +230,15 @@ async def _attempt_failed(
         retry_cap_seconds=states_settings().outbox_retry_cap_seconds,
         claim=claim,
     )
+    if outcome is None and phase == "records":
+        due_in = await store.outbox_pending_due_in(row_id)
+        if due_in is not None:
+            logger.warning(
+                "states outbox: pending save %s met a failure before it is due, which counts as no attempt: %s",
+                row_id,
+                named_error_text(exc),
+            )
+            return RowApply("retry", error=exc, retry_in=due_in)
     metrics = outbox_metrics()
     metrics.attempt_failures.labels(phase, "transient" if transient else "deterministic").inc()
     if outcome is None:

@@ -109,17 +109,17 @@ class SandboxExecTimeoutError(SandboxError):
 
 
 class SandboxSpecRejectedError(SandboxRefusedError):
-    """A :class:`~tai42_contract.sandbox.SandboxSessionSpec` cannot be honored.
+    """A create's session spec or a prepare's environment definition cannot be honored.
 
-    ONE error for two causes the message distinguishes: EITHER the provider
-    cannot enforce the spec (e.g. ``persistent`` on a provider without durable
-    storage, an unenforceable cap) OR the spec violates the operator policy at the
-    kit session-create chokepoint (a ``network`` looser than the egress ceiling,
-    an ``isolation`` below the floor, ``persistent`` while durable is off). The
-    message names which; the family never silently downgrades a rejected spec.
+    The message names the cause: the provider cannot honor what was asked
+    (``persistent`` without durable storage, an unenforceable cap, a package kind it
+    does not install); it does not reach the ``isolation`` the spec or the operator's
+    floor asks; or the spec violates the operator policy (a ``network`` looser than
+    the egress ceiling, an ``isolation`` below the floor, ``persistent`` while durable
+    is off). Nothing rejected is silently downgraded.
     """
 
-    # The submitted session spec cannot be honored — a rejected input.
+    # What was submitted cannot be honored — a rejected input.
     __tai_error_kind__ = ErrorKind.BAD_INPUT
 
 

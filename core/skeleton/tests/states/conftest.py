@@ -1648,6 +1648,15 @@ def _outbox_lock_row(cur, pg, norm, params):
 
 
 @_exact(
+    "SELECT extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS retry_in "
+    "FROM state_outbox WHERE id = %s AND status = 'pending'"
+)
+def _outbox_pending_due_in(cur, pg, norm, params):
+    row = pg.outbox.get(params[0])
+    cur._one = None if row is None or row["status"] != "pending" else {"retry_in": _retry_in(pg, row)}
+
+
+@_exact(
     "UPDATE state_outbox SET status = 'calls', records_applied_at = clock_timestamp(), attempts = 0, "
     "next_attempt_at = NULL WHERE id = %s"
 )
@@ -1664,14 +1673,17 @@ def _outbox_delete(cur, pg, norm, params):
 
 @_on(
     r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "
-    r".* RETURNING status, attempts, extract\(epoch FROM next_attempt_at - clock_timestamp\(\)\)::float8 AS retry_in$"
+    r".* WHERE id = %\(id\)s AND (status = 'pending' "
+    r"AND \(next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp\(\)\)"
+    r"|status = 'running' AND claimed_by = %\(claim\)s) "
+    r"RETURNING status, attempts, extract\(epoch FROM next_attempt_at - clock_timestamp\(\)\)::float8 AS retry_in$"
 )
 def _outbox_record_failure(cur, pg, norm, params):
     row = pg.outbox.get(params["id"])
     if row is None:
         return
     if params["phase"] == "records":
-        if row["status"] != "pending":
+        if row["status"] != "pending" or (_retry_in(pg, row) or 0) > 0:
             return
     elif row["status"] != "running" or row["claimed_by"] != params["claim"]:
         return

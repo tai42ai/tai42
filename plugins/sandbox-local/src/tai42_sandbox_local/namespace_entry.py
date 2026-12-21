@@ -18,7 +18,7 @@ from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import HostProcess
 from tai42_kit.sandbox.capability_drop import command_without_capabilities
 
-from tai42_sandbox_local.computes import RecordedHolder
+from tai42_sandbox_local.computes import RecordedHolder, holder_gone
 
 # Each namespace ``nsenter`` joins: its option, and its file under ``/proc/<pid>/ns``.
 _NAMESPACES = (("user", "user"), ("net", "net"), ("mount", "mnt"), ("pid", "pid"))
@@ -56,10 +56,10 @@ class NamespaceEntry:
                 descriptors = tuple(_open_namespace(opened, f"/proc/{pid}/ns/{name}") for _option, name in _NAMESPACES)
             except OSError as exc:
                 if not self.holder.stands():
-                    raise self._gone() from exc
+                    raise holder_gone(self.owner) from exc
                 raise SandboxError(f"the namespaces of {self.owner} cannot be opened: {exc}") from exc
             if not self.holder.stands():
-                raise self._gone()
+                raise holder_gone(self.owner)
             yield NamespaceFiles(descriptors)
 
     def command(self, namespaces: NamespaceFiles, *, cwd: str, argv: Sequence[str]) -> list[str]:
@@ -93,9 +93,6 @@ class NamespaceEntry:
                 )
             except (OSError, ValueError) as exc:
                 raise SandboxError(f"sandbox exec could not spawn {command[0]!r}: {exc}") from exc
-
-    def _gone(self) -> SandboxError:
-        return SandboxError(f"the namespace holder of {self.owner} is gone")
 
 
 def _open_namespace(opened: ExitStack, path: str) -> int:
