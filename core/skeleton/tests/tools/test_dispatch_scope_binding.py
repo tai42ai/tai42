@@ -19,6 +19,9 @@ import asyncio
 from typing import Any
 
 import pytest
+from fastmcp.exceptions import ToolError
+from fastmcp.tools.base import ToolResult
+from mcp.types import TextContent
 from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.states import (
     StateAttach,
@@ -41,6 +44,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
+from .._fakes.mcp_call import edge_call
 from .._fakes.mcp_surface import clean_server
 from .._fakes.run_index_store import RecordingRunIndexStore
 from .._fakes.states_facet_writes import RecordingStatesFacet
@@ -60,7 +64,7 @@ def _attach(**kw: Any) -> StateAttach:
     return StateAttach(**kw)
 
 
-async def _register_preset(name: str, binding: StateBinding | None, seen: dict[str, Any]) -> None:
+async def _register_preset(name: str, binding: StateBinding | None, seen: dict[str, Any], **fixed: Any) -> None:
     @app.tools.tool(force=True)
     async def base(x: int, injected: dict | None = None, p: dict | None = None) -> dict:
         """Probe base tool: records the injected input and the ambient binding it sees."""
@@ -70,7 +74,7 @@ async def _register_preset(name: str, binding: StateBinding | None, seen: dict[s
         seen["binding"] = inv.state_binding if inv is not None else None
         return {"ok": x}
 
-    await app.preset_manager.register(name, "base", {}, [], "a preset", state_binding=binding, version=1)
+    await app.preset_manager.register(name, "base", fixed, [], "a preset", state_binding=binding, version=1)
 
 
 def test_door_and_preset_binding_merge_inject_before_and_update_after(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,7 +217,7 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
     # HIGH: an async-park ``SuspendedInteraction`` returned up through the in-process
     # ``run_tool`` door is NOT a clean output. The binding's UPDATES must not apply (a park
     # writes nothing to state), while its INJECTIONS — which ran BEFORE the dispatch — stand,
-    # and the run row records ``parked``. This mirrors the MCP edge's ``observe_park`` so both
+    # and the run row records ``parked``. This mirrors the MCP edge's so both
     # doors share one invariant: updates run ONLY on a real output.
     seen: dict[str, Any] = {}
     fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
@@ -342,18 +346,8 @@ def test_mcp_edge_resume_buffered_result_applies_no_updates_but_injects_and_reco
 
 
 def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    # LOW→loss: an MCP ``tools/call`` with NO ``arguments`` (the wire's absent → None) must
-    # still deliver the binding's injections TO THE DISPATCH. The edge fires
-    # ``context.message`` itself, so the injection target and the dispatched arguments are ONE
-    # object — a throwaway ``{}`` would drop the injection.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.server.middleware import MiddlewareContext
-    from fastmcp.tools.base import ToolResult
-
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
-
+    # An MCP ``tools/call`` with NO ``arguments`` (the wire's absent → None) still delivers the
+    # binding's injections to the tool: they are written into the arguments the seam dispatches.
     seen: dict[str, Any] = {}
     fake = RecordingStatesFacet(record={"n": 3}, evaluates=True)
 
@@ -365,24 +359,9 @@ def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatc
                     _attach(input_injections=[StateInjection(jq=TemplatedText(content="{n: .n}"), into="injected")])
                 ]
             )
-            await _register_preset("pm", binding, seen)
-
-            mw = McpToolEdgeMiddleware(app, door="mcp")
-            message = SimpleNamespace(name="pm", arguments=None)
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-            dispatched: dict[str, Any] = {}
-
-            async def call_next(_ctx: object) -> ToolResult:
-                # The edge fires ``context.message`` — read the arguments it will dispatch.
-                dispatched["arguments"] = message.arguments
-                return ToolResult(structured_content={"done": True})
-
-            await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-
-            # Absent arguments were normalized to ONE real dict, injected into AND dispatched
-            # with — the edge fired the injected input, never a discarded throwaway.
-            assert dispatched["arguments"] is not None
-            assert dispatched["arguments"]["injected"] == {"n": 3}
+            await _register_preset("pm", binding, seen, x=1)
+            await edge_call("pm", None)
+            assert seen["injected"] == {"n": 3}
 
     asyncio.run(run())
 
@@ -417,19 +396,8 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
 
 
 def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(monkeypatch: pytest.MonkeyPatch) -> None:
-    # HIGH: at the MCP ``tools/call`` edge the binding's UPDATE jq must run over the tool's
-    # reduced OUTPUT (the ``ToolResult``'s structured content), exactly as the in-process door
-    # runs it over the raw return — not over the opaque ``ToolResult`` wrapper, whose top level
-    # carries no tool field, so ``.ok`` would resolve to null and the state write would be wrong.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.server.middleware import MiddlewareContext
-    from fastmcp.tools.base import ToolResult
-
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
-
-    seen: dict[str, Any] = {}
+    # At the MCP ``tools/call`` edge the binding's UPDATE jq runs over the run's value, exactly as
+    # at the in-process door, not over the ``ToolResult`` the client reads.
     fake = RecordingStatesFacet(record={}, evaluates=True)
 
     async def run() -> None:
@@ -442,98 +410,45 @@ def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(mo
                     )
                 ]
             )
-            await _register_preset("pe", binding, seen)
-
-            mw = McpToolEdgeMiddleware(app, door="mcp")
-            message = SimpleNamespace(name="pe", arguments={"x": 5})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> ToolResult:
-                return ToolResult(structured_content={"ok": 5})
-
-            await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-
-            # The update's ``.ok`` resolved against the tool's output (5), not the ToolResult.
+            await _register_preset("pe", binding, {})
+            await edge_call("pe", {"x": 5})
             assert ("__custom__", [{"op": "set", "path": ["last"], "value": 5}]) in fake.applies
 
     asyncio.run(run())
 
 
-def test_mcp_edge_refuses_an_unencodable_result() -> None:
-    # The MCP ``tools/call`` edge walks the returned ``ToolResult``'s structured content (and
-    # every content block) for a lone surrogate BEFORE fastmcp serializes it to the wire, and
-    # answers a named ``ToolError`` — never the transport 500 the encode would otherwise throw.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.exceptions import ToolError
-    from fastmcp.server.middleware import MiddlewareContext
-
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
-
-    async def run() -> None:
-        async with app.app_context(Manifest.model_validate({})):
-            mw = McpToolEdgeMiddleware(app, door="mcp")
-            message = SimpleNamespace(name="emits", arguments={})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> object:
-                return SimpleNamespace(structured_content={"token": "\ud83d"}, content=[])
-
-            with pytest.raises(ToolError, match=r"emits.*cannot be JSON-encoded at \$\.token"):
-                await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-
-    asyncio.run(run())
-
-
-def test_mcp_edge_refuses_a_surrogate_in_a_content_block() -> None:
-    # The reduced return can land in a text content block rather than structured content; the
-    # edge walks every block's JSON-reduced form too, so the refusal covers it.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.exceptions import ToolError
-    from fastmcp.server.middleware import MiddlewareContext
-    from mcp.types import TextContent
-
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
+@pytest.mark.parametrize(
+    ("answer", "place"),
+    [
+        ({"token": "\ud83d"}, r"\$\.token"),
+        (ToolResult(content=[TextContent(type="text", text="\ud83d")]), r"\$"),
+    ],
+    ids=["value", "content-block"],
+)
+def test_mcp_edge_refuses_an_unencodable_result(answer: Any, place: str) -> None:
+    async def emits() -> Any:
+        """Answer the case."""
+        return answer
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = McpToolEdgeMiddleware(app, door="mcp")
-            message = SimpleNamespace(name="emits", arguments={})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> object:
-                return SimpleNamespace(structured_content=None, content=[TextContent(type="text", text="\ud83d")])
-
-            with pytest.raises(ToolError, match=r"emits.*cannot be JSON-encoded"):
-                await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
+            app.tools.tool(force=True)(emits)
+            with pytest.raises(ToolError, match=rf"emits.*cannot be JSON-encoded at {place}$"):
+                await edge_call("emits", {})
 
     asyncio.run(run())
 
 
 def test_mcp_edge_passes_an_encodable_result() -> None:
-    # A clean result (a real emoji) is not flagged: the edge returns it unchanged.
-    from types import SimpleNamespace
-    from typing import cast
+    sentinel = ToolResult(structured_content={"emoji": "😀"})
 
-    from fastmcp.server.middleware import MiddlewareContext
-    from fastmcp.tools.base import ToolResult
-
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
+    async def emits() -> Any:
+        """Answer a real emoji."""
+        return sentinel
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = McpToolEdgeMiddleware(app, door="mcp")
-            message = SimpleNamespace(name="emits", arguments={})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-            sentinel = ToolResult(structured_content={"emoji": "😀"})
-
-            async def call_next(_ctx: object) -> ToolResult:
-                return sentinel
-
-            result = await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-            assert result is sentinel
+            app.tools.tool(force=True)(emits)
+            assert await edge_call("emits", {}) is sentinel
 
     asyncio.run(run())

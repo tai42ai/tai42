@@ -28,7 +28,7 @@ The modalities (cases a-e):
       proving the sub-app's own edge decides it, not only the main server's.
 
 For every modality the denial is asserted to be a ``ToolError`` caused SPECIFICALLY
-by ``PermissionDeniedError``, and ``call_next`` is proven NOT
+by ``PermissionDeniedError``, and the tool's body is proven NOT
 reached on a deny — mechanically enforcing "no projected tool is dispatchable
 externally without a check, on any MCP surface, through any derivative".
 """
@@ -37,13 +37,13 @@ from __future__ import annotations
 
 import asyncio
 import pkgutil
-from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
+from unittest.mock import patch
 
 import pytest
+from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.middleware import MiddlewareContext
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
@@ -59,9 +59,11 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.tools import mcp_edge
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.mcp_call import edge_call
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
 from ..access_control.conftest import (
@@ -136,49 +138,28 @@ def _sweep_manifest() -> Manifest:
     )
 
 
-@dataclass
-class _Msg:
-    name: str
-    arguments: dict
-
-
-@dataclass
-class _Ctx:
-    message: _Msg
-    fastmcp_context: Any = None
-
-
 class _Dispatcher:
-    """Drives a tool name through a real ``McpToolEdgeMiddleware`` instance with a
-    ``call_next`` spy — the MCP ``tools/call`` edge into the ``run_tool`` seam, whose
-    ``call_next`` runs the tool's extension/transform chain, so a deny here is a deny
-    BEFORE any enqueue."""
+    """Calls a tool name on ``server`` at its real ``McpToolEdgeMiddleware``, counting the bodies the call reaches,
+    so a deny here is a deny BEFORE any enqueue."""
 
-    def __init__(self, edge: McpToolEdgeMiddleware) -> None:
-        self._edge = edge
-        self.reached = 0
-
-    async def _call_next(self, _ctx: Any) -> str:
-        self.reached += 1
-        return "reached"
-
-    async def dispatch(self, name: str, arguments: dict | None = None) -> str:
-        self.reached = 0
-        ctx = cast("MiddlewareContext[Any]", _Ctx(_Msg(name, arguments or {})))
-        return await self._edge.on_call_tool(ctx, self._call_next)
+    def __init__(self, server: FastMCP) -> None:
+        self._server = server
+        self._edge = next(m for m in server.middleware if isinstance(m, McpToolEdgeMiddleware))
 
     async def assert_denied(self, name: str) -> None:
         """The dispatch raises the ``PermissionDeniedError``-backed ``ToolError``
-        SPECIFICALLY and never reaches ``call_next`` (before any enqueue)."""
-        with pytest.raises(ToolError) as excinfo:
-            await self.dispatch(name)
+        SPECIFICALLY and reaches no tool body (before any enqueue)."""
+        with (
+            patch.object(mcp_edge, "in_process_body") as body,
+            pytest.raises(ToolError) as excinfo,
+        ):
+            await edge_call(name, {}, edge=self._edge, server=self._server)
         assert isinstance(excinfo.value.__cause__, PermissionDeniedError), excinfo.value.__cause__
-        assert self.reached == 0, f"{name} reached call_next on a deny"
+        assert body.call_count == 0, f"{name} reached its body on a deny"
 
 
 def _main_dispatcher() -> _Dispatcher:
-    edge = next(m for m in app._fast_mcp.middleware if isinstance(m, McpToolEdgeMiddleware))
-    return _Dispatcher(edge)
+    return _Dispatcher(app._fast_mcp)
 
 
 async def _decide(name: str) -> None:
@@ -217,7 +198,7 @@ def _tear_down_sweep_preset():
 
 def test_authz_sweep_deny_without_identity_over_every_modality(monkeypatch: pytest.MonkeyPatch):
     """Access control ENABLED, no resolvable identity: every modality is DENIED
-    with the ``PermissionDeniedError``-backed ``ToolError`` before ``call_next``."""
+    with the ``PermissionDeniedError``-backed ``ToolError`` before the tool's body."""
     _seed_ac(monkeypatch, enable=True)
 
     async def run():
@@ -336,12 +317,10 @@ def test_authz_sweep_sub_mcp_mount_deny(monkeypatch: pytest.MonkeyPatch, built_s
             await build_sub_mcp_server("authzsweep", [_A_PLAIN])
 
             assert built_sub_mcp_servers, "no sub-MCP FastMCP was built"
-            sub_edge = next(
-                m for inst in built_sub_mcp_servers for m in inst.middleware if isinstance(m, McpToolEdgeMiddleware)
-            )
+            [mount] = built_sub_mcp_servers
 
             # Deny without identity — the SUB-app's edge decides.
-            await _Dispatcher(sub_edge).assert_denied(_A_PLAIN)
+            await _Dispatcher(mount).assert_denied(_A_PLAIN)
 
     asyncio.run(run())
 

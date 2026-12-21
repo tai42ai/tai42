@@ -34,6 +34,7 @@ from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
+from .._fakes.edge_run import edge_run
 from .conftest import (
     DeclaresNoRunKind,
     FakeChannel,
@@ -659,8 +660,7 @@ class _PresetTools(DeclaresNoRunKind):
         self._tool = tool
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
-        result = await self._tool.run(arguments)
-        return result.structured_content
+        return (await edge_run(self._tool, arguments)).structured_content
 
 
 async def test_preset_target_sees_turn_and_event_under_its_payload_arg(conversations_env, monkeypatch):

@@ -158,13 +158,11 @@ class _ResolutionMixin(_ToolBindingBase):
         return manifest.find_title(module)
 
     async def resolve_door_target(self, key: str) -> Tool | None:
-        """The tool a door's own form of the call (a ``DoorCall``) runs, resolved as for a run, or ``None``.
+        """The tool of a call's name, resolved as for a run, or ``None`` where the name is of none.
 
-        A door that hands the seam its own form of the call (the MCP ``tools/call`` edge, the
-        client-tool handle) runs its body itself; the seam resolves the tool only to read its retry
-        policy and the connector its item names. An unknown name yields ``None`` and the door's own
-        invocation decides: the MCP edge and a handle under a bound identity surface the not-found;
-        a handle with no identity bound runs the body it bound, with no retry policy and no connection.
+        The seam reads its retry policy and the connector its item names, and hands it to the door's
+        ``DoorCall``, whose ``target`` says what an unknown name is: a refusal in the door's own words, or for a
+        handle with no identity bound the tool it was built over, run with no retry policy and no connection.
         """
         try:
             return await self._resolve_run_target(key)

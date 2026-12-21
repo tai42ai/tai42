@@ -461,7 +461,7 @@ async def test_a_call_s_result_holding_a_nul_reads_back_as_it_was(store: tuple[P
     s, token = store
     run = f"{token}-r1"
     await _start(s, token, run)
-    await s.update_outcome(run, "success", _iso(1), calls=[recorded_result("echo", "cut\x00off", lambda given: given)])
+    await s.update_outcome(run, "success", _iso(1), calls=[recorded_result("echo", "cut\x00off")])
     row = await s.get(run)
     assert row is not None
     assert row.calls == [{"ok": True, "result": "cut\x00off"}]
@@ -480,7 +480,7 @@ async def test_a_call_whose_result_no_reader_takes_leaves_the_row_s_terminal_wri
     await _start(s, token, run)
     with pytest.raises(ValueError):  # noqa: PT011 -- the message is the encoder's own
         await s.update_outcome(run, "success", _iso(1), calls=[{"ok": True, "result": payload}])
-    recorded = recorded_result("echo", payload, lambda result: result)
+    recorded = recorded_result("echo", payload)
     await s.update_outcome(run, "success", _iso(1), calls=[recorded])
     row = await s.get(run)
     assert row is not None
@@ -489,7 +489,7 @@ async def test_a_call_whose_result_no_reader_takes_leaves_the_row_s_terminal_wri
 
 
 async def _nested_call_s_entry(result: Any) -> dict[str, Any]:
-    return recorded_result("echo", result, lambda given: given)
+    return recorded_result("echo", result)
 
 
 async def _session_call_s_entry(result: Any) -> dict[str, Any]:

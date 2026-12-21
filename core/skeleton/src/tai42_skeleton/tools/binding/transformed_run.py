@@ -5,15 +5,16 @@ from __future__ import annotations
 import inspect
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastmcp import FastMCP
 from fastmcp.tools.function_tool import FunctionTool
 from makefun import create_function
+from pydantic import Field
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.unset import without_unset
+from tai42_kit.utils.unset import UNSET, without_unset
 
-from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
+from tai42_skeleton.tools.binding.in_process_run import in_process_body, preset_return
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
 
@@ -24,6 +25,8 @@ def _runner_signature(tool: PresetTool) -> tuple[inspect.Signature, str | None]:
     A preset with an authored input presents its authored schema. Any other takes its parent
     function's own arguments, so it presents that function's resolved signature kept to the names
     its ``parameters`` lists: its hidden arguments and every injected parameter are left to its run.
+    Either way an optional argument's default is :data:`~tai42_kit.utils.unset.UNSET`: a default is
+    applied by whoever declared it.
     """
     if tool.authored_input:
         return schema_signature(tool.parameters), tool.description
@@ -37,22 +40,35 @@ def _runner_signature(tool: PresetTool) -> tuple[inspect.Signature, str | None]:
         raise TypeError(
             f"cannot branch-bind {tool.name!r}: argument(s) {', '.join(unknown)} are not parameters of its base"
         )
-    kept = [param for param in full.parameters.values() if param.name in properties]
+    kept = [
+        param if param.default is inspect.Parameter.empty else _left_to_its_function(param, properties[param.name])
+        for param in full.parameters.values()
+        if param.name in properties
+    ]
     return full.replace(parameters=kept, return_annotation=inspect.Signature.empty), parent.fn.__doc__
+
+
+def _left_to_its_function(param: inspect.Parameter, advertised: dict[str, Any]) -> inspect.Parameter:
+    """``param`` defaulting to the omitted-value marker, the default ``advertised`` states kept on its schema."""
+    if "default" not in advertised:
+        return param.replace(default=UNSET)
+    annotation = Any if param.annotation is inspect.Parameter.empty else param.annotation
+    described = Annotated[annotation, Field(json_schema_extra={"default": advertised["default"]})]
+    return param.replace(default=UNSET, annotation=described)
 
 
 def _transformed_tool_runner(tool: PresetTool, fastmcp: Callable[[], FastMCP]) -> Callable[..., Any]:
     """An async function presenting ``tool``'s arguments whose body runs ``tool`` in process.
 
-    The supplied arguments, bound through the presented signature and with every omitted-value
-    marker dropped, are the call's; it returns what a call of ``tool`` answers.
+    The supplied arguments, bound through the presented signature, are the call's, less every
+    omitted-value marker; it returns the preset's return (:func:`preset_return`).
     """
     signature, doc = _runner_signature(tool)
 
     async def run(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind(*args, **kwargs)
         returned = await in_process_body(tool.name, tool, fastmcp())(without_unset(bound.arguments))
-        return await in_process_answer(tool.name, tool, returned)
+        return await preset_return(tool, returned)
 
     # makefun's ``doc`` is annotated ``str`` but accepts ``None`` (its own default).
     return create_function(

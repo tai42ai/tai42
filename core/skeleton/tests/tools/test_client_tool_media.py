@@ -3,14 +3,14 @@
 One tool, ``media_probe``, is called through its own handle (the function branch) and through a
 registered preset over it (the transformed branch). A result holding a media block and no error is
 handed as its MCP content on both; an error result as its whole envelope with its ``isError``; any
-other result as the value ``run_tool`` makes of it. A media nested inside a value is refused on
-both, naming its place in the whole return. ``run_tool`` reads each media item of a returned list
-or tuple as its block's JSON and refuses a media nested deeper.
+other result as the value ``run_tool`` makes of it, in which a media, wherever it sits, is its
+block's JSON at its place.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,7 +19,7 @@ from fastmcp import Client
 from mcp.types import ContentBlock, TextContent
 from pydantic_core import to_jsonable_python
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import ClientTool, ClientToolError
+from tai42_contract.tools import ClientTool
 from tests.tools._client_media_fixtures import (
     CASES,
     STRUCTURED,
@@ -28,11 +28,11 @@ from tests.tools._client_media_fixtures import (
     image_block,
     link_block,
     text_block,
+    text_resource_block,
 )
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.mcp_surface import clean_server
 
@@ -60,21 +60,6 @@ def _within_handles(body: Callable[[dict[str, ClientTool]], Awaitable[Any]]) -> 
 def _handed_on_both_branches(case: str) -> tuple[Any, Any]:
     async def body(handles: dict[str, ClientTool]) -> tuple[Any, Any]:
         return await handles[_TOOL].invoke({"case": case}), await handles[_PRESET].invoke({"case": case})
-
-    return _within_handles(body)
-
-
-def _refusals_on_both_branches(case: str) -> dict[str, str]:
-    """The words each branch's handle refuses ``case`` in, by the name it is called by."""
-
-    async def body(handles: dict[str, ClientTool]) -> dict[str, str]:
-        refusals: dict[str, str] = {}
-        for name, handle in handles.items():
-            with pytest.raises(ClientToolError) as caught:
-                await handle.invoke({"case": case})
-            refusals[name] = str(caught.value)
-        assert set(refusals) == {_TOOL, _PRESET}
-        return refusals
 
     return _within_handles(body)
 
@@ -191,13 +176,11 @@ def test_run_tool_keeps_a_secret_beside_an_image_wrapped(preset_manager_restored
 
 
 @pytest.mark.parametrize(
-    ("case", "path"),
-    [("image_beside_list_image", "$[1][0]"), ("image_beside_mapping_image", "$[1].img")],
+    ("case", "inner"),
+    [("image_beside_list_image", [_IMAGE_JSON]), ("image_beside_mapping_image", {"img": _IMAGE_JSON})],
 )
-def test_run_tool_refuses_a_media_nested_in_an_item_naming_its_place(case: str, path: str, preset_manager_restored):
-    with pytest.raises(ToolResultEncodingError) as caught:
-        _function_run_value(case)
-    assert str(caught.value) == f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at {path}"
+def test_run_tool_reads_a_media_nested_in_an_item_as_its_blocks_json(case: str, inner: Any, preset_manager_restored):
+    assert _run_tool_values(case) == ([_IMAGE_JSON, inner],) * 2
 
 
 def test_the_mcp_edge_carries_the_lead_text_beside_the_structured_content():
@@ -234,43 +217,40 @@ def test_an_error_result_is_handed_as_its_whole_envelope_on_both_branches(case: 
 
 
 @pytest.mark.parametrize(
-    ("case", "path"),
+    ("case", "value"),
     [
-        ("mapping_image", "$.img"),
-        ("image_beside_mapping_image", "$[1].img"),
-        ("image_beside_list_image", "$[1][0]"),
+        ("mapping_image", {"img": _IMAGE_JSON}),
+        ("mapping_audio_block", {"clip": to_jsonable_python(audio_block())}),
+        ("model_image_block", {"shot": _IMAGE_JSON}),
+        ("dataclass_image_block", {"shot": _IMAGE_JSON}),
+        ("list_in_list_image_block", [[_IMAGE_JSON]]),
+        ("mapping_text_resource", {"note": to_jsonable_python(text_resource_block())}),
     ],
 )
-def test_a_media_nested_in_a_value_cannot_be_json_encoded_on_both_branches(
-    case: str, path: str, preset_manager_restored
+def test_a_media_nested_in_a_value_is_handed_as_the_json_at_its_place_on_both_branches(
+    case: str, value: Any, preset_manager_restored
 ):
-    for name, refusal in _refusals_on_both_branches(case).items():
-        assert refusal == f"tool {name!r} produced a result that cannot be JSON-encoded at {path}"
+    assert _handed_on_both_branches(case) == (value, value)
 
 
 @pytest.mark.parametrize(
-    ("case", "path"),
+    ("case", "inner"),
     [
-        ("mapping_audio_block", "$.clip"),
-        ("model_image_block", "$.shot"),
-        ("dataclass_image_block", "$.shot"),
-        ("list_in_list_image_block", "$[0][0]"),
-        ("mapping_text_resource", "$.note"),
-        ("image_beside_mapping_image_block", "$[1].thumb"),
+        ("image_beside_mapping_image", {"img": _IMAGE_JSON}),
+        ("image_beside_list_image", [_IMAGE_JSON]),
+        ("image_beside_mapping_image_block", {"thumb": _IMAGE_JSON}),
     ],
 )
-def test_a_nested_media_content_block_is_refused_on_both_branches_naming_its_place(
-    case: str, path: str, preset_manager_restored
+def test_a_media_nested_beside_a_returned_media_is_in_the_text_of_its_value_on_both_branches(
+    case: str, inner: Any, preset_manager_restored
 ):
-    for name, refusal in _refusals_on_both_branches(case).items():
-        assert refusal == (
-            f"tool {name!r} produced a result with a media content block nested at {path}: "
-            "a media content block is returned alone or as an item of a list"
-        )
+    for picture, text in _handed_on_both_branches(case):
+        assert picture == _IMAGE
+        assert json.loads(text.text) == inner
 
 
 @pytest.mark.parametrize("case", ["mapping_link", "mapping_secret_image_block"])
-def test_a_nested_link_and_a_wrapped_secret_are_not_refused(case: str, preset_manager_restored):
+def test_a_nested_link_and_a_wrapped_secret_are_handed_in_the_value(case: str, preset_manager_restored):
     by_function, _ = _handed_on_both_branches(case)
     assert isinstance(by_function, dict)
 

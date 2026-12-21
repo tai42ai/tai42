@@ -24,6 +24,7 @@ from tai42_kit.utils.render import SchemaBodyError
 from tai42_skeleton.presets.bind import deep_merge, preset_bind
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
+from .._fakes.edge_run import edge_run
 from .._fakes.template_renderer import FakeTemplateRenderer
 from ._bind_app_fakes import OneToolTools
 
@@ -172,11 +173,11 @@ async def test_bind_sets_description():
 async def test_baked_kwarg_is_fixed_and_rejected_when_passed():
     tool = await preset_bind(_app(_base_tool()), "weather", {"units": "imperial"}, name="p")
     # The baked value is used as a fixed constant...
-    ok = await tool.run({"city": "paris"})
+    ok = await edge_run(tool, {"city": "paris"})
     assert ok.structured_content == {"result": "paris:imperial"}
     # ...and a caller that passes the baked key is REJECTED, never overriding it.
     with pytest.raises(ToolArgumentsRefusedError, match="unknown field units"):
-        await tool.run({"city": "paris", "units": "metric"})
+        await edge_run(tool, {"city": "paris", "units": "metric"})
 
 
 async def test_the_branch_runner_binds_positional_through_its_presented_signature():
@@ -217,7 +218,7 @@ async def test_plain_tool_output_schema_is_advertised_and_conforming_passes():
     # The authored schema is advertised as the bound tool's output schema.
     assert tool.output_schema == schema
     # A conforming result passes through unchanged.
-    ok = await tool.run({"city": "paris"})
+    ok = await edge_run(tool, {"city": "paris"})
     assert ok.structured_content is not None
     assert ok.structured_content["temp"] == 20
 
@@ -232,7 +233,7 @@ async def test_plain_tool_output_schema_violation_raises_on_constraint_keyword()
     }
     tool = await preset_bind(_app(_dict_base_tool()), "report", {}, name="r", output_schema=schema)
     with pytest.raises(ToolError, match=r"^preset 'r' output does not match its output_schema: .*minimum of 100"):
-        await tool.run({"city": "paris"})
+        await edge_run(tool, {"city": "paris"})
 
 
 # -- input_schema mechanism ----------------------------------------------------
@@ -262,7 +263,7 @@ async def test_input_schema_routes_validated_object_into_payload_arg():
     assert tool.parameters == authored
     # The caller's validated object is delivered under ``payload`` on the base call,
     # alongside the baked ``image``.
-    out = await tool.run({"a": 1, "b": "hi"})
+    out = await edge_run(tool, {"a": 1, "b": "hi"})
     assert out.structured_content == {"payload": {"a": 1, "b": "hi"}, "image": "pinned"}
 
 
@@ -291,16 +292,16 @@ async def test_input_schema_rejects_invalid_caller_object_loudly_before_routing(
 
     # Missing the required "a".
     with pytest.raises(FastMCPValidationError):
-        await tool.run({})
+        await edge_run(tool, {})
     # Wrong type for "a".
     with pytest.raises(FastMCPValidationError):
-        await tool.run({"a": "notint"})
+        await edge_run(tool, {"a": "notint"})
     # An extra field the schema forbids (additionalProperties: false).
     with pytest.raises(FastMCPValidationError):
-        await tool.run({"a": 1, "zzz": 9})
+        await edge_run(tool, {"a": 1, "zzz": 9})
 
     # A valid object IS routed into payload_arg, alongside the baked image.
-    out = await tool.run({"a": 1})
+    out = await edge_run(tool, {"a": 1})
     assert out.structured_content == {"payload": {"a": 1}, "image": "pinned"}
 
 
@@ -370,7 +371,7 @@ async def test_baked_payload_defaults_fill_gaps_and_caller_wins_per_key():
         name="p",
         input_schema=authored,
     )
-    out = await tool.run({"b": {"d": 3}, "e": 4})
+    out = await edge_run(tool, {"b": {"d": 3}, "e": 4})
     assert out.structured_content == {
         "payload": {"a": 1, "b": {"c": 2, "d": 3}, "e": 4},
         "image": "pinned",
@@ -387,7 +388,7 @@ async def test_baked_payload_caller_wins_and_lists_replace():
         input_schema=authored,
     )
     # Caller wins per-key (top-level and nested); lists REPLACE, not concatenate.
-    out = await tool.run({"a": 9, "b": {"c": 8}, "xs": [3]})
+    out = await edge_run(tool, {"a": 9, "b": {"c": 8}, "xs": [3]})
     assert out.structured_content is not None
     assert out.structured_content["payload"] == {"a": 9, "b": {"c": 8}, "xs": [3]}
 
@@ -403,7 +404,7 @@ async def test_baked_payload_only_call_equals_baked_defaults():
         name="p",
         input_schema=authored,
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content is not None
     assert out.structured_content["payload"] == baked
 
@@ -430,12 +431,12 @@ async def test_baked_payload_defaults_survive_a_mutating_consumer():
         name="p",
         input_schema=authored,
     )
-    first = await tool.run({"e": 1})
+    first = await edge_run(tool, {"e": 1})
     assert first.structured_content is not None
     assert first.structured_content["payload"]["nested"]["log"] == ["call"]
     # The consumer mutated the FIRST call's forwarded payload; a SECOND call still starts from
     # pristine baked defaults — the log does not accumulate, and the baked ``c`` is intact.
-    second = await tool.run({"e": 2})
+    second = await edge_run(tool, {"e": 2})
     assert second.structured_content is not None
     assert second.structured_content["payload"]["nested"] == {"c": 2, "log": ["call"]}
 
@@ -455,7 +456,7 @@ async def test_no_baked_payload_behavior_is_unchanged():
         name="p",
         input_schema=authored,
     )
-    out = await tool.run({"a": 1, "b": "hi"})
+    out = await edge_run(tool, {"a": 1, "b": "hi"})
     assert out.structured_content == {"payload": {"a": 1, "b": "hi"}, "image": "pinned"}
 
 
@@ -490,7 +491,7 @@ async def test_merged_object_violation_is_loud_with_preset_attribution():
         input_schema=authored,
     )
     with pytest.raises(FastMCPValidationError, match="strict_preset"):
-        await tool.run({"m": 5})
+        await edge_run(tool, {"m": 5})
 
 
 async def test_caller_object_violation_is_verbatim_even_with_baked_payload():
@@ -511,7 +512,7 @@ async def test_caller_object_violation_is_verbatim_even_with_baked_payload():
         input_schema=authored,
     )
     with pytest.raises(FastMCPValidationError, match="caller input does not match"):
-        await tool.run({"zzz": 9})
+        await edge_run(tool, {"zzz": 9})
 
 
 # -- by-id (TemplatedText) authored schema bodies ----------------------------
@@ -586,7 +587,7 @@ async def test_secret_reference_bakes_a_masked_secret_value(monkeypatch: pytest.
         name="p",
     )
     assert "token" not in tool.to_mcp_tool().inputSchema.get("properties", {})
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"masked": {"token": "[secret]"}, "is_secret": True}
 
 
@@ -615,7 +616,7 @@ async def test_secret_reference_reveals_for_a_typed_str_param(monkeypatch: pytes
         name="p",
     )
     assert "token" not in tool.to_mcp_tool().inputSchema.get("properties", {})
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"token": "s3cr3t", "type": "str"}
 
 
@@ -629,7 +630,7 @@ async def test_secret_reference_reveals_for_an_optional_str_param(monkeypatch: p
         {"token": "!ENV ${PRESET_OPTIONAL_TOKEN}"},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"token": "s3cr3t", "type": "str"}
 
 
@@ -644,7 +645,7 @@ async def test_secret_reference_stays_wrapped_for_a_typed_or_permissive_union_pa
         {"token": "!ENV ${PRESET_UNION_TOKEN}"},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"masked": {"token": "[secret]"}, "is_secret": True}
 
 
@@ -659,7 +660,7 @@ async def test_secret_reference_stays_wrapped_nested_in_a_permissive_dict_param(
         {"payload": {"token": "!ENV ${PRESET_NESTED_TOKEN}"}},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"masked": {"token": "[secret]"}, "is_secret": True}
 
 
@@ -674,7 +675,7 @@ async def test_secret_reference_reveals_nested_in_a_typed_dict_param(monkeypatch
         {"payload": {"token": "!ENV ${PRESET_TYPED_NESTED_TOKEN}"}},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"token": "s3cr3t", "type": "str"}
 
 
@@ -690,7 +691,7 @@ async def test_input_schema_absolute_constant_kwarg_carries_a_secret(monkeypatch
         name="p",
         input_schema={"type": "object"},
     )
-    out = await tool.run({"a": 1})
+    out = await edge_run(tool, {"a": 1})
     assert out.structured_content == {"payload": {"a": 1}, "image": "[secret]"}
 
 
@@ -706,7 +707,7 @@ async def test_input_schema_baked_payload_default_carries_a_secret_leaf(monkeypa
         name="p",
         input_schema={"type": "object"},
     )
-    out = await tool.run({"body": "x"})
+    out = await edge_run(tool, {"body": "x"})
     assert out.structured_content == {
         "payload": {"headers": {"auth": "[secret]"}, "body": "x"},
         "image": None,

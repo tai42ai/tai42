@@ -39,9 +39,8 @@ them (:func:`merge_fixed`).
 
 A preset's OUTPUT STAGE is its ``output_map`` (a jq program over the base's result) then
 its ``output_schema`` (an object JSON Schema the stage's result must match), applied to
-every result that is neither a park nor an error: in process on the run's value
-(:func:`~tai42_skeleton.tools.binding.in_process_run.run_preset_stages`), and at the MCP edge,
-where fastmcp runs the preset, by its transform. The preset advertises the authored
+the run's value of every result that is neither a park nor an error
+(:func:`~tai42_skeleton.tools.binding.in_process_run.in_process_answer`). The preset advertises the authored
 ``output_schema`` when one is set, nothing when an ``output_map`` reshapes the result without one,
 and the base's own schema otherwise.
 """
@@ -56,9 +55,8 @@ from typing import TYPE_CHECKING, Any, cast
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
-from fastmcp.tools.base import ToolResult
 from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import ArgTransform, forward_raw
+from fastmcp.tools.tool_transform import ArgTransform
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data import JqProgramError, run_jq_first
@@ -69,12 +67,10 @@ from tai42_kit.utils.data.json_schema_util import (
 from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.presets.maps import resolve_preset_maps
-from tai42_skeleton.presets.output_stage import apply_output_stage_live
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.preset_tool import PresetTool, fixed_value_copy
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
-from tai42_skeleton.tools.stage_frames import stage_frame
 
 if TYPE_CHECKING:
     from mcp.types import ToolAnnotations
@@ -199,15 +195,6 @@ def _preset_tool(
     ``authored`` is the authored input schema with what makes the base's arguments of an object it admits; without
     one the preset takes the base's own arguments but its ``hidden_constants``.
     """
-
-    async def at_the_edge(**caller_arguments: Any) -> ToolResult:
-        arguments = await tool.base_arguments(caller_arguments)
-        if stage is None:
-            return await forward_raw(**arguments)
-        with stage_frame(stage):
-            result = await forward_raw(**arguments)
-        return await apply_output_stage_live(stage, result)
-
     tool = cast(
         PresetTool,
         PresetTool.from_tool(
@@ -218,7 +205,6 @@ def _preset_tool(
             annotations=_hints_of(base),
             transform_args={key: ArgTransform(hide=True, default=value) for key, value in hidden_constants.items()},
             output_schema=output_schema,
-            transform_fn=at_the_edge,
         ),
     )
     tool.stage = stage

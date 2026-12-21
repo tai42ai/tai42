@@ -178,22 +178,6 @@ def test_an_answer_no_encoder_renders_is_refused_by_its_place_after_one_run_of_t
 
 
 @pytest.mark.usefixtures("sleeps")
-@pytest.mark.parametrize("call", [_by_run_tool, _by_handle], ids=["run-tool", "handle"])
-def test_bytes_that_are_no_text_fail_a_preset_as_they_fail_its_tool(call: Callable[[str], Awaitable[Any]]) -> None:
-    async def body(runs: list[int]) -> None:
-        failures: list[tuple[type[Exception], str, int]] = []
-        for name in (_BASE, _PRESET):
-            runs.clear()
-            with pytest.raises(UnicodeDecodeError) as failed:
-                await call(name)
-            failures.append((failed.type, str(failed.value), len(runs)))
-        assert failures[0] == failures[1]
-        assert failures[1][2] == 1
-
-    _over(lambda: {"b": b"\xff"}, body)
-
-
-@pytest.mark.usefixtures("sleeps")
 @pytest.mark.parametrize("stage", [{"output_schema": _TEXT_K}, {"output_map": ".k"}], ids=["schema", "map"])
 def test_an_answer_no_encoder_renders_is_refused_before_an_output_stage_reads_it(stage: dict[str, Any]) -> None:
     async def body(runs: list[int]) -> None:

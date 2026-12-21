@@ -54,8 +54,8 @@ async def output_schema_body_error(output_schema: TemplatedText | dict[str, Any]
 
     Rejects, in order: a by-id schema whose stored resource cannot be rendered or does not render
     to a JSON object (the ``TemplatedText | dict`` union is resolved the same way the bake
-    resolves it); a schema that fails the draft-2020-12 meta-schema; a non-object schema (both
-    dispatch paths require an object root).
+    resolves it); a schema that fails the draft-2020-12 meta-schema; a non-object schema (it
+    describes an MCP result's structured content, which is an object).
     """
     if output_schema is None:
         return None

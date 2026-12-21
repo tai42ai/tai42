@@ -12,8 +12,8 @@ from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
-from tai42_skeleton.tools.binding.door_call import DoorCall
-from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body, offloading_plain_functions
+from tai42_skeleton.tools.binding.door_call import DoorCall, InProcessCall
+from tai42_skeleton.tools.binding.in_process_run import in_process_answer, offloading_plain_functions
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
@@ -50,10 +50,10 @@ class _DispatchMixin(_ResolutionMixin):
         nested call is recorded whole, a refusal of the gate among it, as one entry of its run's row
         (:func:`recording_a_nested_call`).
 
-        ``door_call`` is the door's own form of the invocation and of its result
+        Returns the run's value, whichever door calls. ``door_call`` is the door's own form of the call
         (:class:`~tai42_skeleton.tools.binding.door_call.DoorCall`) — the MCP ``tools/call`` edge's,
-        the client-tool handle's; without one the in-process body runs here and its raw result is
-        returned. With ``offload_sync`` set AND the resolved tool function being a plain
+        the client-tool handle's; without one the call is the in-process one, which adds nothing to the
+        value. With ``offload_sync`` set AND the resolved tool function being a plain
         (non-coroutine) callable, the in-process sync call runs on a worker thread via
         ``asyncio.to_thread`` instead of inline on the event loop — a blocking sync tool then
         cannot starve the loop. ``asyncio.to_thread`` copies the current contextvars into the
@@ -80,10 +80,10 @@ class _DispatchMixin(_ResolutionMixin):
                 offload_sync=offload_sync,
                 continues_chain=continues_chain,
                 extras=extras,
-                door_call=door_call,
+                door_call=InProcessCall(key, self._app.fastmcp) if door_call is None else door_call,
             )
 
-        return await recording_a_nested_call(key, arguments, dispatch, reduced=door_call is None)
+        return await recording_a_nested_call(key, arguments, dispatch)
 
     async def _dispatch(
         self,
@@ -93,7 +93,7 @@ class _DispatchMixin(_ResolutionMixin):
         offload_sync: bool,
         continues_chain: Sequence[str] | None,
         extras: Mapping[str, Any] | None,
-        door_call: DoorCall | None,
+        door_call: DoorCall,
     ) -> Any:
         """Gate, scope, authorize and run one dispatch of ``key`` on ``arguments`` (:meth:`run_tool`)."""
         # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
@@ -114,13 +114,9 @@ class _DispatchMixin(_ResolutionMixin):
             execution_identity = self._bound_execution_identity()
             if execution_identity is not None:
                 await self._authorize_execution_dispatch(execution_identity, key, arguments)
-            if door_call is not None:
-                door_tool = await self.resolve_door_target(key)
-                with await self._call_connection(door_tool, arguments), offloading_plain_functions(offload_sync):
-                    return await self._run_door_call(key, door_tool, arguments, door_call, scope)
-            mcp_tool = await self._resolve_run_target(key)
-            with await self._call_connection(mcp_tool, arguments), offloading_plain_functions(offload_sync):
-                return await self._run_in_process(key, mcp_tool, arguments, scope=scope)
+            tool = await self.resolve_door_target(key)
+            with await self._call_connection(tool, arguments), offloading_plain_functions(offload_sync):
+                return await self._run_door_call(key, tool, arguments, door_call, scope)
 
     async def _call_connection(self, tool: Tool | None, arguments: dict[str, Any]) -> AbstractContextManager[None]:
         """Resolve the acting principal's connection of the connector ``tool``'s item names, noted on the run's row.
@@ -135,31 +131,24 @@ class _DispatchMixin(_ResolutionMixin):
         return bound_call_connection(connection)
 
     async def _run_door_call(
-        self, key: str, tool: Tool | None, arguments: dict[str, Any], door_call: DoorCall, scope: DispatchScope
+        self, key: str, resolved: Tool | None, arguments: dict[str, Any], door_call: DoorCall, scope: DispatchScope
     ) -> Any:
-        """Run the door's own form of the call under the tool's retry policy, and settle its result on ``scope``."""
-        policy = None if tool is None else self._retry_policy_for(key, tool)
-        result = await dispatch_with_retry(
-            key, policy, lambda: door_call.invoke(arguments), on_attempt=scope.note_attempt
-        )
-        await self._refuse_an_undeclared_park(key, parked=door_call.parked(result))
-        return await door_call.settle(scope, result)
+        """Run the door's call under the tool's retry policy, make the run's value and settle it on ``scope``.
 
-    async def _run_in_process(
-        self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, scope: DispatchScope
-    ) -> Any:
-        """Run the tool's in-process body and observe its result on ``scope``.
-
-        The run's value is reduced and refused when no JSON encoder can render it (a lone UTF-16
-        surrogate, a leaf the reduction cannot render) inside :meth:`_dispatch_tool`, so the
-        innermost tool that produced the bad leaf is named (a nested dispatch raises before its
-        parent re-walks). The raise unwinds the scope before ``observe``, so no state binding
+        A declared retry policy re-fires the invocation inside the one row and attribution stamp, on the one
+        target the door decided. The value is made of the body's return once the attempts are over, so what it is
+        refused for fails no attempt; the raise unwinds the scope before anything is observed, so no state binding
         update applies and the row records the failure.
         """
-        result = await self._dispatch_tool(key, mcp_tool, arguments, scope=scope)
-        await self._refuse_an_undeclared_park(key, parked=isinstance(result, ParkSignal))
-        scope.observe(result)
-        return result
+        tool = await door_call.target(resolved)
+        policy = None if resolved is None else self._retry_policy_for(key, resolved)
+        returned = await dispatch_with_retry(
+            key, policy, lambda: door_call.invoke(tool, arguments), on_attempt=scope.note_attempt
+        )
+        await self._refuse_an_undeclared_park(key, parked=isinstance(returned, ParkSignal))
+        value = await in_process_answer(key, tool, returned)
+        await door_call.settle(scope, tool, returned, value)
+        return value
 
     async def _refuse_an_undeclared_park(self, key: str, *, parked: bool) -> None:
         """Refuse a park signal from ``key`` when it does not declare it can pause.
@@ -169,23 +158,3 @@ class _DispatchMixin(_ResolutionMixin):
         """
         if parked and not await self.pauses(key):
             raise UndeclaredPauseError(key)
-
-    async def _dispatch_tool(self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, scope: DispatchScope) -> Any:
-        """Invoke ``key``'s resolved tool's in-process body, each attempt recorded on ``scope``.
-
-        Arguments already stripped of the ``UNSET`` marker and authorized, and the call's connection
-        bound (:meth:`run_tool`).
-
-        A tool that DECLARED a retry policy has its invocation re-fired through
-        :func:`dispatch_with_retry` — inside the runs-index record and attribution
-        stamp (one row, one logical dispatch, whatever the attempt count) and after
-        the resolution in :meth:`run_tool`, which runs ONCE per dispatch: every attempt
-        re-fires the same resolved target.
-
-        Returns the run's value, made of the body's return once the attempts are over
-        (:func:`in_process_answer`), so its refusal fails no attempt.
-        """
-        retry_policy = self._retry_policy_for(key, mcp_tool)
-        body = in_process_body(key, mcp_tool, self._app.fastmcp)
-        returned = await dispatch_with_retry(key, retry_policy, lambda: body(arguments), on_attempt=scope.note_attempt)
-        return await in_process_answer(key, mcp_tool, returned)

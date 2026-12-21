@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -75,12 +75,12 @@ def recorded_digest(name: str, arguments: Mapping[str, Any]) -> str | None:
     return recordable(_called(name), "arguments_digest", arguments_digest, arguments).get("arguments_digest")
 
 
-def recorded_result(name: str, result: Any, value_of: Callable[[Any], Any]) -> dict[str, Any]:
-    """The outcome of nested call ``name`` that answered ``result``, recorded as the value ``value_of`` reads of it.
+def recorded_result(name: str, result: Any) -> dict[str, Any]:
+    """The outcome of nested call ``name`` that answered ``result``.
 
     The result is held as the JSON the entry's write sends. A result the entry cannot hold is left out.
     """
-    return {"ok": True, **recordable(_called(name), "result", lambda given: row_json(value_of(given)), result)}
+    return {"ok": True, **recordable(_called(name), "result", row_json, result)}
 
 
 def recorded_error(error: BaseException) -> dict[str, Any]:

@@ -57,10 +57,8 @@ class DispatchScope:
 
     Invariant every door's dispatch shares: binding UPDATES apply ONLY on a real output, a rule the
     outermost dispatch's :class:`~tai42_skeleton.tools.door_run.DoorRun` owns. :meth:`observe`
-    takes the raw in-process result (the MCP edge observes a resume-buffered marker as the
-    ``ResumeBuffered`` it carries); :meth:`observe_park` records a suspended park recognized from
-    the MCP wire marker by its interaction id. Both forward to the door run when this dispatch is
-    the outermost one, and record the park on the runs-index row when one was opened — never for a
+    takes the run's value, a park signal by its type. It forwards to the door run when this dispatch is
+    the outermost one, and records on the runs-index row when one was opened — never for a
     nested dispatch, or with the store OFF.
     """
 
@@ -90,16 +88,6 @@ class DispatchScope:
         """Record a connection the dispatch used on the run's row; a no-op where no row was opened."""
         if self._run is not None:
             self._run.note_connection(connection_used_record(connection))
-
-    def observe_park(self, interaction_id: str, *, output: object) -> None:
-        """Record a park recognized from the MCP wire ``interaction_id`` — never a clean success.
-
-        ``output`` is the serialized result that carried the marker.
-        """
-        if self._door is not None:
-            self._door.observe_park()
-        if self._run is not None:
-            self._run.observe_park(interaction_id, output=output)
 
 
 # Armed by a caller that records one nested call of its run on an entry of its own: the next

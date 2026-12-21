@@ -76,6 +76,10 @@ class _RegistrationMixin(_BranchBindingMixin):
         extras_keys: frozenset[str] | None = None,
         **kwargs,
     ) -> Any:
+        for option in ("timeout", "run_in_thread"):
+            if option in kwargs:
+                raise TypeError(f"a tool takes no {option!r} option: no run of a tool reads one")
+
         func_to_register = None
         decorator_args = args
 

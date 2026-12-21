@@ -1,0 +1,113 @@
+"""The answers the ``answer_probe`` tool gives by name, and the runs its body made."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import httpx
+from fastmcp.exceptions import NotFoundError
+from fastmcp.utilities.types import Image
+from mcp.types import CallToolResult, ImageContent, TextContent
+from pydantic import BaseModel, ConfigDict, Field
+from tai42_contract.interactions import RunEnd
+from tai42_contract.secrets import SecretValue
+
+RUNS: list[str] = []
+
+IMAGE = Image(data=b"image-bytes", format="png")
+BLOCK: ImageContent = IMAGE.to_image_content()
+FAILED = CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True)
+RATE_LIMITED = "429 of the upstream"
+TIMED_OUT = "the upstream did not answer"
+
+
+class Opaque:
+    """An object no JSON encoder writes."""
+
+
+class Shot(BaseModel):
+    """A model holding any value."""
+
+    img: Any
+
+
+@dataclass
+class ShotRecord:
+    """A dataclass holding any value."""
+
+    img: Any
+
+
+class Pair(NamedTuple):
+    """A named tuple of two values."""
+
+    first: Any
+    second: Any
+
+
+class Raw(BaseModel):
+    """A model holding bytes."""
+
+    raw: bytes
+
+
+class Named(BaseModel):
+    """A model that writes its field by its own name, not by its alias."""
+
+    model_config = ConfigDict(serialize_by_alias=False, validate_by_name=True)
+
+    count: int = Field(alias="theCount")
+
+
+async def _counting() -> AsyncIterator[int]:
+    yield 1
+    yield 2
+
+
+def _raise(error: Exception) -> Any:
+    raise error
+
+
+def _rate_limited() -> Any:
+    request = httpx.Request("GET", "https://upstream.example/items")
+    raise httpx.HTTPStatusError(RATE_LIMITED, request=request, response=httpx.Response(429, request=request))
+
+
+CASES: dict[str, Callable[[], Any]] = {
+    "text": lambda: "hi",
+    "text_bytes": lambda: b"hi",
+    "bytes": lambda: b"\xff",
+    "nested_bytes": lambda: {"raw": b"\xff", "text": [b"hi", "hi"], b"key": 1, b"\xff": 2, 3: "three"},
+    "text_bytes_in_a_mapping": lambda: {"raw": b"hi"},
+    "text_bytes_in_a_list": lambda: ["hi", b"hi"],
+    "text_bytes_in_a_tuple": lambda: (b"hi", Pair("hi", b"hi")),
+    "text_bytes_in_a_key": lambda: {b"hi": 1},
+    "text_bytes_in_a_model": lambda: Raw(raw=b"hi"),
+    "text_bytes_in_a_set": lambda: {b"hi"},
+    "bytes_in_a_model": lambda: {"m": Raw(raw=b"\xff")},
+    "bytes_in_a_set": lambda: {b"\xff"},
+    "image": lambda: IMAGE,
+    "image_in_a_mapping": lambda: {"img": IMAGE},
+    "image_beside_a_mapping": lambda: [IMAGE, {"img": IMAGE}],
+    "image_in_an_inner_list": lambda: [[IMAGE]],
+    "image_in_a_model": lambda: Shot(img=IMAGE),
+    "image_in_a_dataclass": lambda: ShotRecord(img=IMAGE),
+    "image_in_a_set": lambda: {IMAGE},
+    "image_beside_a_secret": lambda: [IMAGE, {"token": SecretValue("tok-x"), "img": IMAGE, "raw": b"\xff"}],
+    "block_in_a_mapping": lambda: {"clip": BLOCK, "n": 1},
+    "opaque": lambda: {"o": Opaque()},
+    "surrogate": lambda: {"k": "a\ud83d"},
+    "generator": lambda: (number for number in (1, 2)),
+    "async_generator": _counting,
+    "image_generator": lambda: (item for item in (IMAGE, "t")),
+    "failed": lambda: FAILED,
+    "run_end": lambda: RunEnd(run_delivery_id="rd-1", result={"k": "v"}),
+    "run_end_of_an_image": lambda: RunEnd(run_delivery_id="rd-1", result=IMAGE),
+    "run_end_with_an_image": lambda: RunEnd(run_delivery_id="rd-1", result={"img": IMAGE}),
+    "boom": lambda: _raise(RuntimeError("boom")),
+    "rate_limited": _rate_limited,
+    "timed_out": lambda: _raise(httpx.ReadTimeout(TIMED_OUT)),
+    "not_found": lambda: _raise(NotFoundError("the page is gone")),
+}

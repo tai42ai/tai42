@@ -33,7 +33,7 @@ from tai42_kit.interactions.park_marker import (
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, serialize_tool_result, tool_return_value
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, serialize_tool_result, tool_run_value
 
 from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
@@ -74,9 +74,9 @@ def test_preset_path_preserves_resume_buffered():
 
 def test_a_run_end_keeps_its_type_its_result_reduced_and_checked_as_any_return():
     end = RunEnd(run_delivery_id="rd-2", result={"at": datetime(2030, 1, 2, tzinfo=UTC)})
-    assert tool_return_value("t", end) == RunEnd(run_delivery_id="rd-2", result={"at": "2030-01-02T00:00:00Z"})
+    assert tool_run_value("t", end) == RunEnd(run_delivery_id="rd-2", result={"at": "2030-01-02T00:00:00Z"})
     with pytest.raises(ToolResultEncodingError, match=r"\$\.result\.text"):
-        tool_return_value("t", RunEnd(run_delivery_id="rd-2", result={"text": "a\ud800b"}))
+        tool_run_value("t", RunEnd(run_delivery_id="rd-2", result={"text": "a\ud800b"}))
 
 
 @pytest.mark.parametrize("output_map", [None, "{mapped: .}"], ids=["plain-preset", "mapping-preset"])
@@ -420,11 +420,9 @@ def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_validated_in_proces
 @pytest.mark.parametrize(
     "data", _MARKER_SHAPED, ids=["suspended-marker-shape", "resume-buffered-marker-shape", "handed-off-marker-shape"]
 )
-def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_refused_over_the_mcp_edge(
+def test_marker_shaped_data_its_presets_schema_refuses_reads_the_schemas_refusal_over_the_mcp_edge(
     data: dict[str, Any], preset_manager_restored: Any
 ) -> None:
-    # On the MCP edge the marker is read off the result, and a tool that does not declare it can
-    # pause is refused for returning one.
     async def go() -> list[Any]:
         await remove_every_surface_tool()
         async with instance.app.app_context(Manifest.model_validate(_manifest())):
@@ -435,6 +433,32 @@ def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_refused_over_the_mc
                     await client.call_tool("relay_strict_routed", data, raise_on_error=False),
                 ]
 
-    for name, result in zip(("relay_strict", "relay_strict_routed"), asyncio.run(go()), strict=True):
+    results = asyncio.run(go())
+    assert len(results) == 2
+    for result in results:
+        assert result.is_error is True
+        [text] = result.content
+        assert "'answer' is a required property" in text.text
+
+
+@pytest.mark.parametrize(
+    "data", _MARKER_SHAPED, ids=["suspended-marker-shape", "resume-buffered-marker-shape", "handed-off-marker-shape"]
+)
+def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_refused_over_the_mcp_edge(
+    data: dict[str, Any], preset_manager_restored: Any
+) -> None:
+    # On the MCP edge the marker is read off the result, and a tool that does not declare it can
+    # pause is refused for returning one.
+    async def go() -> list[Any]:
+        await remove_every_surface_tool()
+        async with instance.app.app_context(Manifest.model_validate(_manifest())):
+            await instance.app.preset_manager.register("relay_open", "relay_payload", {}, [], "d")
+            async with Client(instance.app._fast_mcp) as client:
+                return [
+                    await client.call_tool(name, {"payload": data}, raise_on_error=False)
+                    for name in ("relay_payload", "relay_open")
+                ]
+
+    for name, result in zip(("relay_payload", "relay_open"), asyncio.run(go()), strict=True):
         assert result.is_error is True
         assert [block.text for block in result.content] == [str(UndeclaredPauseError(name))]

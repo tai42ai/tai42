@@ -35,19 +35,18 @@ class PresetOutputError(Exception):
         self.preset = preset
 
 
-async def run_output_stage(stage: PresetOutputStage, value: Any, *, carries_secret: bool = False) -> Any:
+async def run_output_stage(stage: PresetOutputStage, value: Any) -> Any:
     """Apply ``stage`` to ``value``: the output map, then the output schema; return the result.
 
     A :class:`~tai42_contract.interactions.RunFailed` is the run's failure and is returned
-    untouched. A value that carries a secret (``carries_secret``, or a
-    :class:`~tai42_contract.secrets.SecretValue` inside it) is never mapped, and its schema
-    mismatch is reported without the value. Every refusal raises :class:`PresetOutputError`
-    with nothing chained. Without a map the input value is returned unchanged (a sealed secret
-    stays sealed).
+    untouched. A value that carries a secret (a :class:`~tai42_contract.secrets.SecretValue` inside
+    it) is never mapped, and its schema mismatch is reported without the value. Every refusal raises
+    :class:`PresetOutputError` with nothing chained. Without a map the input value is returned
+    unchanged (a sealed secret stays sealed).
     """
     if isinstance(value, RunFailed):
         return value
-    secret = carries_secret or contains_secrets(value)
+    secret = contains_secrets(value)
     if stage.output_map is not None:
         if secret:
             raise PresetOutputError(

@@ -424,8 +424,8 @@ class _BranchBindingMixin(_ToolBindingBase):
         A ``FunctionTool`` exposes its real ``fn`` directly. A ``PresetTool`` has no plain
         callable (its ``fn`` takes one opaque ``**kwargs`` and returns a ``ToolResult``), so a
         branch wraps its typed runner (:func:`transformed_tool_runner`): it presents the
-        preset's arguments and runs the preset itself, so a branch call gets what a call of the
-        preset gets. Anything else has no branchable body and raises loudly.
+        preset's arguments, runs the preset itself and returns the preset's return, so a branch wraps
+        it as it wraps a base's function. Anything else has no branchable body and raises loudly.
         """
         if isinstance(tool_obj, FunctionTool):
             return tool_obj.fn

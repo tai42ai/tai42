@@ -1,34 +1,69 @@
 """A door's own form of the tool call the ``run_tool`` seam dispatches for it.
 
-The seam gates, admits, scopes, authorizes and retries every dispatch, whichever door makes it; a
-door whose wire carries the call and its result in a form of its own — the MCP ``tools/call``
-edge, the client-tool handle an in-process agent invokes — hands the seam a :class:`DoorCall`:
-how the body is invoked once, whether its result is a park signal, and what the call answers of the
-result and records on the dispatch scope.
+The seam gates, admits, scopes, authorizes and retries every dispatch, whichever door makes it, and
+makes the run's value of the body's return once the attempts are over. What differs by door is a
+:class:`DoorCall`: the tool its call runs, how the body is invoked once, and what the door makes of
+the run for its caller — the in-process call's here (:class:`InProcessCall`), the MCP ``tools/call``
+edge's and the client-tool handle's with those doors.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
+from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.in_process_run import in_process_body
+
 if TYPE_CHECKING:
+    from fastmcp import FastMCP
+    from fastmcp.tools.base import Tool
+
     from tai42_skeleton.tools.dispatch_scope import DispatchScope
 
 
 class DoorCall(Protocol):
-    """One door's invocation of the tool body and its reading of the body's result."""
+    """One door's call of a tool and its reading of the run."""
 
-    async def invoke(self, arguments: dict[str, Any]) -> Any:
-        """Run the tool body once (one attempt) on the dispatched ``arguments``; its result in the door's form.
+    async def target(self, resolved: Tool | None) -> Tool:
+        """The tool this call runs, decided once; ``resolved`` is what the seam resolved its name to, if anything."""
+        ...
+
+    async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
+        """The return of one run of ``tool``'s body (one attempt) on the dispatched ``arguments``.
 
         ``arguments`` are the call's arguments as the seam dispatches them, any binding injection applied.
         """
         ...
 
-    def parked(self, result: Any) -> bool:
-        """Whether ``result`` is a park signal in the door's form."""
+    async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
+        """Make the door's own form of the run where it has one, refusing what it cannot carry, then record the run.
+
+        ``returned`` is the body's return and ``value`` the run's value made of it, what ``scope`` observes.
+        """
         ...
 
-    async def settle(self, scope: DispatchScope, result: Any) -> Any:
-        """Refuse a result the door cannot deliver, else record it on ``scope`` and return what the call answers."""
-        ...
+
+class InProcessCall:
+    """The in-process call of ``name``: the resolved tool's body, whose run's value is its answer as it is."""
+
+    def __init__(self, name: str, fastmcp: FastMCP) -> None:
+        """Bind the name the call dispatches and the server its body's context is of."""
+        self._name = name
+        self._fastmcp = fastmcp
+
+    async def target(self, resolved: Tool | None) -> Tool:
+        """``resolved``; a name that resolves to no tool raises :class:`UnknownToolError`."""
+        if resolved is None:
+            raise UnknownToolError(self._name)
+        return resolved
+
+    async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
+        """Run ``tool``'s in-process body once."""
+        return await in_process_body(self._name, tool, self._fastmcp)(arguments)
+
+    async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
+        """Record ``value``."""
+        scope.observe(value)
+
+
+__all__ = ["DoorCall", "InProcessCall"]

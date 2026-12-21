@@ -38,8 +38,8 @@ from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.binding import dispatch as dispatch_module
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.secret_reveal import note_secret_reveal
 
+from .._fakes.mcp_call import edge_call
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .._fakes.scripted_chat import answer, call
 from .._textless_errors import textless_errors
@@ -188,10 +188,9 @@ async def platform(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Platform]:
             )
 
         @app.tools.tool(force=True)
-        async def revealing() -> str:
-            """Answer a secret in the clear, as an edge that revealed it does."""
-            note_secret_reveal()
-            return "s3cr3t in the clear"
+        async def over_mcp(tool: str) -> Any:
+            """Call a tool as a client of the platform's own server."""
+            return (await edge_call(tool, {"given": 1})).structured_content
 
         yield served
 
@@ -457,10 +456,12 @@ async def test_a_live_argument_is_digested_by_its_text(platform: _Platform) -> N
     assert entry["arguments_digest"] == _digest({"given": "a live object"})
 
 
-async def test_a_result_an_edge_revealed_a_secret_in_is_recorded_as_the_placeholder(platform: _Platform) -> None:
-    await platform.app.tools.run_tool("relay", {"tool": "revealing"})
+async def test_a_nested_call_over_mcp_records_the_runs_value_its_secret_masked_where_the_client_reads_it(
+    platform: _Platform,
+) -> None:
+    assert await platform.app.tools.run_tool("over_mcp", {"tool": "take"}) == {"token": "0ther-s3cr3t"}
     [entry] = platform.calls
-    assert entry["result"] == "[secret]"
+    assert entry["result"] == {"token": "[secret]"}
 
 
 async def test_a_result_holding_a_nul_is_in_its_entry(platform: _Platform) -> None:

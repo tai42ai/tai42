@@ -489,14 +489,17 @@ async def _through_a_client_tool(input_schema: dict[str, Any], client: WireClien
 
 
 async def _through_a_preset(input_schema: dict[str, Any], client: WireClient, arguments: dict[str, Any]) -> Any:
-    # A preset forwards every argument its caller omits with the advertised default filled in.
+    # A preset forwards the arguments its caller gave.
     async with served(input_schema, client) as name:
         await app.preset_manager.register("probe_preset", name, {}, [], "d")
         return await app.tools.run_tool("probe_preset", arguments)
 
 
-_CALLER_DOORS = [*_DOORS, pytest.param(_through_a_client_tool, id="client-tool")]
-_EVERY_DOOR = [*_CALLER_DOORS, pytest.param(_through_a_preset, id="preset")]
+_EVERY_DOOR = [
+    *_DOORS,
+    pytest.param(_through_a_client_tool, id="client-tool"),
+    pytest.param(_through_a_preset, id="preset"),
+]
 
 
 @pytest.mark.usefixtures("preset_manager_restored")
@@ -568,7 +571,8 @@ def test_the_bound_tool_signature_leaves_an_authored_default_to_the_remote_tool(
     assert parameters["note"].default is UNSET
 
 
-@pytest.mark.parametrize("door", _CALLER_DOORS)
+@pytest.mark.usefixtures("preset_manager_restored")
+@pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_an_omitted_argument_with_an_authored_default_stays_off_the_wire(door: Any) -> None:
     client = WireClient(tool_result())
     asyncio.run(door(_FITTING_DEFAULTS, client, {"q": "a"}))
@@ -592,13 +596,6 @@ def test_a_value_its_constraint_refuses_is_refused_for_an_argument_with_an_autho
     assert client.sent == []
 
 
-@pytest.mark.usefixtures("preset_manager_restored")
-def test_a_preset_sends_the_authored_default_of_an_argument_its_caller_omits() -> None:
-    client = WireClient(tool_result())
-    asyncio.run(_through_a_preset(_FITTING_DEFAULTS, client, {"q": "a"}))
-    assert client.sent == [{"q": "a", "size": 3, "note": None}]
-
-
 # Authored defaults whose values validate into models: an object, an array of objects, and a
 # ``$ref``'d object.
 _OBJECT_DEFAULTS = {
@@ -620,18 +617,12 @@ _OBJECT_DEFAULTS = {
 _AT_THE_OBJECT_DEFAULTS = {"ob": {"x": 1}, "items": [{"x": 1}], "ref": {"k": "a"}}
 
 
-@pytest.mark.parametrize("door", _CALLER_DOORS)
+@pytest.mark.usefixtures("preset_manager_restored")
+@pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_an_omitted_argument_whose_authored_default_is_an_object_stays_off_the_wire(door: Any) -> None:
     client = WireClient(tool_result())
     asyncio.run(door(_OBJECT_DEFAULTS, client, {"q": "a"}))
     assert client.sent == [{"q": "a"}]
-
-
-@pytest.mark.usefixtures("preset_manager_restored")
-def test_a_preset_sends_the_object_default_of_an_argument_its_caller_omits() -> None:
-    client = WireClient(tool_result())
-    asyncio.run(_through_a_preset(_OBJECT_DEFAULTS, client, {"q": "a"}))
-    assert client.sent == [{"q": "a", **_AT_THE_OBJECT_DEFAULTS}]
 
 
 @pytest.mark.usefixtures("preset_manager_restored")

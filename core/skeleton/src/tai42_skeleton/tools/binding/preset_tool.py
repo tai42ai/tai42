@@ -38,16 +38,24 @@ class PresetTool(TransformedTool):
     async def base_arguments(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """``parent_tool``'s arguments for a call of the preset with ``arguments``, refusing what it does not present.
 
-        An argument the caller omits takes the default ``parameters`` advertises for it.
+        An argument the caller omits takes the default an authored schema gives it. A default of the parent's own stays
+        the parent's to apply, which a direct call leaves unvalidated and a value handed on would not be.
         """
-        refuse_unpresented_arguments(self, arguments)
-        given = dict(arguments)
-        for name, schema in self.parameters.get("properties", {}).items():
-            if name not in given and "default" in schema:
-                given[name] = copy.deepcopy(schema["default"])
+        _refuse_unpresented_arguments(self, arguments)
         if self.authored_arguments is not None:
+            given = dict(arguments)
+            for name, schema in self.parameters.get("properties", {}).items():
+                if name not in given and "default" in schema:
+                    given[name] = copy.deepcopy(schema["default"])
             return await self.authored_arguments(given)
-        return {**given, **{name: fixed_value_copy(hidden.default) for name, hidden in self.transform_args.items()}}
+        return {**arguments, **{name: fixed_value_copy(hidden.default) for name, hidden in self.transform_args.items()}}
+
+
+def base_tool_of(tool: Tool) -> Tool:
+    """The tool under every preset of ``tool``: ``tool`` itself where it is no preset."""
+    while isinstance(tool, PresetTool):
+        tool = tool.parent_tool
+    return tool
 
 
 def fixed_value_copy(value: Any) -> Any:
@@ -64,12 +72,12 @@ def fixed_value_copy(value: Any) -> Any:
     return copy.deepcopy(value)
 
 
-def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]) -> None:
-    """Refuse ``arguments`` a preset ``tool`` does not present, or that lack one it requires.
+def _refuse_unpresented_arguments(tool: PresetTool, arguments: Mapping[str, Any]) -> None:
+    """Refuse ``arguments`` the preset ``tool`` does not present, or that lack one it requires.
 
     A preset with an authored input schema validates its caller's object itself, so it is left to it.
     """
-    if not isinstance(tool, PresetTool) or tool.authored_input:
+    if tool.authored_input:
         return
     missing = [name for name in tool.parameters.get("required", []) if name not in arguments]
     unknown = [name for name in arguments if name not in tool.parameters.get("properties", {})]
@@ -79,4 +87,4 @@ def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]
         raise ToolArgumentsRefusedError(tool.name, "; ".join(refusals))
 
 
-__all__ = ["PresetTool", "fixed_value_copy", "refuse_unpresented_arguments"]
+__all__ = ["PresetTool", "base_tool_of", "fixed_value_copy"]

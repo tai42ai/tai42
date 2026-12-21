@@ -26,7 +26,7 @@ from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.context_bridge import bridge_context
-from tai42_skeleton.tools.run_value import tool_return_value
+from tai42_skeleton.tools.run_value import tool_run_value
 from tai42_skeleton.tools.stage_frames import stage_frame
 from tai42_skeleton.tools.tool_errors import staged_value
 
@@ -108,8 +108,9 @@ def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcess
             except ValidationError as exc:
                 raise arguments_refused(name, inspect.signature(safe_wrapper), arguments, exc) from exc
             if inspect.isawaitable(result):
-                return await result
-            return result
+                result = await result
+            # A generator is read here once, by the attempt whose body it is; every reader of the return sees its list.
+            return await FunctionTool._materialize_generator(result)
 
     return run_function
 
@@ -123,7 +124,7 @@ def _passes_the_stages(returned: Any) -> bool:
     return isinstance(returned, ParkSignal | RunEnd)
 
 
-async def run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
+async def _run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
     """``value``, the reduced return of ``tool``'s body, with the stage of each preset ``tool`` is made of applied.
 
     The innermost preset's stage is first. ``returned`` is the return ``value`` was reduced from, which says what no
@@ -141,9 +142,30 @@ async def run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
     return value
 
 
+def output_mapped(tool: Tool, returned: Any) -> bool:
+    """Whether an output map of a preset ``tool`` is made of made the answer a value of its own, not ``returned``'s."""
+    if _passes_the_stages(returned):
+        return False
+    while isinstance(tool, PresetTool):
+        if tool.stage is not None and tool.stage.output_map is not None:
+            return True
+        tool = tool.parent_tool
+    return False
+
+
 async def in_process_answer(name: str, tool: Tool, returned: Any) -> Any:
     """What a call of ``tool`` dispatched as ``name`` answers of its body's return: reduced once, then staged."""
-    return await run_preset_stages(tool, returned, tool_return_value(name, returned))
+    return await _run_preset_stages(tool, returned, tool_run_value(name, returned))
+
+
+async def preset_return(tool: PresetTool, returned: Any) -> Any:
+    """What the preset ``tool`` returns to an extension that wraps it, its body having returned ``returned``.
+
+    The body's return, as a wrapped base hands its own, once the preset's stages passed it; the mapped value where an
+    output map made one.
+    """
+    value = await in_process_answer(tool.name, tool, returned)
+    return value if output_mapped(tool, returned) else returned
 
 
 __all__ = [
@@ -151,5 +173,6 @@ __all__ = [
     "in_process_answer",
     "in_process_body",
     "offloading_plain_functions",
-    "run_preset_stages",
+    "output_mapped",
+    "preset_return",
 ]
