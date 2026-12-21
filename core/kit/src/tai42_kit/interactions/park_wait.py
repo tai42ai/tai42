@@ -69,6 +69,7 @@ __all__ = [
     "grow_waiters",
     "held_landing",
     "kill",
+    "leave_waited_runs",
 ]
 
 logger = logging.getLogger(__name__)
@@ -281,11 +282,12 @@ def _receivers_end(record: ResolutionRecord) -> Any:
     return RunEnd(run_delivery_id=None, result=record.value)
 
 
-async def _parked_again(index: ParkIndex, value: Any) -> None:
+async def _parked_again(index: ParkIndex, record: ResolutionRecord) -> None:
     """Make up the growth a re-park may have lost after its write, where the step it parked on still stands."""
-    if not isinstance(value, SuspendedInteraction):
+    parked_next = _parked_next(record)
+    if parked_next is None:
         return
-    entry = await index.read_entry(value.interaction_id)
+    entry = await index.read_entry(parked_next)
     if entry is None or index.tombstone_kind(entry) != "live":
         return
     thread_id, step = index.entry_coordinates(entry)
@@ -324,7 +326,7 @@ async def deliver_end(index: ParkIndex, record: ResolutionRecord, *, abandoned: 
         RuntimeError: No drive of the platform is around the call.
     """
     if record.resolution == "suspended":
-        await _parked_again(index, record.value)
+        await _parked_again(index, record)
         return record.value
     received = not drive_is_redelivered()
     routing = get_chained_resume()
@@ -500,7 +502,7 @@ async def give_up(key: str, failure: ParkGiveUpFailure) -> Any:
         barrier = await index.read_barrier(thread_id, step)
         if barrier is None:
             raise BarrierNotFoundError(thread_id, step)
-        await _leave_waited_runs(index, thread_id, step, barrier, failure.message, set())
+        await leave_waited_runs(index, thread_id, step, barrier, failure.message)
         value = await driver.give_up_step(lease, barrier, failure)
         record = await index.finalize(
             lease,
@@ -522,7 +524,7 @@ async def kill(key: str, reason: str, *, continuation_tool: str | None, run_deli
     ``continuation_tool`` is the continuation of a park id, ``None`` for a chained call's key. ``run_delivery_id`` is
     the run taken down, ``None`` where the step alone is ended.
 
-    A live step first leaves the runs it waits on (:func:`_leave_waited_runs`), then is ended by its driver and
+    A live step first leaves the runs it waits on (:func:`leave_waited_runs`), then is ended by its driver and
     recorded aborted; a step whose run parked again since is followed to the step it parked on next, ended so. Then
     each waiter the end did not reach is taken down by this same rule where it is of the run taken down, and told the
     end where it is not: that run goes on, and its own end goes to its own door. An aborted record stays, a suspended
@@ -553,6 +555,13 @@ async def _kill(
             raise ParkKillOwnerMissingError(key, f"its driver ({continuation_tool!r}) has not recorded this park yet")
         return
     driver, entry = owned
+    await _kill_entry(driver, key, entry, reason, run_delivery_id, seen)
+
+
+async def _kill_entry(
+    driver: ParkDriver, key: str, entry: Mapping[str, Any], reason: str, run_delivery_id: str | None, seen: set[str]
+) -> None:
+    """End the step of ``key``'s ``entry`` in ``driver``'s index, as :func:`kill` says."""
     index = driver.index
     kind = index.tombstone_kind(entry)
     if kind == "detached":
@@ -561,9 +570,10 @@ async def _kill(
         thread_id, step = index.tombstone_coordinates(entry)
         record = await index.read_resolution(thread_id, step)
         if record is not None and record.resolution == "suspended":
-            parked_next = _parked_next(record)
-            if parked_next is not None and parked_next not in seen:
-                await _kill(parked_next, reason, continuation_tool, run_delivery_id, seen)
+            now = await _where_run_stands(index, record)
+            if now is not None and now[0] not in seen:
+                seen.add(now[0])
+                await _kill_entry(driver, *now, reason, run_delivery_id, seen)
             return
         if record is not None:
             await _end_waiting(index, record, reason, run_delivery_id, seen)
@@ -594,7 +604,7 @@ async def _abort_live_step(
         barrier = await index.read_barrier(thread_id, step)
         if barrier is None:
             raise ParkKillNotReadyError(key, "its step's barrier is gone while its entry is live")
-        await _leave_waited_runs(index, thread_id, step, barrier, reason, seen)
+        await leave_waited_runs(index, thread_id, step, barrier, reason, seen=seen)
         value = await driver.end_step(lease, barrier, reason)
         return await index.finalize(
             lease,
@@ -607,14 +617,19 @@ async def _abort_live_step(
         await lease.close()
 
 
-async def _leave_waited_runs(
-    index: ParkIndex, thread_id: str, step: str, barrier: Barrier, reason: str, seen: set[str]
+async def leave_waited_runs(
+    index: ParkIndex, thread_id: str, step: str, barrier: Barrier, reason: str, *, seen: set[str] | None = None
 ) -> None:
     """Take the step being ended, of ``barrier``, off each run it still waits on, and end those with no waiter left.
 
-    Each run ended so leaves the runs it waits on by this same rule; one of a circle, that this walk is ending already,
-    is ended once. The outermost run of a tree goes on: its door still waits for its end.
+    Called by whoever ends the step, under its lease and before the step's end is recorded. Each run ended so leaves the
+    runs it waits on by this same rule; one of a circle, that this walk is ending already, is ended once (``seen``: the
+    keys of the steps the walk has reached). The outermost run of a tree goes on: its door still waits for its end.
+
+    Raises:
+        DriveInProgressError: Another worker drives a run left with nobody, and that one's driver was asked to stop.
     """
+    seen = set() if seen is None else seen
     walked = _ending.set(_ending.get() | {index.barrier_key(thread_id, step)})
     try:
         for key in filter(is_chained_park_key, barrier.open_members()):
@@ -637,32 +652,37 @@ async def _taken_off(key: str) -> WaitedStep | None:
     waited = await waited_step(key)
     if waited is None:
         return None
-    left = await waited.index.remove_waiter(waited.thread_id, waited.step, key)
+    index = waited.index
+    left = await index.remove_waiter(waited.thread_id, waited.step, key)
     if left is None:
-        waited = await _step_parked_on_now(waited)
-        if waited is None:
+        record = await index.read_resolution(waited.thread_id, waited.step)
+        now = None if record is None else await _where_run_stands(index, record)
+        if now is None or index.tombstone_kind(now[1]) != "live":
             return None
-        left = await waited.index.remove_waiter(waited.thread_id, waited.step, key)
+        waited = WaitedStep(index, *index.entry_coordinates(now[1]))
+        left = await index.remove_waiter(waited.thread_id, waited.step, key)
     return waited if left == 0 else None
 
 
-async def _step_parked_on_now(ended: WaitedStep) -> WaitedStep | None:
-    """The live step the run of the step ``ended`` parked on after it, through each re-park; ``None`` where none."""
-    index, at = ended.index, (ended.thread_id, ended.step)
-    passed: set[tuple[str, str]] = set()
-    while at not in passed:
-        passed.add(at)
-        record = await index.read_resolution(*at)
-        parked_next = None if record is None else _parked_next(record)
-        entry = None if parked_next is None else await index.read_entry(parked_next)
+async def _where_run_stands(index: ParkIndex, record: ResolutionRecord) -> tuple[str, Mapping[str, Any]] | None:
+    """Where the run of the step ended ``record`` stands now, through every re-park; each step is read once.
+
+    The id and entry of the first step it parked on that did not end ``suspended`` in its turn; ``None`` for a record
+    of any other end, or where a re-park's entry is gone.
+    """
+    passed: set[str] = set()
+    parked_next = _parked_next(record)
+    while parked_next is not None and parked_next not in passed:
+        passed.add(parked_next)
+        entry = await index.read_entry(parked_next)
         if entry is None:
             return None
-        kind = index.tombstone_kind(entry)
-        if kind == "live":
-            return WaitedStep(index, *index.entry_coordinates(entry))
-        if kind != "resolved":
-            return None
-        at = index.tombstone_coordinates(entry)
+        if index.tombstone_kind(entry) != "resolved":
+            return parked_next, entry
+        resolved = await index.read_resolution(*index.tombstone_coordinates(entry))
+        if resolved is None or resolved.resolution != "suspended":
+            return parked_next, entry
+        parked_next = _parked_next(resolved)
     return None
 
 

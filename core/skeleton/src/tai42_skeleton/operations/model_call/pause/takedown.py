@@ -25,6 +25,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 from tai42_contract.interactions import RunFailed
 from tai42_kit.interactions.park_adoption import is_chained_park_key
 from tai42_kit.interactions.park_index import Barrier, DriveInProgressError, DriveLease
+from tai42_kit.interactions.park_wait import leave_waited_runs
 from tai42_kit.llm.thread_write import write_thread_messages
 
 from tai42_skeleton.interactions.parked_runs import withdraw_left_question
@@ -150,8 +151,10 @@ async def _withdraw(questions: Iterable[str]) -> None:
 async def _end_left_step(paused: PausedStep) -> None:
     """End the step a drive indexed and left; one never indexed, ended or held by another is passed over.
 
-    The step's lease holder ends a step held by another. Any other failure is logged as an error and the end it follows
-    stands: that end is landed before, and the step stays indexed for the next call on its thread, which ends it.
+    The step's lease holder ends a step held by another. One beside which a run it alone waited on is driven stays
+    indexed, that drive asked to stop, for the next call on its thread. Any other failure is logged as an error and the
+    end it follows stands: that end is landed before, and the step stays indexed for the next call on its thread, which
+    ends it.
     """
     index = pause_index()
     try:
@@ -203,13 +206,20 @@ async def end_step(lease: DriveLease, barrier: Barrier, cause: str, *, entry: Ma
 async def abort_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> None:
     """End the one step ``lease`` holds as a takedown, with no run told: its thread written, the step aborted.
 
-    What its thread held marked beyond the step is taken down after. ``entry`` is an entry of the step, by which a
+    The step first leaves the runs it waits on, as every step the kit ends does; a run left with nobody waiting on it
+    ends. What its thread held marked beyond the step is taken down after. ``entry`` is an entry of the step, by which a
     thread minted for the run is marked finished; ``None`` where none is left.
+
+    Raises:
+        PauseBarrierNotFoundError: The step's barrier is gone.
+        DriveInProgressError: Another worker drives a run the step alone waited on, and that one's driver was asked to
+            stop; the step stands.
     """
     index = pause_index()
     barrier = await index.read_barrier(lease.thread_id, lease.step)
     if barrier is None:
         raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
+    await leave_waited_runs(index, lease.thread_id, lease.step, barrier, cause)
     left = await write_member_ends(lease.thread_id, barrier, cause)
     ended = aborted_outcome(cause)
     await index.finalize(

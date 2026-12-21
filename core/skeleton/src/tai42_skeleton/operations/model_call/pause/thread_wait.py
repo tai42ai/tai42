@@ -40,7 +40,10 @@ _READ_INTERVAL_SECONDS: Final = 1.0
 
 
 async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> None:
-    """End a step the platform holds nothing of under its lease; nothing while a drive holds it or where it ended."""
+    """End a step the platform holds nothing of under its lease; nothing where it ended.
+
+    Nothing either while a drive holds it, or a run it alone waited on: the step is then read again.
+    """
     index = pause_index()
     lease = index.claim(thread_key, step)
     try:
@@ -50,6 +53,8 @@ async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> No
     try:
         if await index.read_barrier(thread_key, step) is not None:
             await abort_step(lease, UNHELD_STEP_CAUSE, entry=entry)
+    except DriveInProgressError:
+        return
     finally:
         await lease.close()
 
