@@ -226,7 +226,7 @@ def _unbound_kind(node: Any, *, as_variant: bool) -> str | None:
     return "a schema without a type" if as_variant else "schema without a type"
 
 
-def _untiered_top_level(name: str, kind: object) -> InvalidResponseFormatError:
+def _untiered_top_level(name: str, kind: str) -> InvalidResponseFormatError:
     return InvalidResponseFormatError(
         f"response_format {name!r}: the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
         f"got a top-level {kind}"

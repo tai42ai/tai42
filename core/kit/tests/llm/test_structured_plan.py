@@ -591,6 +591,7 @@ def test_a_top_level_anyof_is_presented_as_a_oneof_fan_out_with_variant_names() 
     [
         ({"title": "List", "type": "array", "items": {"type": "string"}}, "array"),
         ({"title": "Scalar", "type": "string"}, "string"),
+        ({"title": "Choice", "enum": ["x", "y"]}, "schema without a type"),
     ],
 )
 def test_a_non_object_top_level_is_refused_at_plan_time(schema: dict[str, Any], kind: str) -> None:

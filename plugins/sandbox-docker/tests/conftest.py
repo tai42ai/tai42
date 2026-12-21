@@ -26,7 +26,7 @@ import fakeredis
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk
-from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.loop_bound_testing import loop_resources_released
 from tai42_kit.sandbox import put_reach_in_force
 from tai42_kit.sandbox.conformance_harness import ledger_on, tar_of, with_permissive_policy
 from tai42_kit.sandbox.disk_marker import marker_read_command, marker_write_command
@@ -55,10 +55,9 @@ def open_reach() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-async def released_loop() -> AsyncIterator[None]:
+def every_test_releases_its_loop(request: pytest.FixtureRequest) -> None:
     """Every test's loop ends with what the kit keeps for it released, the engine filters' event streams among it."""
-    yield
-    await release_loop_bound_resources()
+    request.getfixturevalue("loop_resources_released")
 
 
 # -- The recording stub app ------------------------------------------------------
@@ -1191,3 +1190,6 @@ def container_session(
         container=container,
         home_path="/home/user",
     )
+
+
+__all__ = ["loop_resources_released"]
