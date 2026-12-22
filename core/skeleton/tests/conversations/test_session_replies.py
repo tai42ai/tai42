@@ -15,8 +15,11 @@ from tai42_skeleton.conversations import session_replies as session_replies_modu
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, send_session_reply
+from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
+from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.sessions.address_reply import SessionReply
 
+from .._fakes.hooks_manager import RecordingHooksManager
 from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, create_record
 from .thread_records import (
     ADDRESS,
@@ -327,7 +330,9 @@ async def test_a_reply_program_s_null_sends_nothing_and_its_record_names_no_turn
     assert channel.sends == []
 
 
-async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sender_reading_the_error_line(monkeypatch):
+async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sender_reading_the_error_line(
+    monkeypatch, caplog
+):
     channel = FakeChannel()
     _wire(monkeypatch, _programmed(".text | error"), channel)
 
@@ -343,6 +348,7 @@ async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sende
     assert [sent.message for sent in channel.sends] == [
         "Sorry, something went wrong handling your message. Please try again."
     ]
+    assert not any("owes the participant no line" in logged.getMessage() for logged in caplog.records)
 
 
 @pytest.mark.parametrize(
@@ -352,9 +358,11 @@ async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sende
         pytest.param({"inbound_kind": "event", "turn_message_id": "e-1"}, id="an event"),
     ],
 )
-async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_nothing_and_keeps_the_error(
+async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_nothing_and_is_logged_with_its_record(
     monkeypatch, caplog, opened_by
 ):
+    hooks = RecordingHooksManager()
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     channel = FakeChannel()
     _wire(monkeypatch, _programmed(".text | error"), channel)
 
@@ -368,7 +376,14 @@ async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_not
     assert (record.delivery_status, record.answer_status, record.answer) == (DeliveryStatus.SILENT, "error", None)
     assert record.error is not None
     assert record.error.startswith("reply_expr error:")
-    assert any("mapping the run's reply for route 'line' failed" in logged.getMessage() for logged in caplog.records)
+    mapping, shape, unsent = [logged.getMessage() for logged in caplog.records if logged.levelno == logging.ERROR]
+    assert mapping == "conversations: mapping the run's reply for route 'line' failed"
+    assert shape.startswith("conversations: the run's result that failed to map for route 'line' had shape:")
+    assert unsent == (
+        "conversations: session reply session-s1-7 on route 'line' failed and owes the participant no line; nothing "
+        f"is sent to them and the record carries the error: {record.error}"
+    )
+    assert TURN_FAILED_EVENT_TOPIC not in [event.topic for event in hooks.events]
 
 
 class _ReplyCosts:

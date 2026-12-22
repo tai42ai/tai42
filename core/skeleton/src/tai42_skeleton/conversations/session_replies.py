@@ -12,9 +12,9 @@ builds a text's parts from ``{text, structured?}`` as it builds them from a tool
 from the route's record of the message with the session's read of its thread as of the reply: its null makes the reply
 silence, a record that names no turn, and its failure the reply's failed record, the sender reading the route's error
 line. A turn no participant sent — a structured event's, whose reply carries the event's kind, or one the session's
-engine opened — is answered by no catalogue line: none is owed it, its reply's failure sends none and a part the
-channel refuses earns no notice. A linked person's key goes where the person last wrote from on the route. A route
-that no longer exists carries no reply: the reply is logged at ERROR and nothing is sent.
+engine opened — is answered by no catalogue line: none is owed it, its reply's failure sends none and is
+logged at ERROR, and a part the channel refuses earns no notice. A linked person's key goes where the person last wrote
+from on the route. A route that no longer exists carries no reply: the reply is logged at ERROR and nothing is sent.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import Bas
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.conversations.turn.answer_media import write_answer
+from tai42_skeleton.conversations.turn.failed_turn import log_failure_without_line
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -137,7 +138,8 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
     async def create(minted: ConversationRecord) -> None:
         await manager.records.create_record(minted, route=route, refresh_mode=True)
 
-    await write_answer(record, route, create, principal=route_turn_principal(route))
+    written = await write_answer(record, route, create, principal=route_turn_principal(route))
+    log_failure_without_line(written, failed=f"session reply {reply.reply_id}")
     return True
 
 

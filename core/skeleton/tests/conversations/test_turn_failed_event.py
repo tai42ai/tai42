@@ -86,7 +86,9 @@ async def test_a_failed_message_turn_emits_the_event_once(conversations_env, mon
     ]
 
 
-async def test_a_failed_event_turn_emits_the_event_once(conversations_env, monkeypatch):
+async def test_a_failed_event_turn_is_logged_with_its_record_and_emits_the_event_once(
+    conversations_env, monkeypatch, caplog
+):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
@@ -102,6 +104,12 @@ async def test_a_failed_event_turn_emits_the_event_once(conversations_env, monke
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert channel.sends == []
+    assert [
+        logged.getMessage() for logged in caplog.records if "owes the participant no line" in logged.getMessage()
+    ] == [
+        f"conversations: the event turn {result.message_id} on route 'tool-line' failed and owes the participant no "
+        f"line; nothing is sent to them and the record carries the error: {record.error}"
+    ]
     assert hooks.turn_failed() == [
         {
             "message_id": result.message_id,

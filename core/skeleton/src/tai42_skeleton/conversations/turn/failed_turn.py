@@ -6,6 +6,9 @@ and each calls :func:`announce_failed_turn` once that write has landed, so nothi
 outcome that was not stored. The transition and the re-drive are guarded and return before the
 call when they lose their guard; the mint dedupes by a read before its write, so two deliveries
 racing one completion id can each write and announce.
+
+A session's failed reply is no failed turn: it is never announced, and only the ERROR log of a failure
+that sends no line (:func:`log_failure_without_line`) speaks of it, once its record is written.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from tai42_skeleton.hooks.platform_events import emit_platform_event
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
-__all__ = ["TURN_FAILED_EVENT_TOPIC", "announce_failed_turn"]
+__all__ = ["TURN_FAILED_EVENT_TOPIC", "announce_failed_turn", "log_failure_without_line"]
 
 # The platform-event topic emitted once for every failed conversation turn, message and event
 # alike, whether or not the participant is sent a line. Core states the fact; a deployment wires a
@@ -29,22 +32,31 @@ TURN_FAILED_EVENT_TOPIC = "conversations_turn_failed"
 async def announce_failed_turn(record: ConversationRecord) -> None:
     """Log and event ``record`` when its stored outcome is a failed turn; a no-op for any other outcome.
 
-    A failure that sends the participant no line reaches no one through the conversation, so it is
-    logged at ERROR with its detail here; a failure that delivers a line was logged where it
-    happened. Every failure, either way, emits :data:`TURN_FAILED_EVENT_TOPIC` once.
+    The log is :func:`log_failure_without_line`'s; every failure, whether or not it delivers a line,
+    emits :data:`TURN_FAILED_EVENT_TOPIC` once.
     """
     if record.answer_status != "error":
         return
-    if record.answer is None:
-        logger.error(
-            "conversations: the %s turn %s on route %r failed and owes the participant no line; nothing is "
-            "sent to them and the record carries the error: %s",
-            record.inbound_kind,
-            record.message_id,
-            record.route_name,
-            record.error,
-        )
+    log_failure_without_line(record, failed=f"the {record.inbound_kind} turn {record.message_id}")
     await _emit_turn_failed(record)
+
+
+def log_failure_without_line(record: ConversationRecord, *, failed: str) -> None:
+    """Log ``record`` at ERROR when its stored outcome is a failure that sends no line; a no-op for any other outcome.
+
+    Such a failure reaches no one through the conversation, so it is logged with its record, its route
+    and its detail; a failure that delivers a line was logged where it happened. ``failed`` names what
+    the record is the failure of, its id included.
+    """
+    if record.answer_status != "error" or record.answer is not None:
+        return
+    logger.error(
+        "conversations: %s on route %r failed and owes the participant no line; nothing is sent to them and the "
+        "record carries the error: %s",
+        failed,
+        record.route_name,
+        record.error,
+    )
 
 
 async def _emit_turn_failed(record: ConversationRecord) -> None:
