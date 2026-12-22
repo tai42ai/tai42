@@ -14,13 +14,6 @@
       "package-name": "tai42-contract",
       "component": "tai42-contract",
       "skip-changelog": true,
-      "extra-files": [
-        {
-          "type": "json",
-          "path": "src/tai42_contract/schemas/contract-schema.json",
-          "jsonpath": "$.contract_version"
-        }
-      ],
       "exclude-paths": [
         "core/contract/tests"
       ]
@@ -45,13 +38,6 @@
       "package-name": "tai42-skeleton",
       "component": "tai42-skeleton",
       "skip-changelog": true,
-      "extra-files": [
-        {
-          "type": "json",
-          "path": "src/tai42_skeleton/schemas/openapi.json",
-          "jsonpath": "$.info.version"
-        }
-      ],
       "exclude-paths": [
         "core/skeleton/tests",
         "core/skeleton/examples"

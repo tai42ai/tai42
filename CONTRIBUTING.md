@@ -131,7 +131,8 @@ The release PR keeps them current: release-please's `python-workspace` plugin
 (`scripts/release-please/python-workspace.js`) asks `range_sync.py --query`
 which members the release's versions move ranges for and adds a patch release
 of each one to the same PR, with the moved ranges in its notes; the PR's
-follow-up commit runs `range_sync.py` and `uv lock`. CI runs
+follow-up commit runs `range_sync.py` and `uv lock`, and writes `openapi.json`
+and `contract-schema.json` at the new versions. CI runs
 `range_sync.py --check` on every change, and the release workflow runs it before
 building, so no package publishes a range that differs from the one its
 siblings derive. Before that follow-up commit writes the ranges,
