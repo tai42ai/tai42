@@ -129,10 +129,10 @@ class _StoreAnswerWrites(_StoreWritesBase):
 
         Returns ``True`` when this call claimed the answer, ``False`` when the
         interaction was missing or already answered (a lost duplicate race) —
-        in which case nothing is written and no caller is woken. An answer holding a
-        non-finite float, which JSON cannot carry, raises
-        :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` before anything is
-        written.
+        in which case nothing is written and no caller is woken. An answer whose
+        JSON the store cannot hold and read back (a non-finite float in it, or a value nested too
+        deep) raises :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError` before anything
+        is written.
         """
         if ticket is not None and ticket_ttl is None:
             raise ValueError("record_answer(): ticket given without ticket_ttl")
@@ -182,9 +182,9 @@ class _StoreAnswerWrites(_StoreWritesBase):
         withdrawn ask has no answer.
 
         Returns ``True`` when this call withdrew the ask, ``False`` when it was missing or already
-        resolved — nothing is written then. A response holding a non-finite float, which JSON
-        cannot carry, raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`
-        before anything is written.
+        resolved — nothing is written then. A response whose JSON the store cannot hold and
+        read back (a non-finite float in it, or a value nested too deep) raises
+        :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError` before anything is written.
         """
         if not cause.strip():
             raise ValueError("record_withdrawal(): a withdrawal names its cause")

@@ -17,7 +17,11 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
 
-class NonFiniteNumberError(ValueError):
+class UnstorableJsonError(ValueError):
+    """A value has no JSON a store can hold and read back."""
+
+
+class NonFiniteNumberError(UnstorableJsonError):
     """A value to render as JSON holds a NaN or an infinity, which JSON cannot carry."""
 
 

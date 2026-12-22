@@ -40,7 +40,7 @@ from .records import (
     SettleRetryDrop,
     WaitingOutcome,
 )
-from .serde import as_str
+from .serde import as_str, response_json
 from .settle_dues import _StoreSettleDues
 from .waiter_doors import _StoreWaiterDoors
 from .writes import AskWithdrawnError, PruneResult, _StoreWrites
@@ -93,6 +93,7 @@ __all__ = [
     "SettleRetryDrop",
     "WaitingOutcome",
     "as_str",
+    "response_json",
     "scripts",
     "ttl",
 ]

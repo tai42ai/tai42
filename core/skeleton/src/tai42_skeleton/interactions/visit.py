@@ -82,11 +82,11 @@ from tai42_skeleton.interactions.reaction import (
     enforce_submitted_check,
 )
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
-from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore, response_json
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError, refuse_non_finite_floats
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -224,8 +224,8 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
 
     Every entry exists (the id guard already ran). A ``to="user"`` id, a payload on a
     ``finished``/``failed`` entry, resume items spanning two steps/runs, a payload the ask's
-    declared answer format rejects, or an answer holding a non-finite float (which its stored JSON
-    cannot carry) each raise here BEFORE anything is cancelled or resumed.
+    declared answer format rejects, or an answer the store cannot hold and read back each raise here
+    BEFORE anything is cancelled or resumed.
 
     Returns the EFFECTIVE answer per resume id — what ``check_answer`` returns for the ask's
     format (identical to the raw payload for every format but FORM, whose conditionally-hidden
@@ -258,8 +258,8 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
             item.payload,
         )
         try:
-            refuse_non_finite_floats(answer, f"the answer of interaction {item.id!r}")
-        except NonFiniteNumberError as exc:
+            response_json(_caller_response(item.id, answer))
+        except UnstorableJsonError as exc:
             raise AnswerMismatchError(str(exc)) from exc
         effective_answers[item.id] = answer
     if len(steps) > 1:
@@ -267,6 +267,13 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
             "multi_run", "resume items must belong to ONE step of ONE held run (same group_id and asked_by)"
         )
     return effective_answers
+
+
+def _caller_response(interaction_id: str, answer: Any) -> InteractionResponse:
+    """The response a caller's resume of ``interaction_id`` with ``answer`` records."""
+    return InteractionResponse(
+        interaction_id=interaction_id, answer=answer, answered_by=CALLER_RESUMED_BY, answered_at=_now()
+    )
 
 
 async def _enforce_resume_submitted(
@@ -416,12 +423,7 @@ async def _resume_one(
         if state is None:
             raise ParkedEntryGoneError(f"interaction {item.id!r} vanished before its resume claim")
         request = state.request
-        response = InteractionResponse(
-            interaction_id=item.id,
-            answer=answer,
-            answered_by=CALLER_RESUMED_BY,
-            answered_at=_now(),
-        )
+        response = _caller_response(item.id, answer)
         due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
         if on_act is not None:
             await on_act(VisitAct(action="resume", interaction_ids=(item.id,), phase="before"))
