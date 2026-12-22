@@ -51,6 +51,13 @@ time.sleep(600)
 
 _EXITS_ON_A_BIND_ERROR = "print('[Errno 98] address already in use')"
 
+_EXITS_FOR_ITS_OWN_REASON_AFTER_ONE_BIND_ERROR = """
+import pathlib
+refused = pathlib.Path("refused")
+print("missing secret" if refused.exists() else "[Errno 98] address already in use")
+refused.touch()
+"""
+
 type Serve = Callable[[str, int], TaiStack]
 
 
@@ -120,6 +127,21 @@ def test_a_bind_error_on_a_port_nothing_holds_names_no_holder(serve: Serve) -> N
         port_ownership.ensure_own_ports(stack)
 
     assert str(refused.value).endswith(f"port {stack.app_ports[0]} refused its bind and nothing listens on it now")
+
+
+def test_a_bind_error_of_an_earlier_life_is_not_the_current_one_s(
+    serve: Serve, caplog: pytest.LogCaptureFixture
+) -> None:
+    stack = serve(_EXITS_FOR_ITS_OWN_REASON_AFTER_ONE_BIND_ERROR, 0)
+
+    with caplog.at_level(logging.WARNING, logger=port_ownership.__name__):
+        port_ownership.ensure_own_ports(stack)
+
+    assert caplog.text.count("re-allocating and respawning") == 1
+    assert stack.procs["serve"].log_path.read_text().splitlines() == [
+        "[Errno 98] address already in use",
+        "missing secret",
+    ]
 
 
 def test_only_the_pids_outside_the_process_s_session_are_called_foreign(

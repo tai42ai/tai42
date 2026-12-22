@@ -158,7 +158,7 @@ def _exited_on_bind_error(handle: ProcessHandle) -> bool:
     """Whether an exited child's output shows it failed to BIND its port (``EADDRINUSE``)
     — the only early exit the port heal owns; every other exit is the child's own boot
     failure, which readiness surfaces unchanged."""
-    tail = handle.log_tail().lower()
+    tail = handle.life_log_tail().lower()
     return "address already in use" in tail or "[errno 98]" in tail
 
 
