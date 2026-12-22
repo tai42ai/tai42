@@ -482,7 +482,7 @@ class _PgCursor:
             if "<>" in norm:
                 (public,) = params
                 matched = [r for r in matched if r["scope_id"] != public]
-            if "ORDER BY url" in norm:
+            if norm.endswith("ORDER BY url"):
                 matched = sorted(matched, key=lambda r: r["url"])
             self._all = [(r["url"], r["scope_id"]) for r in matched]
         elif norm.startswith("SELECT url FROM access_control_routes WHERE scope_id"):
@@ -490,7 +490,7 @@ class _PgCursor:
             # Emulate the real query's ORDER BY faithfully: sort only when the SQL
             # asks for it, so a dropped ORDER BY surfaces instead of being masked.
             matched = [r for r in pg.routes if r["scope_id"] == scope_id]
-            if "ORDER BY url" in norm:
+            if norm.endswith("ORDER BY url"):
                 matched = sorted(matched, key=lambda r: r["url"])
             self._all = [(r["url"],) for r in matched]
         elif norm.startswith("SELECT url, pattern FROM access_control_routes"):
