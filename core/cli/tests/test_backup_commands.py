@@ -74,6 +74,25 @@ def test_backup_export_keeps_a_section_errors_line_breaks_and_tabs_on_stderr(mon
     )
 
 
+@pytest.mark.parametrize(
+    ("terminal", "end", "stdout_end"),
+    [(True, "", "\n"), (True, "\n", "\n"), (False, "", "")],
+    ids=["a terminal", "a terminal, the document's own line break", "redirected"],
+)
+def test_backup_export_starts_the_errors_on_their_own_line_of_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, terminal: bool, end: str, stdout_end: str
+) -> None:
+    body = '{"sections": {}, "errors": {"templates": "store down"}}'
+    monkeypatch.setattr("tai42_cli.commands.backup._stdout_is_terminal", lambda: terminal)
+    result = run_cli(
+        monkeypatch,
+        lambda r: httpx.Response(200, content=(body + end).encode()),
+        ["backup", "export", "--section", "templates"],
+    )
+    assert result.stdout == body + stdout_end
+    assert result.stderr == "backup section 'templates' failed to export: store down\n"
+
+
 def test_backup_export_error_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return error_response("unknown section(s): bogus", 400)
