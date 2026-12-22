@@ -394,7 +394,7 @@
         "type": "object"
       },
       "AgentTemplateEntry": {
-        "description": "One template of the one list: its name, its kind and its newest version, with its ownership fields.",
+        "description": "One template of the one list: its name, its kind and its active version, with its ownership fields.",
         "properties": {
           "enabled": {
             "title": "Enabled",
@@ -27815,7 +27815,7 @@
     },
     "/api/agents": {
       "get": {
-        "description": "The agent templates in the caller's reach, each with its kind, newest version and ownership fields.",
+        "description": "The agent templates in the caller's reach, each with its kind, active version and ownership fields.",
         "operationId": "get_api_agents",
         "responses": {
           "200": {

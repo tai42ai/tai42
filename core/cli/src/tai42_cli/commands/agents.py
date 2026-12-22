@@ -80,8 +80,8 @@ def list_agents(ctx: typer.Context) -> None:
     if ctx_obj.json_output:
         print_json(data)
         return
-    rows = [{**row, "newest_version": row["version"]} for row in data["items"]]
-    print_records(rows, ["name", "kind", "newest_version", "owner", "visibility", "enabled"], json_output=False)
+    rows = [{**row, "active_version": row["version"]} for row in data["items"]]
+    print_records(rows, ["name", "kind", "active_version", "owner", "visibility", "enabled"], json_output=False)
 
 
 @app.command("get")

@@ -10,7 +10,7 @@ from tai42_contract.sessions import AgentTemplateBody, TemplateTools
 
 
 class AgentTemplateEntry(BaseModel):
-    """One template of the one list: its name, its kind and its newest version, with its ownership fields."""
+    """One template of the one list: its name, its kind and its active version, with its ownership fields."""
 
     name: str
     kind: str

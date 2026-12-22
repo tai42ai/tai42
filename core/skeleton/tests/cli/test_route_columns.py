@@ -216,7 +216,7 @@ class _PrintedTable(NamedTuple):
 
 
 _PRINTED_TABLES = {
-    "agents.py::list_agents": _PrintedTable(("items",), {"newest_version": ("version",)}),
+    "agents.py::list_agents": _PrintedTable(("items",), {"active_version": ("version",)}),
     "fleet.py::list_workers": _PrintedTable(
         ("workers",),
         {

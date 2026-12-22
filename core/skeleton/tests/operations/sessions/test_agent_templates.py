@@ -842,14 +842,14 @@ def test_the_one_list_is_the_callers_reach_with_each_entry_s_fields() -> None:
     _in_app(body)
 
 
-def test_the_one_list_names_the_newest_version_and_its_kind_after_a_rollback() -> None:
+def test_the_one_list_names_the_active_version_and_its_kind_after_a_rollback() -> None:
     async def body() -> None:
         kind_registry.register_agent_kind(NeutralKind("other"), kind_item("other"))
         await _create("alice", "assistant")
         await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields(kind="other")))
         await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
         (row,) = (await _as("alice", template_reads.list_agents))["items"]
-        assert (row["version"], row["kind"]) == (2, "other")
+        assert (row["version"], row["kind"]) == (1, "neutral")
 
     _in_app(body)
 

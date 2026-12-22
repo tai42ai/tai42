@@ -1,4 +1,4 @@
-"""The versioned store's population reads on real Postgres: active, newest and every version, and the owned count.
+"""The versioned store's population reads on real Postgres: active and every version, and the owned count.
 
 There is no fake here. These need a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
 ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Selected without them, they fail.
@@ -57,15 +57,6 @@ async def test_each_active_document_reads_its_active_version_and_body(real_store
     try:
         await _seed(store, kind)
         assert await store.list_active_version_and_body(kind) == {"a": (1, {"gen": 1}), "b": (2, {"gen": 2})}
-    finally:
-        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = %s", (f"{kind}_other",))
-
-
-async def test_each_active_document_reads_its_newest_version_and_body(real_store) -> None:
-    store, kind = real_store
-    try:
-        await _seed(store, kind)
-        assert await store.list_newest_version_and_body(kind) == {"a": (1, {"gen": 1}), "b": (3, {"gen": 3})}
     finally:
         await execute_store_sql("DELETE FROM versioned_documents WHERE kind = %s", (f"{kind}_other",))
 
