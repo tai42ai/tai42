@@ -19,6 +19,7 @@ from tai42_contract.sessions import SessionInput, SessionRecord, SessionState
 from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.limits import effective_limits
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import (
     InputAccepted,
@@ -28,7 +29,10 @@ from tai42_skeleton.operations.response_models.sessions import (
     StopAccepted,
 )
 from tai42_skeleton.operations.sessions.input_seam import InputDoorNotHeldError, deliver_input, ended_refusal
-from tai42_skeleton.operations.sessions.session_open import refuse_beyond_calling_session
+from tai42_skeleton.operations.sessions.session_open import (
+    refuse_beyond_calling_session,
+    refuse_environment_beyond_reach,
+)
 from tai42_skeleton.operations.sessions.session_views import (
     caller,
     not_yours,
@@ -245,6 +249,8 @@ async def move_session_version(session_id: str, version: int | None = None) -> d
     target = await template_at(record.agent, version)
     await reached_build_sources(target)
     await refuse_beyond_calling_session(target)
+    limits = await effective_limits(caller())
+    refuse_environment_beyond_reach(target, limits.values.environment_reach)
     return await session_view(await _command(session_id, "agent_version", {"version": version}))
 
 

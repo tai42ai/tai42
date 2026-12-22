@@ -42,11 +42,11 @@ from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, EffectiveLimits,
 from tai42_skeleton.operations.limits.usage import usage_of
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.sessions import template_ownership as ownership_ops
-from tai42_skeleton.operations.sessions import template_reads, template_writes
+from tai42_skeleton.operations.sessions import template_reads, template_validation, template_writes
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
-from tai42_skeleton.sessions import environment_reach, kind_registry
+from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.ownership import FILE_FEATURE, StoredFileOwnership
 
@@ -101,7 +101,7 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         )
 
     monkeypatch.setattr(template_writes, "effective_limits", _effective)
-    monkeypatch.setattr(environment_reach, "effective_limits", _effective)
+    monkeypatch.setattr(template_validation, "effective_limits", _effective)
     return figures
 
 
