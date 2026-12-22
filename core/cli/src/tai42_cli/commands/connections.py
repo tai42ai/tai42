@@ -23,7 +23,6 @@ from tai42_cli.commands._common import (
     seg,
 )
 from tai42_cli.context import AppContext
-from tai42_cli.render import strip_control_keeping_lines
 
 app = typer.Typer(
     name="connections",
@@ -88,7 +87,7 @@ def _emit_flow(ctx_obj: AppContext, data: Any) -> None:
         unanswered = f"Connected. The question this answered is no longer open: {data['ask_closed']}."
     else:
         return
-    echo_stderr(strip_control_keeping_lines(unanswered))
+    echo_stderr(unanswered)
     raise typer.Exit(code=1)
 
 

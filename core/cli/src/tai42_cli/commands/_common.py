@@ -28,7 +28,7 @@ from tai42_contract.manifest import ExtensionElement, normalize_extension_combo
 from tai42_cli.client import ApiClient
 from tai42_cli.commands._route_columns import ROUTE_TABLE_SHAPES
 from tai42_cli.context import AppContext
-from tai42_cli.render import print_json, print_records, print_result, strip_control
+from tai42_cli.render import one_line, print_json, print_records, print_result, write_text
 
 # The set of ``(method, path)`` routes every imported remote command declares it
 # invokes. The parity gate reads this after importing the command modules and
@@ -424,7 +424,7 @@ def print_next_page(data: Any) -> None:
     """Print the flag that reads the next page when the answered page names one."""
     next_cursor = data.get("next_cursor") if isinstance(data, Mapping) else None
     if next_cursor is not None:
-        print(f"Next page: --cursor {strip_control(str(next_cursor))}")
+        write_text(f"Next page: --cursor {one_line(str(next_cursor))}")
 
 
 def emit_records(
@@ -497,14 +497,8 @@ def stream_frames(
 
 
 def print_frame(event: str | None, data: str, frame_id: str | None) -> None:
-    r"""Print one SSE frame as its JSON line, flushed at once.
-
-    A frame is the MOST attacker-influenced data the CLI prints, so its control
-    characters (terminal escapes) are stripped before it reaches the terminal — the
-    rendered line carries no newline and JSON ``\\uXXXX`` escapes stay literal, so
-    legitimate payloads are unaffected.
-    """
-    print(strip_control(_render_frame(event, data, frame_id)), flush=True)
+    """Print one SSE frame as its JSON line, flushed at once."""
+    write_text(_render_frame(event, data, frame_id))
 
 
 def _render_frame(event: str | None, data: str, frame_id: str | None) -> str:
@@ -539,10 +533,10 @@ def print_download(
     """
     with ctx_obj.client() as client:
         body = client.request_raw(method, path, json=json_body, params=params).content
-    typer.echo(body, nl=False)
+    typer.echo(body, nl=False)  # noqa: TID251 a download is written exact
     return body
 
 
 def echo_stderr(message: str) -> None:
     """Write an informational line to stderr, keeping stdout clean for data."""
-    print(message, file=sys.stderr)
+    write_text(message, err=True)

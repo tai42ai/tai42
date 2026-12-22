@@ -24,7 +24,7 @@ from tai42_cli.commands._common import (
     unreadable_path,
 )
 from tai42_cli.commands._directory_tar import CHUNK_BYTES, tar_chunks, unpack_tar
-from tai42_cli.render import print_json, strip_control
+from tai42_cli.render import print_json, write_text
 
 app = typer.Typer(name="files", help="Move files between you and a session's workspace.", no_args_is_help=True)
 
@@ -46,7 +46,7 @@ def _file_chunks(local: Path) -> Iterator[bytes]:
 
 def _failed(exc: Exception) -> typer.Exit:
     """Print what failed locally, a workspace's own names among its words, and give the command's exit."""
-    typer.echo(strip_control(f"Error: {exc}"), err=True)
+    write_text(f"Error: {exc}", err=True)
     return typer.Exit(1)
 
 
@@ -113,7 +113,7 @@ def get_file(
     if ctx_obj.json_output:
         print_json({"path": path, "local": str(local)})
     else:
-        typer.echo(f"{path} -> {local}")
+        write_text(f"{path} -> {local}")
 
 
 @app.command("list")

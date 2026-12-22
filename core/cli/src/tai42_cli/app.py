@@ -85,7 +85,7 @@ from tai42_cli.commands import (
     traces,
 )
 from tai42_cli.context import AppContext
-from tai42_cli.render import strip_control_keeping_lines
+from tai42_cli.render import write_text
 
 # The entry-point group a server package publishes to contribute its local and
 # runtime commands (``serve``/``db``/``doctor``/``backend`` …) to this CLI.
@@ -110,17 +110,17 @@ class TaiCLIGroup(TyperGroup):
         try:
             return super().invoke(ctx)
         except ApiError as exc:
-            typer.echo(strip_control_keeping_lines(f"Error (HTTP {exc.status_code}): {exc}"), err=True)
+            write_text(f"Error (HTTP {exc.status_code}): {exc}", err=True)
             raise typer.Exit(1) from exc
         except httpx.TransportError as exc:
-            typer.echo(strip_control_keeping_lines(f"Error: {exc}"), err=True)
+            write_text(f"Error: {exc}", err=True)
             raise typer.Exit(1) from exc
         except click.exceptions.Exit as exc:
             raise typer.Exit(exc.exit_code) from exc
         except click.exceptions.Abort as exc:
             raise typer.Abort() from exc
         except click.ClickException as exc:
-            typer.echo(strip_control_keeping_lines(f"Error: {exc.format_message()}"), err=True)
+            write_text(f"Error: {exc.format_message()}", err=True)
             raise typer.Exit(exc.exit_code) from exc
 
 

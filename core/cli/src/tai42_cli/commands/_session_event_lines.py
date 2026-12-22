@@ -11,7 +11,7 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any, Final, NamedTuple
 
-from tai42_cli.render import strip_control, strip_control_keeping_lines
+from tai42_cli.render import strip_control
 
 _DELTAS: Final = frozenset({"message.delta", "reasoning.delta"})
 _SESSION_ENDS: Final = frozenset({"session.failed", "session.closed", "session.expired"})
@@ -32,10 +32,13 @@ def _json(value: Any) -> str:
 
 
 def _text(value: Any) -> str:
-    """A value as printed: a string as it is, its line breaks and tabs kept, null empty, any other value as JSON."""
+    """A value as printed: a string as it is, its line breaks and tabs kept, null empty, any other value as JSON.
+
+    Stripped here so that a line's spacing and cut are decided on what the terminal shows.
+    """
     if value is None:
         return ""
-    return strip_control_keeping_lines(value if isinstance(value, str) else _json(value))
+    return strip_control(value if isinstance(value, str) else _json(value))
 
 
 def _pairs(data: Mapping[str, Any]) -> str:

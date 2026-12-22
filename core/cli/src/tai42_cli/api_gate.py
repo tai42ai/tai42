@@ -61,7 +61,6 @@ from __future__ import annotations
 import argparse
 import re
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 from typing import NoReturn
@@ -69,6 +68,7 @@ from typing import NoReturn
 import yaml
 
 from tai42_cli.api_gate_values import is_logger_binding, value_change_findings
+from tai42_cli.render import write_text
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _MODES = ("label-honesty", "strict")
@@ -76,7 +76,7 @@ _SKIP_DIRS = {"__pycache__"}
 
 
 def _fail(message: str) -> NoReturn:
-    print(f"::error::{message}", file=sys.stderr)
+    write_text(f"::error::{message}", err=True)
     raise SystemExit(1)
 
 
@@ -417,7 +417,7 @@ def main() -> None:
 
     previous = _previous_tag(args.package, args.version, repo_root, config_path=config_path)
     if previous is None:
-        print(f"{args.package}: first release, no prior tag to diff — gate passes.")
+        write_text(f"{args.package}: first release, no prior tag to diff — gate passes.")
         return
     old_version = previous[len(f"{args.package}-v") :]
     bump = _bump_class(old_version, args.version)
@@ -435,14 +435,14 @@ def main() -> None:
     header = f"{args.package}: {old_version} -> {args.version} ({bump} bump, mode={mode})"
     passes, reason = _gate_passes(mode, old_version, args.version, bool(findings))
     if not findings:
-        print(f"{header}: {reason} — gate passes.")
+        write_text(f"{header}: {reason} — gate passes.")
         return
 
-    print(f"{header}: {len(findings)} breaking surface item(s):")
+    write_text(f"{header}: {len(findings)} breaking surface item(s):")
     for line in findings:
-        print(f"  - {line}")
+        write_text(f"  - {line}")
     if passes:
-        print(f"{header}: {reason} — gate passes.")
+        write_text(f"{header}: {reason} — gate passes.")
         return
     _fail(f"{args.package} {args.version} {reason}. Offending items: {'; '.join(findings)}")
 

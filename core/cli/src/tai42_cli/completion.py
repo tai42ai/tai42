@@ -8,6 +8,8 @@ from typing import Annotated
 import typer
 from click.shell_completion import get_completion_class
 
+from tai42_cli.render import write_text
+
 app = typer.Typer(
     name="completion",
     help="Install shell completion for the tai CLI.",
@@ -44,4 +46,4 @@ def install(shell: Annotated[Shell, typer.Argument(help="Shell to emit a complet
     from tai42_cli.app import app as tai42_command
 
     completion = completion_class(tai42_command, {}, _PROG_NAME, _COMPLETE_VAR)
-    typer.echo(completion.source())
+    write_text(completion.source())

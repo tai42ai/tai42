@@ -35,7 +35,7 @@ from tai42_cli.commands._common import (
     reject_double_stdin,
 )
 from tai42_cli.context import AppContext
-from tai42_cli.render import strip_control
+from tai42_cli.render import one_line
 
 app = typer.Typer(
     name="setup",
@@ -360,7 +360,7 @@ def _announce(ctx_obj: AppContext, data: Any) -> None:
     echo_stderr("Owner key shown once — store it now.")
     if data.get("invite_token"):
         echo_stderr(
-            strip_control(
+            one_line(
                 f"Complete the owner's login at {data.get('login_path')} with invite token "
                 f"{data['invite_token']} (one-time)."
             )

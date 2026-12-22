@@ -1,21 +1,22 @@
 """Output rendering for the ``tai`` CLI.
 
 Human-readable tables by default; raw JSON under the global ``--json`` flag for
-scripting and piping. Every server-supplied string in human-readable output is
-treated as untrusted: control characters (which include terminal escape sequences)
-are stripped before it is printed, so a malicious tool/resource name cannot inject
-cursor moves or colour codes. The raw JSON and a download's body are printed exact,
-never stripped. A table cell first reads each whitespace run
+scripting and piping. All human-readable output, on stdout and stderr, is written by
+:func:`write_text`, which treats it as untrusted: control characters (which include
+terminal escape sequences) are stripped as it is written, so a malicious tool/resource
+name cannot inject cursor moves or colour codes. The raw JSON and a download's body are
+printed exact, never stripped. A table cell first reads each whitespace run
 (line breaks and tabs included) as one space, so a multi-line value stays on its row
 with its words apart.
 """
 
 import json
 import re
-import sys
 import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import IO, Any
+
+import typer
 
 # Categories covering C0/C1 control characters (Cc — includes ESC, the start of
 # every ANSI terminal escape) and zero-width/format characters (Cf).
@@ -24,14 +25,23 @@ _STRIP_CATEGORIES = {"Cc", "Cf"}
 _WHITESPACE_RUN = re.compile(r"\s+")
 
 
-def strip_control(value: str) -> str:
-    """Drop control and format characters from an untrusted string, its line breaks and tabs included."""
-    return "".join(ch for ch in value if unicodedata.category(ch) not in _STRIP_CATEGORIES)
+def strip_control(text: str) -> str:
+    """Drop control and format characters from an untrusted text, all but its line breaks and tabs."""
+    return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) not in _STRIP_CATEGORIES)
 
 
-def strip_control_keeping_lines(text: str) -> str:
-    """Drop control and format characters from an untrusted text of several lines, all but its line breaks and tabs."""
-    return "".join(ch if ch in "\n\t" else strip_control(ch) for ch in text)
+def write_text(text: str, *, err: bool = False, nl: bool = True, file: IO[str] | None = None) -> None:
+    """Write human-readable ``text``, stripped of control characters, and flush it.
+
+    It goes to ``file`` where one is given, else to stderr under ``err``, else to stdout; ``nl`` ends it with a
+    line break.
+    """
+    typer.echo(strip_control(text), file=file, nl=nl, err=err)  # noqa: TID251 the one human-readable write
+
+
+def one_line(text: str) -> str:
+    """``text`` with each whitespace run, line breaks and tabs included, read as one space."""
+    return _WHITESPACE_RUN.sub(" ", text)
 
 
 def _cell(value: Any) -> str:
@@ -41,7 +51,7 @@ def _cell(value: Any) -> str:
         text = value
     else:
         text = json.dumps(value, default=str, ensure_ascii=False)
-    return strip_control(_WHITESPACE_RUN.sub(" ", text))
+    return strip_control(one_line(text))
 
 
 def render_json(data: Any) -> str:
@@ -75,7 +85,7 @@ def render_table(records: Sequence[Mapping[str, Any]], columns: Sequence[str]) -
 
 def print_json(data: Any, *, file: IO[str] | None = None) -> None:
     """Print ``data`` as pretty JSON to ``file`` (stdout by default)."""
-    print(render_json(data), file=file if file is not None else sys.stdout)
+    print(render_json(data), file=file)
 
 
 def print_records(
@@ -86,11 +96,10 @@ def print_records(
     file: IO[str] | None = None,
 ) -> None:
     """Render a list of records as a table, or as raw JSON under ``--json``."""
-    stream = file if file is not None else sys.stdout
     if json_output:
-        print_json(list(records), file=stream)
+        print_json(list(records), file=file)
     else:
-        print(render_table(records, columns), file=stream)
+        write_text(render_table(records, columns), file=file)
 
 
 def print_result(data: Any, *, json_output: bool, file: IO[str] | None = None) -> None:
@@ -99,11 +108,10 @@ def print_result(data: Any, *, json_output: bool, file: IO[str] | None = None) -
     Under ``--json`` the raw value is emitted; the human form is a two-column
     key/value table for a mapping, else the stripped string form.
     """
-    stream = file if file is not None else sys.stdout
     if json_output:
-        print_json(data, file=stream)
+        print_json(data, file=file)
     elif isinstance(data, Mapping):
         rows = [{"field": str(key), "value": value} for key, value in data.items()]
-        print(render_table(rows, ["field", "value"]), file=stream)
+        write_text(render_table(rows, ["field", "value"]), file=file)
     else:
-        print(_cell(data), file=stream)
+        write_text(_cell(data), file=file)

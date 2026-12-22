@@ -24,7 +24,6 @@ from tai42_cli.commands._common import (
     print_download,
     read_text_file,
 )
-from tai42_cli.render import strip_control_keeping_lines
 
 app = typer.Typer(
     name="backup",
@@ -64,7 +63,7 @@ def export_backup(
     document = print_download(ctx_obj, "POST", "/api/backup/export", json_body={"sections": list(section)})
     errors: dict[str, str] = json.loads(document)["errors"]
     for name, message in errors.items():
-        echo_stderr(strip_control_keeping_lines(f"backup section {name!r} failed to export: {message}"))
+        echo_stderr(f"backup section {name!r} failed to export: {message}")
     if errors:
         raise typer.Exit(code=1)
 

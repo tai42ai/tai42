@@ -37,7 +37,7 @@ from tai42_cli.commands._session_reconnect import (
     resolve_reconnect_attempts,
     resolve_reconnect_interval,
 )
-from tai42_cli.render import strip_control_keeping_lines
+from tai42_cli.render import write_text
 
 #: The events after which a session runs no turn.
 _NO_TURN_AFTER: Final = frozenset({"session.expired", "session.closed"})
@@ -218,7 +218,7 @@ class _Attach:
         if self._json_output:
             print_frame(event, data, frame_id)
         else:
-            typer.echo(self._lines.print_of(frame, columns=shutil.get_terminal_size().columns), nl=False)
+            write_text(self._lines.print_of(frame, columns=shutil.get_terminal_size().columns), nl=False)
         if frame_id is not None:
             with _cursor_errors(self._cursor):
                 self._cursor.write(frame_id)
@@ -296,10 +296,10 @@ class _Attach:
     def _say(self, text: str) -> None:
         """A line of the attach's own, on stderr."""
         self._end_open_line()
-        typer.echo(strip_control_keeping_lines(text), err=True)
+        write_text(text, err=True)
 
     def _end_open_line(self) -> None:
-        typer.echo(self._lines.end_open_line(), nl=False)
+        write_text(self._lines.end_open_line(), nl=False)
 
 
 _ATTACH_HELP = (
