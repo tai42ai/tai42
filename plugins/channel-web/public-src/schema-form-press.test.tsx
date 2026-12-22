@@ -390,7 +390,7 @@ describe('a form with a file field', () => {
     expect(onAnswer.mock.calls).toEqual([['int-1', { file: 'aGVsbG8=', note: 'typed' }]]);
   });
 
-  it('sends the reaction of a text the file read just before it', async () => {
+  it("sends a text's reaction the file that was read just before it", async () => {
     const user = userEvent.setup();
     const { onAnswer } = renderCard(
       formQuestion(

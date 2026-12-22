@@ -80,9 +80,10 @@ describe('a question keeps the focus while its answer is sending', () => {
   });
 
   it.each([
+    ['confirm', 'Yes', 'No'],
     ['confirm', 'No', 'Yes'],
     ['select', 'Tonight', 'Now'],
-  ] as const)('keeps it on the pressed %s button', async (format, pressed, other) => {
+  ] as const)('keeps it on the pressed button of a %s: %s', async (format, pressed, other) => {
     const user = userEvent.setup();
     const { onAnswer, refuse } = refusableAnswer();
     renderCard(question(format), { onAnswer });
