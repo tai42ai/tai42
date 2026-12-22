@@ -68,29 +68,29 @@ _INVALID_REPLIES = [
 # --- the one chokepoint ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("inbound_kind", ["message", "event"])
-def test_the_failure_line_is_the_targets_reply_whoever_sent_the_turn(inbound_kind):
+@pytest.mark.parametrize("participant_sent", [True, False])
+def test_the_failure_line_is_the_targets_reply_whoever_sent_the_turn(participant_sent):
     failed = outcome_module._FailedOutcome(error="detail", reply=_REPLY)
     route = _tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
-    assert outcome_module.failure_line(route, failed, inbound_kind=inbound_kind) == _REPLY
-    assert outcome_module.failure_line(None, failed, inbound_kind=inbound_kind) == _REPLY
+    assert outcome_module.failure_line(route, failed, participant_sent=participant_sent) == _REPLY
+    assert outcome_module.failure_line(None, failed, participant_sent=participant_sent) == _REPLY
 
 
-def test_a_message_turn_without_a_reply_gets_the_route_text_else_the_built_in_line():
+def test_a_turn_the_participant_sent_without_a_reply_gets_the_route_text_else_the_built_in_line():
     failed = outcome_module._FailedOutcome(error="detail", reply=None)
     route = _tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
-    assert outcome_module.failure_line(route, failed, inbound_kind="message") == ROUTE_TEXT
-    assert outcome_module.failure_line(_tool_channel_route(), failed, inbound_kind="message") == (
+    assert outcome_module.failure_line(route, failed, participant_sent=True) == ROUTE_TEXT
+    assert outcome_module.failure_line(_tool_channel_route(), failed, participant_sent=True) == (
         outcome_module._ERROR_ANSWER_TEXT
     )
-    assert outcome_module.failure_line(None, failed, inbound_kind="message") == outcome_module._ERROR_ANSWER_TEXT
+    assert outcome_module.failure_line(None, failed, participant_sent=True) == outcome_module._ERROR_ANSWER_TEXT
 
 
-def test_an_event_turn_without_a_reply_gets_no_line():
+def test_a_turn_no_participant_sent_without_a_reply_gets_no_line():
     failed = outcome_module._FailedOutcome(error="detail", reply=None)
     route = _tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
-    assert outcome_module.failure_line(route, failed, inbound_kind="event") is None
-    assert outcome_module.failure_line(None, failed, inbound_kind="event") is None
+    assert outcome_module.failure_line(route, failed, participant_sent=False) is None
+    assert outcome_module.failure_line(None, failed, participant_sent=False) is None
 
 
 def test_a_terminal_failure_carries_its_reply_and_the_detail():

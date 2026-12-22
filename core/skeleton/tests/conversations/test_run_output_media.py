@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import pytest
@@ -110,7 +111,9 @@ async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[dict[st
     return "c-1"
 
 
-async def _session_reply(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
+async def _session_reply(
+    monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]], *, engine_originated: bool = False
+) -> str:
     await send_session_reply(
         SessionReply(
             reply_id="session-s1-7",
@@ -120,6 +123,7 @@ async def _session_reply(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str,
             inbound_kind="message",
             session_id="s1",
             structured=answer,  # type: ignore[arg-type]
+            engine_originated=engine_originated,
         )
     )
     return "session-s1-7"
@@ -193,6 +197,18 @@ async def test_an_id_the_run_may_not_take_makes_the_answer_the_turn_s_error_outc
     assert record.error == f"media {refused} is unknown, expired or not yours"
     assert [(sent.message, sent.media, sent.header) for sent in line.channel.sends] == [(_ERROR_LINE, None, None)]
     assert await line.uploads.left_as_uploaded(mine, _RAN_AS)
+
+
+async def test_an_id_the_run_may_not_take_in_the_reply_of_an_engine_s_turn_sends_nothing(line, monkeypatch):
+    refused = media_id("r")
+
+    record = await _written(
+        partial(_session_reply, engine_originated=True), monkeypatch, _parts({"media": [_file(refused)]})
+    )
+
+    assert (record.delivery_status, record.answer_status, record.answer) == (DeliveryStatus.SILENT, "error", None)
+    assert record.error == f"media {refused} is unknown, expired or not yours"
+    assert line.channel.sends == []
 
 
 @_DOORS

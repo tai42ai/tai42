@@ -19,6 +19,7 @@ from tai42_skeleton.conversations.record_scripts import FAILED_BY_RECEIPT
 from tai42_skeleton.conversations.record_store_base import Landing
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.sends import notification_part, recorded_send
+from tai42_skeleton.conversations.turn_sender import answers_participant_turn
 
 logger = logging.getLogger(__name__)
 
@@ -50,17 +51,12 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     is sent, and that or any send failure is logged at ERROR here, because the reply's record is
     already terminally ``failed`` and there is no second delivery machine for the notice.
 
-    A reply to a turn the participant sent earns the notice — a client turn, a park-completion resumed reply and
-    a session turn's reply to the input it took alike (each an answer the participant awaits). A reply to a turn
-    the participant did not send is skipped: an operator's hand-injected send (``operator_send``), the reply to
-    an event turn (``inbound_kind`` ``event``) on a client record or on the completion record that answers it,
-    and the reply of a session turn its engine opened (``engine_originated``); so is a send record (``sent_by``),
-    this notice's own among them. None answers anything the
-    participant asked and the uniform text speaks of "your message", so its refusal fails loudly with the
-    record's ``failed`` state, its ERROR log and the failed-delivery listing as the signal, exactly as a
-    transport exhaustion's is.
+    Only a reply to a turn the participant sent earns the notice (:func:`answers_participant_turn`): a client
+    turn's, a park completion's and a session's reply to the input it took alike. Any other record, this notice's
+    own among them, fails loudly with its ``failed`` state, its ERROR log and the failed-delivery listing as the
+    signal, exactly as a transport exhaustion does.
     """
-    if record.operator_send or record.inbound_kind == "event" or record.engine_originated or record.sent_by is not None:
+    if not answers_participant_turn(record):
         return
 
     from tai42_skeleton.conversations import cache

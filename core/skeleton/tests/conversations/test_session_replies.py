@@ -345,6 +345,32 @@ async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sende
     ]
 
 
+@pytest.mark.parametrize(
+    "opened_by",
+    [
+        pytest.param({"engine_originated": True}, id="the session's engine"),
+        pytest.param({"inbound_kind": "event", "turn_message_id": "e-1"}, id="an event"),
+    ],
+)
+async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_nothing_and_keeps_the_error(
+    monkeypatch, caplog, opened_by
+):
+    channel = FakeChannel()
+    _wire(monkeypatch, _programmed(".text | error"), channel)
+
+    with caplog.at_level(logging.ERROR):
+        await send_session_reply(_reply(**opened_by))
+    await _settle()
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert channel.sends == []
+    assert (record.delivery_status, record.answer_status, record.answer) == (DeliveryStatus.SILENT, "error", None)
+    assert record.error is not None
+    assert record.error.startswith("reply_expr error:")
+    assert any("mapping the run's reply for route 'line' failed" in logged.getMessage() for logged in caplog.records)
+
+
 class _ReplyCosts:
     """A reply's reads of the route's record of the message ``answered`` and its reply program's jq evaluations."""
 

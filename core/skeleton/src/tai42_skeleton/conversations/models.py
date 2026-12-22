@@ -288,8 +288,8 @@ class ConversationRecord(BaseModel):
     # refused operator hand-send does not.
     operator_send: bool = False
     # ``True`` only on an ``operator`` record carrying a reply of a session turn its engine opened (the turn's
-    # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a reachable channel's
-    # refusal of it earns no could-not-deliver notice.
+    # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a failure
+    # to build it sends no line and a reachable channel's refusal of it earns no could-not-deliver notice.
     engine_originated: bool = False
     # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
     # start (the target received the turn's text as its run input, whether or not it completed) — on a
