@@ -15,8 +15,6 @@ from tai42_kit.clients import (
     drain_epoch,
 )
 from tai42_kit.clients.base import _shutdown_all_clients
-from tai42_kit.clients.settings import mcp_client_settings
-from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, wait_reached
 
 from ._counting_pooled_client import CountingPooledClient, counting_client_class
@@ -351,25 +349,23 @@ async def _drain_current_epoch() -> None:
     await drain_epoch(advance_client_epoch(), 0.0)
 
 
-@pytest.mark.usefixtures("_second_take_fails")
 @pytest.mark.parametrize(
     ("close_all", "evicted"),
     [(_shutdown_all_clients, False), (_shutdown_all_clients, True), (_drain_current_epoch, False)],
     ids=["stop_pooled", "stop_evicted", "drain"],
 )
-async def test_a_client_class_reads_its_settings_in_its_constructor_as_its_clients_are_closed(close_all, evicted):
-    class _ReadsSettings(counting_client_class()):
-        def __init__(self) -> None:
-            self.settings = mcp_client_settings()
+async def test_a_client_whose_class_takes_a_constructor_argument_is_closed_with_the_others(close_all, evicted):
+    class _TakesAnArgument(counting_client_class()):
+        def __init__(self, region: str) -> None:
+            self.region = region
 
-    async with _ReadsSettings().current(url="a") as held:
+    ordinary = counting_client_class()
+    async with _TakesAnArgument("north").current(url="a") as first, ordinary().current(url="a") as second:
         if evicted:
-            await _close(_ReadsSettings, "a")
-        # The next read builds the settings anew and stamps them with the client epoch, which takes the pool's lock.
-        reset_all_settings()
+            await _TakesAnArgument("north").close(url="a")
         await close_all()
-    assert held.closed is True
-    assert _ReadsSettings.closed == 1
+        assert (first.closed, second.closed) == (True, True)
+    assert (_TakesAnArgument.closed, ordinary.closed) == (1, 1)
 
 
 @pytest.mark.usefixtures("_second_take_fails")
