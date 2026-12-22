@@ -14,24 +14,27 @@ The operation fans out over the CURRENT epoch's live accounts-provider instances
 the ones the epoch build eagerly instantiated and recorded — rather than
 re-instantiating a provider per call, the same source
 :mod:`~tai42_skeleton.operations.login` reads. Provider errors propagate (loud,
-never a silently dropped provider's accounts), and a principal id a provider names
-that the platform store does not hold raises rather than inventing a state.
+never a silently dropped provider's accounts). A principal id a provider names that the
+platform does not hold is left out of its member's row and logged: the member stays listed,
+with the actions that finish or repair it.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
 from tai42_contract.accounts import (
     InviteRow,
     MemberDirectory,
+    MemberEntry,
     MemberPrincipalState,
     MemberRow,
 )
 
 from tai42_skeleton.access_control import management, roles
-from tai42_skeleton.operations import ForbiddenError, OperationFailedError, operation
+from tai42_skeleton.operations import ForbiddenError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.member_actions import (
@@ -39,26 +42,35 @@ from tai42_skeleton.operations.member_actions import (
     _encode_handle,
 )
 
+logger = logging.getLogger(__name__)
 
-def _joined_principal(
+
+def _joined_principals(
     principal_rows: Mapping[str, Mapping[str, Any]],
     role_by_principal: Mapping[str, str | None],
     provider_name: str,
-    principal_id: str,
-) -> MemberPrincipalState:
-    """The platform principal's joined state for ``principal_id``, or raise loudly.
+    entry: MemberEntry,
+) -> list[MemberPrincipalState]:
+    """The joined state of each principal of ``entry`` the platform holds.
 
-    The access-control owner of the display name, of ``disabled`` and of the role is the
-    platform principal record; a provider names only the principal ids a person holds. A
-    named id the platform store does not hold is a provider defect — refused loudly with the
-    provider and the id, never defaulted.
+    A provider's record and the principal are written one after the other, so the record can
+    stand alone: during a removal, after one that failed midway, after a restore of the record
+    only. An id the platform does not hold has no state to join: it is left out and logged, and
+    the row stands without it.
     """
-    if principal_id not in principal_rows or principal_id not in role_by_principal:
-        raise OperationFailedError(
-            f"accounts provider {provider_name!r} named principal id {principal_id!r} "
-            "that the platform principal store does not hold"
-        )
-    return _principal_state(principal_rows[principal_id], role_by_principal[principal_id])
+    states: list[MemberPrincipalState] = []
+    for principal_id in entry.principal_ids:
+        if principal_id in principal_rows and principal_id in role_by_principal:
+            states.append(_principal_state(principal_rows[principal_id], role_by_principal[principal_id]))
+        else:
+            logger.warning(
+                "members: accounts provider %r names principal %r for member %r, and the platform holds no such "
+                "principal; the member is listed without it",
+                provider_name,
+                principal_id,
+                entry.id,
+            )
+    return states
 
 
 def _principal_state(row: Mapping[str, Any], role: str | None) -> MemberPrincipalState:
@@ -110,8 +122,9 @@ async def list_members() -> MemberDirectory:
     The roles of every row's principals are one ``principal_roles`` read; such a ``human``
     principal removed between the two reads is gone and has no row. A row's ``disabled``
     is derived True only when EVERY principal is disabled; its ``role`` is the one role every
-    principal holds, else ``None``. Provider errors propagate (loud, never a silently empty
-    listing).
+    principal holds, else ``None``. A member none of whose principals the platform holds has a
+    row all the same: ``principals`` empty, ``disabled`` True, ``role`` ``None``. Provider errors
+    propagate (loud, never a silently empty listing).
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -132,10 +145,7 @@ async def list_members() -> MemberDirectory:
     invites: list[InviteRow] = []
     for name, provider_name, listing in listings:
         for entry in listing.members:
-            principals = [
-                _joined_principal(principal_rows, role_by_principal, name, principal_id)
-                for principal_id in entry.principal_ids
-            ]
+            principals = _joined_principals(principal_rows, role_by_principal, name, entry)
             members.append(
                 MemberRow(
                     id=entry.id,

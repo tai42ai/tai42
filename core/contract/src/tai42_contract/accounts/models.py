@@ -255,8 +255,8 @@ class MemberEntry(BaseModel):
     ``email`` is the sign-in identity the provider holds for them. ``created_at`` is
     timezone-aware (UTC).
 
-    ``principal_ids`` are the platform principal id(s) this person holds (at least one — a
-    person with none is an invitation, not a member); the Members operation joins them
+    ``principal_ids`` are the platform principal id(s) this person holds, empty for a
+    person who holds none and has no open invitation; the Members operation joins them
     against the platform's own records to resolve each principal's access-control
     ``disabled`` state and the role it holds. Neither is a provider fact, so neither rides
     here. ``actions`` are the provider's OWN member-action ids applicable to this row.
@@ -267,7 +267,7 @@ class MemberEntry(BaseModel):
     id: str = Field(min_length=1)
     email: str = Field(min_length=1)
     created_at: datetime
-    principal_ids: list[str] = Field(min_length=1)
+    principal_ids: list[str]
     actions: list[str] = Field(default_factory=list)
 
     @field_validator("created_at")
@@ -352,6 +352,8 @@ class MemberRow(BaseModel):
     per-principal truth stays visible. ``role`` is derived too: the one name every principal
     holds, ``None`` when there is no single name — every principal's policy was set directly,
     or the principals hold different roles; ``principals[].role`` carries each principal's own.
+    ``principals`` is empty for a member the platform holds no principal of: nobody can sign in
+    as that member, ``disabled`` is True and ``role`` ``None``.
     ``provider_name`` is the display name the owning provider declares (never the platform's
     registry name) — the caller shows it on the row so rows of different providers read
     apart. A platform-held person's row has ``id`` its principal id, ``email``, ``handle`` and

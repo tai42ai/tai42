@@ -280,11 +280,29 @@ async def test_the_roles_of_every_member_principal_are_read_in_one_call(
     assert role_reads == [("a-1", "a-2", "b-1")]
 
 
-async def test_a_principal_the_role_read_does_not_hold_is_refused(
+async def test_a_member_whose_principal_is_gone_keeps_its_row_and_its_actions(
+    admin_caller: None, principal_store: dict[str, bool], caplog: pytest.LogCaptureFixture
+) -> None:
+    principal_store["p-here"] = False
+    gone = MemberEntry(
+        id="gone", email="gone@x.test", created_at=datetime.now(UTC), principal_ids=["p-gone"], actions=["remove"]
+    )
+    half = _member("half", principal_ids=["p-here", "p-lost"])
+    record_active_auth_provider("neutral", _NeutralAccounts(MemberListing(members=[gone, half], invites=[])))
+
+    rows = {row.id: row for row in (await members_ops.list_members()).members}
+
+    assert (rows["gone"].principals, rows["gone"].disabled, rows["gone"].role) == ([], True, None)
+    assert rows["gone"].handle is not None
+    assert len(rows["gone"].action_keys) == 1
+    assert [p.user_id for p in rows["half"].principals] == ["p-here"]
+    assert rows["half"].disabled is False
+    assert [r.levelname for r in caplog.records if "holds no such principal" in r.getMessage()] == ["WARNING"] * 2
+
+
+async def test_a_member_principal_removed_between_the_two_reads_is_left_out(
     admin_caller: None, principal_store: dict[str, bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_skeleton.operations import OperationFailedError
-
     principal_store["p-gone"] = False
 
     async def _no_roles(user_ids: list[str]) -> dict[str, str | None]:
@@ -295,8 +313,7 @@ async def test_a_principal_the_role_read_does_not_hold_is_refused(
         "neutral", _NeutralAccounts(MemberListing(members=[_member("m", principal_ids=["p-gone"])], invites=[]))
     )
 
-    with pytest.raises(OperationFailedError, match="'p-gone'"):
-        await members_ops.list_members()
+    assert [(row.id, row.principals) for row in (await members_ops.list_members()).members] == [("m", [])]
 
 
 async def test_every_principal_state_carries_its_display_name(

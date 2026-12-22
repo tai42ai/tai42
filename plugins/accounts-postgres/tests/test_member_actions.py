@@ -247,13 +247,15 @@ async def test_update_member_role_change_from_no_role(wire):
     assert ("apply_role", "usr-2", "viewer") in wire.admin.calls
 
 
-async def test_update_member_without_a_principal_fails_loudly(wire):
+@pytest.mark.parametrize("change", [{"role": "editor"}, {"disabled": True}, {"disabled": False}])
+async def test_update_member_without_a_principal_is_a_conflict(wire, change):
     _add_user(wire, "usr-2", role="viewer")
     del wire.admin.roles["usr-2"]
-    with pytest.raises(RuntimeError, match="has no access-control principal"):
+    with pytest.raises(MemberActionConflictError, match=r"principal is gone.*remove the user"):
         await _provider(wire).invoke_member_action(
-            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(role="editor")
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput.model_validate(change)
         )
+    assert not [call for call in wire.admin.calls if call[0] in ("apply_role", "set_user_disabled")]
 
 
 async def test_update_member_unknown_role_bad_request(wire):

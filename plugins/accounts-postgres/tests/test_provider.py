@@ -268,12 +268,15 @@ async def test_list_members_invite_role_not_from_a_template_is_none(wire):
     assert [(i.id, i.role) for i in listing.invites] == [("usr-direct", None)]
 
 
-async def test_list_members_invited_user_without_a_principal_fails_loudly(wire):
+async def test_list_members_invited_user_without_a_principal_is_a_member_to_remove(wire):
     _seed_login(wire, "usr-orphan", email="o@x.test", password_hash=None)
     wire.invites.rows["th-1"] = {"user_id": "usr-orphan", "expires_at": future(3600), "consumed_at": None}
     del wire.admin.roles["usr-orphan"]
-    with pytest.raises(RuntimeError, match="'usr-orphan' has no access-control principal"):
-        await _listing_provider(wire).list_members()
+
+    listing = await _listing_provider(wire).list_members()
+
+    assert [(m.id, m.actions) for m in listing.members] == [("usr-orphan", ["update_member", "remove_member"])]
+    assert listing.invites == []
 
 
 async def test_list_members_consumed_invite_user_is_a_member_not_dropped(wire):

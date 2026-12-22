@@ -152,7 +152,7 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         """The deployment's people and its open invitations.
 
         A user awaiting an open (unconsumed) invitation is an INVITE, carrying that
-        invitation's expiry; every other user is a MEMBER. The two lists are disjoint and
+        invitation's expiry, while its principal stands; every other user is a MEMBER. The two lists are disjoint and
         total — each user appears exactly once, so a user in any anomalous in-between state
         is shown as a member rather than dropped. Store errors propagate (fail loud).
 
@@ -161,24 +161,25 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         access-control ``disabled`` state and the role from the platform's own records; the
         provider reports neither (``users.disabled`` stays this plugin's private
         bookkeeping). Each invite's role is the one its principal holds, read for every
-        invited user in one ``principal_roles`` call; an invited user with no principal
-        raises (fail loud). Each row names the provider's own action ids that apply to it.
+        invited user in one ``principal_roles`` call; an invited user with no principal is a
+        member, since its invitation can sign nobody in. Each row names the provider's own action ids that apply to it.
         """
         rows = await service.users_store().list()
         open_invites = await service.invites_store().list_open()
-        invited_ids = {row["user_id"] for row in open_invites}
         roles = await self.settings.admin.principal_roles([row["user_id"] for row in open_invites])
+        invited = [row for row in open_invites if row["user_id"] in roles]
+        invited_ids = {row["user_id"] for row in invited}
         members = [_member_entry(row, invited=False) for row in rows if row["user_id"] not in invited_ids]
         invites = [
             InviteEntry(
                 id=row["user_id"],
                 email=row["email"],
-                role=_principal_role(roles, row["user_id"]),
+                role=roles[row["user_id"]],
                 created_at=row["created_at"],
                 expires_at=row["expires_at"],
                 actions=list(member_actions.INVITE_ROW_ACTIONS),
             )
-            for row in open_invites
+            for row in invited
         ]
         return MemberListing(members=members, invites=invites)
 
@@ -288,13 +289,6 @@ def _member_entry(row: Mapping[str, Any], *, invited: bool) -> MemberEntry:
         principal_ids=[row["user_id"]],
         actions=list(actions),
     )
-
-
-def _principal_role(roles: Mapping[str, str | None], user_id: str) -> str | None:
-    """The role ``user_id``'s principal holds, or raise when the user has no principal."""
-    if user_id not in roles:
-        raise RuntimeError(f"accounts user {user_id!r} has no access-control principal")
-    return roles[user_id]
 
 
 # One call registers the factory in both the accounts and identity registries

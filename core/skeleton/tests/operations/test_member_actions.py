@@ -453,22 +453,6 @@ async def test_join_derives_disabled_only_when_every_principal_is_disabled(
     assert mixed.disabled is False
 
 
-async def test_join_raises_loud_on_a_dangling_principal_id(
-    monkeypatch: pytest.MonkeyPatch, principal_store: dict[str, bool]
-) -> None:
-    from tai42_skeleton.operations import OperationFailedError
-
-    resolve_caller_as_admin(monkeypatch, members_ops)
-    # The store holds no principal for the id the provider names.
-    record_active_auth_provider(
-        "neutral",
-        _NeutralActionsProvider(MemberListing(members=[_member("ghost", principal_ids=["missing-pid"])], invites=[])),
-    )
-
-    with pytest.raises(OperationFailedError, match="missing-pid"):
-        await members_ops.list_members()
-
-
 class _EndingProvider(_NeutralActionsProvider):
     """A provider whose row action ends its target through the platform's admin services, with its own steps.
 

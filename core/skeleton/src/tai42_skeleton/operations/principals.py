@@ -269,7 +269,7 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
 
     Refused (409) when a login-owning accounts provider keeps a login record for the principal
     — that provider's member actions on the Members page remove the principal and the record
-    together, so the record never outlives the principal. A principal no provider claims
+    together. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
     things nobody can receive, and so is the deployment's own principal, the identity the stdio

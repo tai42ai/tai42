@@ -92,7 +92,10 @@ async def _compensate(owner_user_id: str, key_user_id: str) -> None:
         await policy_version.bump_policy_version()
     except Exception:
         logger.exception(
-            "setup: compensation could not fully tear down owner %s and its key %s", owner_user_id, key_user_id
+            "setup: compensation could not fully tear down owner %s and its key %s; while the owner stands, setup "
+            "answers 'Already initialized' and the deployment starts again on a fresh database",
+            owner_user_id,
+            key_user_id,
         )
 
 
@@ -128,7 +131,8 @@ async def setup_deployment(
     configured accounts provider can attach a login and the request carries one — the owner's
     login is attached (a password set now, or an invite whose one-time link is returned). A failure
     past the owner create is compensated, and what an earlier failed setup left of the key is cleared
-    before the mint, so setup stays retriable; a correctable login
+    before the mint, so setup stays retriable unless the owner's own delete fails too: the owner then
+    stands, setup answers 409, and the deployment starts again on a fresh database. A correctable login
     credential is compensated then mapped to the caller (a too-short password → 400, a
     login/email collision → 409) rather than surfaced as a 500.
     """

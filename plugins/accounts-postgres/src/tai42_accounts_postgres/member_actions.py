@@ -255,8 +255,8 @@ async def _update_member(
         raise MemberActionNotFoundError("user not found")
     admin = settings.admin
 
+    await _require_principal(admin, target)
     if payload.role is not None:
-        await _require_principal(admin, target)
         await _change_role(admin, target, payload.role, disabled_too=payload.disabled is not None)
 
     if payload.disabled is not None:
@@ -297,9 +297,9 @@ async def _credential_disabled(user_id: str) -> None:
 
 
 async def _require_principal(admin: AccountsAdminServices, user_id: str) -> None:
-    """Raise when ``user_id`` has no principal: a role is never written for a login without one."""
+    """Refuse, as a conflict, to change a user with no principal: only its removal is left."""
     if user_id not in await admin.principal_roles([user_id]):
-        raise RuntimeError(f"accounts user {user_id!r} has no access-control principal")
+        raise MemberActionConflictError("this user's principal is gone, so there is nothing to change; remove the user")
 
 
 async def _remove_user(settings: AccountsProviderSettings, target: str | None) -> NoResult:

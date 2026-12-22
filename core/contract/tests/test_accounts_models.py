@@ -327,9 +327,11 @@ def test_roles_are_nullable_on_every_role_carrying_shape():
         assert model.model_json_schema()["properties"]["role"]["anyOf"][1] == {"type": "null"}
 
 
-def test_member_entry_requires_at_least_one_principal_id():
+def test_member_entry_may_hold_no_principal_and_must_say_so():
+    kwargs = {"id": "usr-1", "email": "a@x.test", "created_at": datetime.now(UTC)}
+    assert MemberEntry.model_validate({**kwargs, "principal_ids": []}).principal_ids == []
     with pytest.raises(ValidationError):
-        MemberEntry(id="usr-1", email="a@x.test", created_at=datetime.now(UTC), principal_ids=[])
+        MemberEntry.model_validate(kwargs)
 
 
 def test_member_entry_defaults_actions_to_empty_and_carries_declared_ids():
