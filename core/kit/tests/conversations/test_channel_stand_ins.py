@@ -122,24 +122,36 @@ async def test_a_rejection_notice_is_recorded() -> None:
 @pytest.mark.parametrize(
     ("seeded", "after"),
     [
-        (("pending_delivery", None), ("pending_delivery", "delivered")),
-        (("provisional", "failed"), ("delivered", None)),
-        (("failed", None), ("failed", None)),
+        ("pending_delivery", ("pending_delivery", {"m1": "delivered"})),
+        ("provisional", ("delivered", {"m1": "delivered"})),
+        ("failed", ("failed", {})),
     ],
 )
 async def test_a_receipt_applies_the_seam_contract_to_the_seeded_record(
-    seeded: tuple[str, str | None], after: tuple[str, str | None]
+    seeded: str, after: tuple[str, dict[str, str]]
 ) -> None:
     conversations = StubConversations(accept_options=())
-    record = SimpleNamespace(delivery_status=seeded[0], pending_receipt=seeded[1])
+    record = SimpleNamespace(delivery_status=seeded, receipts={})
     conversations.records["m1"] = record
     await conversations.record_delivery_status("chat-line", "m1", DeliveryReceipt.DELIVERED)
     await conversations.record_delivery_status("chat-line", "unseeded", DeliveryReceipt.FAILED, errors=["e"])
-    assert (record.delivery_status, record.pending_receipt) == after
+    assert (record.delivery_status, record.receipts) == after
     assert conversations.status_calls == [
         {"channel": "chat-line", "provider_message_id": "m1", "status": DeliveryReceipt.DELIVERED, "errors": None},
         {"channel": "chat-line", "provider_message_id": "unseeded", "status": DeliveryReceipt.FAILED, "errors": ["e"]},
     ]
+
+
+@pytest.mark.parametrize("last", [DeliveryReceipt.DELIVERED, DeliveryReceipt.FAILED])
+async def test_a_record_of_two_messages_settles_by_the_first_receipt_of_each(last: DeliveryReceipt) -> None:
+    conversations = StubConversations(accept_options=())
+    record = SimpleNamespace(delivery_status="provisional", receipts={})
+    conversations.records.update(m1=record, m2=record)
+    await conversations.record_delivery_status("chat-line", "m1", DeliveryReceipt.DELIVERED)
+    await conversations.record_delivery_status("chat-line", "m1", DeliveryReceipt.FAILED)
+    assert (record.delivery_status, record.receipts) == ("provisional", {"m1": "delivered"})
+    await conversations.record_delivery_status("chat-line", "m2", last)
+    assert (record.delivery_status, record.receipts) == (last.value, {"m1": "delivered", "m2": last.value})
 
 
 async def test_a_set_receipt_error_is_raised_after_the_receipt_is_recorded() -> None:

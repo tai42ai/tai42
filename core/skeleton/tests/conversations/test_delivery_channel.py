@@ -872,11 +872,13 @@ async def test_a_worker_that_lost_its_lease_cannot_terminalise_the_record(monkey
     assert delivery_claim(delivery_redis, "m-stale")[0] == "worker-2"
 
 
-async def test_a_mid_send_receipt_is_parked_and_applied_when_the_send_completes(monkeypatch, delivery_redis, store):
+async def test_a_mid_send_receipt_is_recorded_and_the_last_chunks_receipt_settles_the_record(
+    monkeypatch, delivery_redis, store
+):
     """A provider posts chunk one's DELIVERED callback while chunks two and three are still
-    going out — a sub-second window Twilio routinely hits. The receipt is PARKED on the
-    in-flight record (the door acks, no raise) and applied by the completing send, never
-    truncating the rest of the answer."""
+    going out — a sub-second window Twilio routinely hits. The receipt is recorded on the
+    in-flight record (the door acks, no raise), never truncating the rest of the answer, and
+    the record is delivered once every chunk is reported delivered."""
     await create_record(store, answered_channel_record("m-early", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
     assert await store.claim_delivery("m-early", time.time(), "worker-1", 120) == 1
 
@@ -885,10 +887,9 @@ async def test_a_mid_send_receipt_is_parked_and_applied_when_the_send_completes(
         # for chunk one actually lands in.
         if len(channel.sends) == 2:
             await delivery_module.record_delivery_status("twilio", "w1-1", DeliveryReceipt.DELIVERED)
-            # The receipt is staged, not applied — the send is still in flight.
-            staged = await stored_record(store, "m-early")
-            assert staged.delivery_status is DeliveryStatus.PENDING_DELIVERY
-            assert staged.pending_receipt is DeliveryStatus.DELIVERED
+            sending = await stored_record(store, "m-early")
+            assert sending.delivery_status is DeliveryStatus.PENDING_DELIVERY
+            assert sending.receipts == {"w1-1": DeliveryStatus.DELIVERED}
 
     channel = ScriptedSendChannel("w1", watch=_receipt_arrives)
     _wire_channel(monkeypatch, channel)
@@ -896,10 +897,13 @@ async def test_a_mid_send_receipt_is_parked_and_applied_when_the_send_completes(
 
     assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"]
     record = await stored_record(store, "m-early")
-    # The completing provisional write applied the parked receipt straight to delivered,
-    # skipping provisional entirely, and cleared the staged field.
-    assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert record.pending_receipt is None
+    assert record.delivery_status is DeliveryStatus.PROVISIONAL
+    assert record.receipts == {"w1-1": DeliveryStatus.DELIVERED}
+
+    await delivery_module.record_delivery_status("twilio", "w1-2", DeliveryReceipt.DELIVERED)
+    assert (await stored_record(store, "m-early")).delivery_status is DeliveryStatus.PROVISIONAL
+    await delivery_module.record_delivery_status("twilio", "w1-3", DeliveryReceipt.DELIVERED)
+    assert (await stored_record(store, "m-early")).delivery_status is DeliveryStatus.DELIVERED
 
 
 async def test_a_stale_failed_write_cannot_undo_a_completed_send(monkeypatch, delivery_redis, store):

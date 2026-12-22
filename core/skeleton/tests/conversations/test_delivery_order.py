@@ -39,7 +39,7 @@ from .conftest import (
     install_send_channel,
     send_records,
 )
-from .delivery_harness import ScriptedSendChannel, answered_parts_record, no_grace_timers
+from .delivery_harness import ScriptedSendChannel, answered_parts_record, drain_spawned_deliveries, no_grace_timers
 
 # Every ``notify_user`` send also writes the in-app notifications feed.
 pytestmark = pytest.mark.usefixtures("sink_redis", no_grace_timers.__name__)
@@ -91,6 +91,26 @@ class FanOutChannel(ReceiptChannel):
             self.provider_ids.append(ids[-1])
             self.sent_at.append(time.monotonic())
         return self.outcome(notification, ids)
+
+
+class EarlyReceiptChannel(ReceiptChannel):
+    """A receipt channel whose provider reports the first message ``status`` before its own answer.
+
+    That answer comes ``delay`` after the report; ``sent_at`` stamps the first message at it."""
+
+    def __init__(self, status: DeliveryReceipt, *, delay: float) -> None:
+        self._status = status
+        self._delay = delay
+        super().__init__()
+
+    async def notify(self, notification) -> SendOutcome:
+        outcome = await super().notify(notification)
+        if len(self.sends) == 1:
+            with pytest.raises(LookupError):
+                await _receipt("w1-1", self._status, errors=[{"code": 41}])
+            await asyncio.sleep(self._delay)
+            self.sent_at[0] = time.monotonic()
+        return outcome
 
 
 def _seconds(*expected: float):
@@ -232,6 +252,292 @@ async def test_a_failed_receipt_for_the_previous_part_stops_the_answer_and_fails
 
 
 @in_virtual_time
+async def test_a_failed_receipt_reported_during_a_slow_send_stops_the_answer(lua_env, wire, caplog):
+    channel = wire(EarlyReceiptChannel(DeliveryReceipt.FAILED, delay=2 * _WAIT + 0.1))
+    with caplog.at_level(logging.WARNING):
+        task = await _start_delivery(lua_env, answered_parts_record("m-slow-failed", _parts("first", "second")))
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert channel.sends == ["first", outcome_module._ERROR_ANSWER_TEXT]
+    assert await _status(lua_env, "m-slow-failed") is DeliveryStatus.FAILED
+    assert not any("reported no delivery receipt" in message for message in caplog.messages)
+
+
+@in_virtual_time
+async def test_a_delivered_receipt_reported_during_a_slow_send_releases_the_next_part_at_once(lua_env, wire, caplog):
+    channel = wire(EarlyReceiptChannel(DeliveryReceipt.DELIVERED, delay=2 * _WAIT + 0.1))
+    with caplog.at_level(logging.WARNING):
+        task = await _start_delivery(lua_env, answered_parts_record("m-slow-ok", _parts("first", "second")))
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert channel.sends == ["first", "second"]
+    assert _gaps(channel) == _seconds(0)
+    assert not any("reported no delivery receipt" in message for message in caplog.messages)
+
+
+async def _sent_in_full(lua_env: LuaEnv, message_id: str, *messages: str) -> None:
+    """Deliver an answer of ``messages`` for which no receipt arrives while it is sent."""
+    task = await _start_delivery(lua_env, answered_parts_record(message_id, _parts(*messages)))
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+    assert await _status(lua_env, message_id) is DeliveryStatus.PROVISIONAL
+
+
+@in_virtual_time
+async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_tells_the_participant_once(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    task = await _start_delivery(lua_env, answered_parts_record("m-late-failed", _parts("first", "second", "third")))
+    await poll_until(lambda: channel.sends == ["first", "second"])
+    await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert channel.sends == ["first", "second", "third", outcome_module._ERROR_ANSWER_TEXT]
+    record = await lua_env.store.get_record("m-late-failed")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert [sent.provider_message_ids for sent in record.sends] == [["w1-1"], ["w1-2"], ["w1-3"]]
+
+
+@in_virtual_time
+async def test_a_failed_receipt_for_the_last_part_after_an_earlier_parts_delivered_receipt_tells_the_participant(
+    lua_env, wire
+):
+    channel = wire(ReceiptChannel())
+    task = await _start_delivery(lua_env, answered_parts_record("m-last-failed", _parts("first", "second")))
+    await poll_until(lambda: _indexed(lua_env, "w1-1"))
+    await _receipt("w1-1")
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+    assert await _status(lua_env, "m-last-failed") is DeliveryStatus.PROVISIONAL
+
+    await _receipt("w1-2", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+    await drain_spawned_deliveries()
+
+    assert await _status(lua_env, "m-last-failed") is DeliveryStatus.FAILED
+    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+
+
+@in_virtual_time
+async def test_a_failed_receipt_after_the_whole_answer_is_out_tells_the_participant_at_once(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-out-failed", "first", "second")
+
+    await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    await drain_spawned_deliveries()
+    assert await _status(lua_env, "m-out-failed") is DeliveryStatus.FAILED
+    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+
+
+@in_virtual_time
+async def test_a_one_message_answer_reported_failed_tells_the_participant(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-one-failed", "only")
+
+    await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    await drain_spawned_deliveries()
+    assert await _status(lua_env, "m-one-failed") is DeliveryStatus.FAILED
+    assert channel.sends == ["only", outcome_module._ERROR_ANSWER_TEXT]
+
+
+@in_virtual_time
+async def test_a_reply_is_delivered_once_every_message_it_sent_is_reported_delivered(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    task = await _start_delivery(lua_env, answered_parts_record("m-all", _parts("first", "second")))
+    await poll_until(lambda: _indexed(lua_env, "w1-1"))
+    await _receipt("w1-1")
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+    assert await _status(lua_env, "m-all") is DeliveryStatus.PROVISIONAL
+
+    await _receipt("w1-2")
+
+    assert await _status(lua_env, "m-all") is DeliveryStatus.DELIVERED
+    assert channel.sends == ["first", "second"]
+
+
+@in_virtual_time
+async def test_a_second_failed_receipt_sends_no_second_notice(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-twice", "first", "second")
+
+    await _receipt("w1-1", DeliveryReceipt.FAILED)
+    await _receipt("w1-2", DeliveryReceipt.FAILED)
+    await drain_spawned_deliveries()
+
+    assert await lua_env.store.ingest_receipt("m-twice", "w1-2", DeliveryReceipt.FAILED, time.time()) == 0
+    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+
+
+@in_virtual_time
+async def test_a_failed_receipt_for_a_record_its_sender_already_failed_sends_no_notice(lua_env, wire):
+    # The second part meets a transport fault, which fails the record without a notice.
+    channel = wire(ReceiptChannel(retryable_fail_on=2))
+    task = await _start_delivery(lua_env, answered_parts_record("m-refused", _parts("first", "second")))
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+    assert await _status(lua_env, "m-refused") is DeliveryStatus.FAILED
+
+    await _receipt("w1-1", DeliveryReceipt.FAILED)
+    await drain_spawned_deliveries()
+
+    assert await lua_env.store.ingest_receipt("m-refused", "w1-1", DeliveryReceipt.FAILED, time.time()) == 0
+    assert channel.sends == ["first", "second"]
+
+
+@in_virtual_time
+async def test_a_failed_receipt_after_the_grace_confirmed_the_record_sends_no_notice(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-graced", "only")
+    assert await lua_env.store.confirm_after_grace("m-graced", time.time()) == 1
+
+    await _receipt("w1-1", DeliveryReceipt.FAILED)
+    await drain_spawned_deliveries()
+
+    assert await lua_env.store.ingest_receipt("m-graced", "w1-1", DeliveryReceipt.FAILED, time.time()) == -2
+    assert await _status(lua_env, "m-graced") is DeliveryStatus.DELIVERED
+    assert channel.sends == ["only"]
+
+
+@in_virtual_time
+async def test_a_failed_receipt_for_a_notify_user_send_sends_no_notice(lua_env, wire, monkeypatch):
+    await lua_env.manager.put_route(_channel_route())
+    channel = wire(ReceiptChannel())
+    traced: list[tuple] = []
+
+    async def _trace(channel_name, provider_message_id, status, *, errors=None) -> bool:
+        traced.append((channel_name, provider_message_id, status, errors))
+        return True
+
+    monkeypatch.setattr(delivery_module, "record_send_receipt", _trace)
+    assert await notify_user(ChannelNotification(message="news", recipient=_ADDRESS), channel=_CHANNEL) == ["w1-1"]
+
+    await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+    await drain_spawned_deliveries()
+
+    [record] = await send_records(lua_env)
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert traced == [(_CHANNEL, "w1-1", DeliveryReceipt.FAILED, [{"code": 41}])]
+    assert channel.sends == ["news"]
+
+
+@in_virtual_time
+async def test_a_receipt_before_the_index_is_taken_onto_the_record_by_the_index(lua_env, wire):
+    channel = wire(ReceiptChannel())
+    await lua_env.store.signal_receipt(_CHANNEL, "w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    task = await _start_delivery(lua_env, answered_parts_record("m-before", _parts("first", "second")))
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert channel.sends == ["first", outcome_module._ERROR_ANSWER_TEXT]
+    record = await lua_env.store.get_record("m-before")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.receipts == {"w1-1": DeliveryStatus.FAILED}
+
+
+@in_virtual_time
+async def test_a_notice_that_raises_after_a_failed_receipt_is_logged_and_leaves_the_record_failed(
+    lua_env, wire, monkeypatch, caplog
+):
+    wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-raise", "only")
+
+    async def _raises(*_args) -> None:
+        raise RuntimeError("the notice could not be built")
+
+    monkeypatch.setattr(delivery_module, "notify_refusal", _raises)
+    with caplog.at_level(logging.ERROR):
+        await _receipt("w1-1", DeliveryReceipt.FAILED)
+        with pytest.raises(RuntimeError, match="could not be built"):
+            await drain_spawned_deliveries()
+
+    assert any("delivery task failed" in r.getMessage() and r.exc_info for r in caplog.records)
+    assert await _status(lua_env, "m-raise") is DeliveryStatus.FAILED
+
+
+@in_virtual_time
+async def test_the_receipt_door_answers_before_the_notice_is_sent(lua_env, wire):
+    class _HeldNotice(ReceiptChannel):
+        def __init__(self) -> None:
+            self.released = asyncio.Event()
+            super().__init__()
+
+        async def notify(self, notification) -> SendOutcome:
+            if notification.message == outcome_module._ERROR_ANSWER_TEXT:
+                await self.released.wait()
+            return await super().notify(notification)
+
+    channel = _HeldNotice()
+    wire(channel)
+    await _sent_in_full(lua_env, "m-door", "first", "second")
+
+    started = time.monotonic()
+    await asyncio.wait_for(_receipt("w1-1", DeliveryReceipt.FAILED), WAIT_TIMEOUT_S)
+
+    assert time.monotonic() - started == 0
+    assert await _status(lua_env, "m-door") is DeliveryStatus.FAILED
+    assert channel.sends == ["first", "second"]
+    channel.released.set()
+    await drain_spawned_deliveries()
+    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+
+
+@in_virtual_time
+async def test_a_failed_receipt_for_a_message_the_records_sends_do_not_name_sends_no_notice(lua_env, wire, caplog):
+    channel = wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-stray", "only")
+    # A worker whose lease lapsed indexes its own copy after the holder settled the record.
+    assert await lua_env.store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w0-1"], "m-stray") == 1
+
+    with caplog.at_level(logging.WARNING):
+        await _receipt("w0-1", DeliveryReceipt.FAILED)
+        await drain_spawned_deliveries()
+
+    [warning] = [r for r in caplog.records if "decides nothing" in r.getMessage()]
+    assert warning.levelno == logging.WARNING
+    assert "w0-1" in warning.getMessage()
+    assert "m-stray" in warning.getMessage()
+    assert await _status(lua_env, "m-stray") is DeliveryStatus.PROVISIONAL
+    assert channel.sends == ["only"]
+
+
+@in_virtual_time
+async def test_a_different_report_of_a_message_already_reported_is_logged_and_the_first_stands(lua_env, wire, caplog):
+    wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-changed", "first", "second")
+    await _receipt("w1-1")
+
+    with caplog.at_level(logging.ERROR):
+        await _receipt("w1-1", DeliveryReceipt.FAILED)
+
+    assert any(
+        "or the message's first report; what stands is kept, on the record and on the message's flag alike" in message
+        for message in caplog.messages
+    )
+    [flag] = await lua_env.store.receipt_flags([(_CHANNEL, "w1-1")])
+    assert flag is not None
+    assert flag.status is DeliveryReceipt.DELIVERED
+    assert await _status(lua_env, "m-changed") is DeliveryStatus.PROVISIONAL
+
+
+@in_virtual_time
+async def test_a_record_that_does_not_read_after_its_failed_receipt_is_logged_and_sends_no_notice(
+    lua_env, wire, monkeypatch, caplog
+):
+    channel = wire(ReceiptChannel())
+    await _sent_in_full(lua_env, "m-unread", "only")
+
+    async def _no_record(_message_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(lua_env.store, "get_record", _no_record)
+    with caplog.at_level(logging.ERROR):
+        await _receipt("w1-1", DeliveryReceipt.FAILED)
+        await drain_spawned_deliveries()
+
+    assert any("m-unread" in m and "does not read" in m for m in caplog.messages)
+    assert channel.sends == ["only"]
+
+
+@in_virtual_time
 async def test_a_receipt_that_landed_before_the_hold_releases_the_next_part_at_once(lua_env, wire):
     channel = wire(ReceiptChannel())
     # The provider can report delivery before the send's own return reaches the sender.
@@ -354,7 +660,7 @@ async def test_a_takeover_stops_the_answer_on_the_failed_receipt_of_its_last_par
     await create_record(store, answered_parts_record("m-takeover", _parts("first", "second", "third")))
     await _sent_by_a_dead_worker(lua_env, "m-takeover", ["w1-1", "w1-2"])
     with caplog.at_level(logging.ERROR):
-        # Part one is delivered and its receipt parked on the record; part two's FAILED conflicts with it.
+        # Both receipts are recorded on the record; the resume's hold reads part two's flag.
         await _receipt("w1-1")
         await _receipt("w1-2", DeliveryReceipt.FAILED, errors=[{"code": 41}])
         # The takeover comes after the lease, long past the receipt wait.
@@ -382,45 +688,28 @@ def _retention_ms(lua_env: LuaEnv) -> int:
 
 
 @in_virtual_time
-async def test_a_receipt_during_the_send_keeps_its_flag_for_the_record_retention(lua_env):
-    await create_record(lua_env.store, answered_parts_record("m-kept", _parts("first", "second")))
-    await _sent_by_a_dead_worker(lua_env, "m-kept", ["w1-1"])
-
-    await _receipt("w1-1")
-    assert 2 * _WAIT * 1000 < await lua_env.redis.pttl(_flag_key("w1-1")) <= _retention_ms(lua_env)
-
-    # A conflicting receipt keeps its flag too: the record's verdict stands, the message's own does as well.
-    assert await lua_env.store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-2"], "m-kept") == 1
-    await _receipt("w1-2", DeliveryReceipt.FAILED, errors=[{"code": 41}])
-    assert 2 * _WAIT * 1000 < await lua_env.redis.pttl(_flag_key("w1-2")) <= _retention_ms(lua_env)
-
-
-@in_virtual_time
-async def test_a_receipt_for_a_completed_send_keeps_the_short_flag(lua_env):
+async def test_a_receipts_flag_lives_the_answer_retention(lua_env):
     store = lua_env.store
+
+    async def _lives_the_retention(provider_message_id: str) -> bool:
+        ttl_ms = await lua_env.redis.pttl(_flag_key(provider_message_id))
+        return _retention_ms(lua_env) - 60_000 < ttl_ms <= _retention_ms(lua_env)
+
+    await store.signal_receipt(_CHANNEL, "unknown-1", DeliveryReceipt.DELIVERED)
+    assert await _lives_the_retention("unknown-1")
+
     await create_record(store, answered_parts_record("m-done", _parts("first")))
     assert await store.claim_delivery("m-done", time.time(), "worker-1", 120) == 1
-    assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-1"], "m-done") == 1
-    sent = [SentMessage(part=0, chars=5, provider_message_ids=["w1-1"])]
-    assert await store.mark_provisional("m-done", sent, 1, time.time(), "worker-1") == 1
-
-    await _receipt("w1-1")
-
-    assert 0 < await lua_env.redis.pttl(_flag_key("w1-1")) <= 2 * _WAIT * 1000
-
-
-@in_virtual_time
-async def test_indexing_an_id_keeps_the_flag_its_early_receipt_set(lua_env):
-    store = lua_env.store
-    await create_record(store, answered_parts_record("m-early-flag", _parts("first", "second")))
-    assert await store.claim_delivery("m-early-flag", time.time(), "worker-1", 120) == 1
-    # The provider reports delivery before the send's own return reaches the sender.
+    # The provider reports one message before its send returns, and says nothing of the other.
     await store.signal_receipt(_CHANNEL, "w1-1", DeliveryReceipt.DELIVERED)
-
-    assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-1", "w1-2"], "m-early-flag") == 1
-
-    assert _retention_ms(lua_env) - 60_000 < await lua_env.redis.pttl(_flag_key("w1-1")) <= _retention_ms(lua_env)
+    assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-1", "w1-2"], "m-done") == 1
+    assert await _lives_the_retention("w1-1")
     assert await lua_env.redis.exists(_flag_key("w1-2")) == 0
+
+    sent = [SentMessage(part=0, chars=5, provider_message_ids=["w1-1", "w1-2"])]
+    assert await store.mark_provisional("m-done", sent, 1, time.time(), "worker-1") == 1
+    await _receipt("w1-2")
+    assert await _lives_the_retention("w1-2")
 
 
 @in_virtual_time

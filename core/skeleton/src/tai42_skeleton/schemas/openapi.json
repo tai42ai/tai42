@@ -6072,17 +6072,6 @@
             "default": null,
             "title": "Our Identity"
           },
-          "pending_receipt": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeliveryStatus"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "provider_message_id": {
             "anyOf": [
               {
@@ -6095,6 +6084,17 @@
             ],
             "default": null,
             "title": "Provider Message Id"
+          },
+          "receipts": {
+            "additionalProperties": {
+              "enum": [
+                "delivered",
+                "failed"
+              ],
+              "type": "string"
+            },
+            "title": "Receipts",
+            "type": "object"
           },
           "reply_pending": {
             "default": false,

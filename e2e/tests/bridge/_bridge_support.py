@@ -688,7 +688,7 @@ def transcript_path(route_name: str, thread_id: str, **query: object) -> str:
 
 async def answer_record(bridge: BridgeHarness, route_name: str, text: str) -> dict[str, Any] | None:
     """The route owner's transcript item for the answer carrying ``text`` under ``route_name``, or ``None`` while
-    none is written yet. The whole record, so it carries ``delivery_status`` and ``pending_receipt``."""
+    none is written yet. The whole record, so it carries ``delivery_status`` and ``receipts``."""
     listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
     for thread in listing["items"]:
         transcript = await bridge.api().get(transcript_path(route_name, thread["thread_id"]))
@@ -875,7 +875,7 @@ async def drive_status_to_failed(
     terminal and surfaces on the route owner's failed listing; return that record view.
 
     Retried because a status can arrive in the sub-second window before the send's record
-    reaches ``provisional``, where the receipt is PARKED on the record and applied once the send
+    reaches ``provisional``, where the receipt is recorded and settles the record once the send
     completes; the repeat is idempotent once the record has flipped."""
 
     async def probe() -> dict | None:

@@ -238,9 +238,11 @@ async def test_a_medium_accepted_reply_fires_provisional_once(lua_env, hooks):
     ("receipt", "code", "status"),
     [(DeliveryReceipt.DELIVERED, 2, "delivered"), (DeliveryReceipt.FAILED, 3, "failed")],
 )
-async def test_a_parked_receipt_applied_on_acceptance_fires_the_status_it_landed(receipt, code, status, lua_env, hooks):
+async def test_a_receipt_taken_during_the_send_fires_the_status_it_settled_on_acceptance(
+    receipt, code, status, lua_env, hooks
+):
     await _claimed(lua_env, _reply("m-1"))
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", receipt, time.time()) == 2
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 2
     assert hooks.landed() == []
 
     assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == code
@@ -262,8 +264,8 @@ async def test_a_grace_confirmation_fires_delivered(lua_env, hooks):
 async def test_a_receipt_fires_the_status_it_settled(receipt, status, lua_env, hooks):
     await _provisional(lua_env, _reply("m-1"))
 
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", receipt, time.time()) == 1
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", receipt, time.time()) == 0
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 1
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 0
 
     assert hooks.statuses("m-1") == ["provisional", status]
 
@@ -285,7 +287,7 @@ async def test_a_receipt_landing_right_after_the_acceptance_fires_each_status_on
     await _claimed(lua_env, _reply("m-1"))
 
     async def _receipt() -> None:
-        assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
+        assert await lua_env.store.ingest_receipt("m-1", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
 
     _after_script(lua_env, monkeypatch, "conversations:record:provisional", _receipt)
 

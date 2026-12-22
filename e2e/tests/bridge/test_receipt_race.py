@@ -2,10 +2,10 @@
 
 The platform publishes the outbound reverse index per chunk (so a receipt can resolve to the
 record) BEFORE the send loop reaches ``mark_provisional``. A receipt arriving in that window
-resolves to a record still in ``pending_delivery``; the skeleton seam PARKS it (stages the
-terminal target on ``pending_receipt`` and returns without raising) so the door acks, and the
-completing ``mark_provisional`` applies the parked receipt straight to the terminal. This drives
-that exact ordering end to end.
+resolves to a record still in ``pending_delivery``; the skeleton seam RECORDS it (keeps it on
+``receipts`` under its message and returns without raising) so the door acks, and the record is
+``delivered`` once every message of the answer is reported delivered. This drives that exact
+ordering end to end.
 
 The ordering is made deterministic by a mid-send barrier on the twilio stub: the answer is long
 enough to split into more than one SMS chunk, and the stub holds the SECOND chunk's send open
@@ -14,10 +14,10 @@ while the test posts the vendor status callback for the FIRST chunk's already-in
 (the first chunk is indexed, ``mark_provisional`` has not run). The stub's automatic receipt for
 the first chunk is withheld, so the second chunk goes out only once the platform's receipt wait
 elapses, and the test's own callback is the first chunk's only receipt. While the send is held, the
-record is read back through the route owner's transcript to prove the receipt is parked
-(``delivery_status`` still ``pending_delivery``, ``pending_receipt`` set); once the send
-completes the record is terminal ``delivered`` with the answer intact and every chunk sent
-exactly once.
+record is read back through the route owner's transcript to prove the receipt is recorded
+(``delivery_status`` still ``pending_delivery``, ``receipts`` holding the first chunk's); once the
+send completes and the stub has reported the other chunks the record is terminal ``delivered``
+with the answer intact and every chunk sent exactly once.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def _long_answer(marker: str) -> str:
     return " ".join(f"{marker}-{index:04d}" for index in range(_LONG_ANSWER_TOKENS))
 
 
-async def test_receipt_before_provisional_is_parked_and_applied(
+async def test_receipt_before_provisional_is_recorded_and_counts_toward_delivered(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity = BRIDGE_TWILIO_FROM
@@ -84,9 +84,9 @@ async def test_receipt_before_provisional_is_parked_and_applied(
 
     # The barrier fires after each recorded send; on the second chunk it posts the delivered
     # status for the first chunk's already-indexed sid (the record is still pending_delivery),
-    # then snapshots the record through the owner's transcript to prove the park. Failures are
+    # then snapshots the record through the owner's transcript to prove it is recorded. Failures are
     # captured and re-raised in the test so a barrier fault never hides behind a delivery 5xx.
-    parked: list[dict] = []
+    held: list[dict] = []
     ack_codes: list[int] = []
     errors: list[BaseException] = []
 
@@ -94,9 +94,9 @@ async def test_receipt_before_provisional_is_parked_and_applied(
         # Act once, when the answer's SECOND chunk has just been recorded: the first chunk's sid
         # is already published in the reverse index, the send has not reached mark_provisional, so
         # the record is still pending_delivery. Holding this chunk's send open keeps it there
-        # while the receipt for the first chunk is posted and the parked record is read back.
+        # while the receipt for the first chunk is posted and the record is read back.
         chunks = bridge.fake_twilio.sends_matching(marker)
-        if len(chunks) != 2 or parked or errors:
+        if len(chunks) != 2 or held or errors:
             return
         try:
             status = bridge.twilio_status(message_sid=chunks[0]["sid"], status="delivered", port=port)
@@ -107,7 +107,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
                 deadline=10.0,
                 message="answer record never appeared in the transcript while the send was held",
             )
-            parked.append(snapshot)
+            held.append(snapshot)
         except BaseException as exc:
             errors.append(exc)
 
@@ -117,10 +117,10 @@ async def test_receipt_before_provisional_is_parked_and_applied(
         inbound = bridge.twilio_inbound(our_identity=identity, client=client, text=answer, port=port)
         assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
 
-        # Wait for the held send to capture the parked snapshot (or report a barrier fault). The
+        # Wait for the held send to capture the record's snapshot (or report a barrier fault). The
         # barrier runs in the stub's own loop, so the test must not race past it.
         async def _barrier_done() -> bool:
-            return bool(parked or errors)
+            return bool(held or errors)
 
         await wait_for_async(
             _barrier_done, deadline=45.0, message="the mid-send barrier never posted the early receipt"
@@ -138,14 +138,15 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     # The receipt door acked the early receipt (no 5xx / redelivery storm).
     assert ack_codes == [204], f"expected the held-send receipt to ack 204, saw {ack_codes!r}"
 
-    # The receipt was parked while the record was still pending_delivery: the owner's whole
-    # record carries pending_receipt staged to the terminal target.
-    (snapshot,) = parked
+    # The receipt was recorded while the record was still pending_delivery: the owner's whole
+    # record carries it under the first chunk's sid.
+    (snapshot,) = held
+    first_sid = bridge.fake_twilio.sends_matching(marker)[0]["sid"]
     assert snapshot["delivery_status"] == "pending_delivery", snapshot
-    assert snapshot["pending_receipt"] == "delivered", snapshot
+    assert snapshot["receipts"] == {first_sid: "delivered"}, snapshot
     message_id = snapshot["message_id"]
 
-    # Once the send completes, mark_provisional applies the parked receipt straight to delivered.
+    # Once every chunk is reported delivered, the record is.
     async def _terminal() -> dict | None:
         record = await bridge.get_record(route_name, message_id)
         return record if record["delivery_status"] == "delivered" else None
@@ -154,19 +155,19 @@ async def test_receipt_before_provisional_is_parked_and_applied(
         _terminal, deadline=20.0, message=f"record {message_id} never settled delivered after the send completed"
     )
     assert final["answer"] == answer, "the answer must survive the receipt race intact"
-    assert final.get("pending_receipt") is None, "the parked receipt is cleared once applied"
 
-    # The parked receipt corresponds to already-ledgered chunks: every chunk was sent exactly
+    # The early receipt names an already-ledgered chunk: every chunk was sent exactly
     # once, the recorded parts' provider ids account for each, and nothing is re-sent after the
     # record delivered.
     sent = bridge.fake_twilio.sends_matching(marker)
     sent_count = len(sent)
     ledgered = [provider_id for part in final["sends"] for provider_id in part["provider_message_ids"]]
     assert ledgered == [send["sid"] for send in sent], f"{sent_count} sends but ledgered ids {ledgered!r}"
+    assert final["receipts"] == dict.fromkeys(ledgered, "delivered"), final
     stable = await wait_channel_send_count(bridge.fake_twilio, marker, sent_count, deadline=5.0)
     assert len(stable) == sent_count, "a chunk was re-sent after the record was delivered"
 
-    # The caller projection withholds the delivery bookkeeping: pending_receipt is the route
+    # The caller projection withholds the delivery bookkeeping: receipts are the route
     # owner's alone. A principal the route is shared with reads the transcript as the
     # caller_view, which never carries the field.
     sharee = await create_service_owner(bridge.api(), uniq, role="admin")
@@ -177,4 +178,4 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     caller_transcript = await scoped.get(transcript_path(route_name, thread_id))
     caller_items = [item for item in caller_transcript["items"] if marker in (item.get("answer") or "")]
     assert caller_items, caller_transcript
-    assert all("pending_receipt" not in item for item in caller_items), caller_items
+    assert all("receipts" not in item for item in caller_items), caller_items

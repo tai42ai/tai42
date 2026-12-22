@@ -426,11 +426,10 @@ class ConversationRecord(BaseModel):
     # The participant's reply to that ask over the channel; only on an ask send.
     ask_reply: AskReply | None = None
     attempts: int = 0
-    # A terminal receipt (``delivered``/``failed``) that arrived while the send was still in
-    # flight, staged on the record until the completing provisional write applies it straight to
-    # that terminal. ``None`` while none is staged. Written ONLY by the atomic transitions (never
-    # by ``create_record``), so a fresh record carries ``None``.
-    pending_receipt: DeliveryStatus | None = None
+    # The receipt each sent message took, by provider id: its first report stands. The record's
+    # outcome is the verdict of them all. Written ONLY by the delivery-state scripts (never by
+    # ``create_record``), so a fresh record carries none.
+    receipts: dict[str, Literal[DeliveryStatus.DELIVERED, DeliveryStatus.FAILED]] = Field(default_factory=dict)
     # The first status the delivery-status event announces that the record landed in, kept through every later
     # landing: the outcome its turn's held state writes are released with, whichever landing settles them. ``None``
     # until the record lands in one. Written ONLY by the atomic transitions' landing step; store bookkeeping that no

@@ -530,19 +530,19 @@ async def test_channel_provisional_then_receipt_delivered(monkeypatch):
     assert got.delivery_status is DeliveryStatus.PROVISIONAL
     assert sent_ids(got) == ["out-1"]
     # A positive receipt confirms it delivered.
-    assert await store.ingest_receipt("m1", "twilio", "out-1", DeliveryReceipt.DELIVERED, time.time()) == 1
+    assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, time.time()) == 1
     got = await store.get_record("m1")
     assert got is not None
     assert got.delivery_status is DeliveryStatus.DELIVERED
     # A repeat receipt is idempotent.
-    assert await store.ingest_receipt("m1", "twilio", "out-1", DeliveryReceipt.DELIVERED, time.time()) == 0
+    assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, time.time()) == 0
 
 
 async def test_receipt_failed_marks_failed(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
     await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok")
-    assert await store.ingest_receipt("m1", "twilio", "out-1", DeliveryReceipt.FAILED, time.time()) == 1
+    assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, time.time()) == 1
     got = await store.get_record("m1")
     assert got is not None
     assert got.delivery_status is DeliveryStatus.FAILED
@@ -553,7 +553,7 @@ async def test_receipt_conflicts_with_opposite_terminal(monkeypatch):
     await create_record(store, _record())
     await store.mark_delivered("m1", [], 1, time.time(), "tok")
     # A late FAILED receipt on an already-delivered record is a conflict, not an override.
-    assert await store.ingest_receipt("m1", "twilio", "out-1", DeliveryReceipt.FAILED, time.time()) == -2
+    assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, time.time()) == -2
 
 
 async def test_mark_delivered_idempotent_and_failed_guard(monkeypatch):
@@ -891,10 +891,15 @@ async def test_create_route_present_not_missing(monkeypatch):
     assert await fake.zrange(settings.keyspace.thread_index_key("line", "bridge:line:m1"), 0, -1) == ["m1"]
 
 
-def test_pending_receipt_on_admin_view_absent_from_caller_view():
-    # A receipt staged on an in-flight record is delivery bookkeeping: the operator read sees it,
-    # the caller-scoped read withholds it, like the other delivery-control fields.
-    record = _record("m1", pending_receipt=DeliveryStatus.DELIVERED)
+def test_receipts_on_admin_view_absent_from_caller_view():
+    # The receipts a record took are delivery bookkeeping: the operator read sees them,
+    # the caller-scoped read withholds them, like the other delivery-control fields.
+    record = _record("m1", receipts={"out-1": DeliveryStatus.DELIVERED})
 
-    assert record.view()["pending_receipt"] == DeliveryStatus.DELIVERED.value
-    assert "pending_receipt" not in record.caller_view()
+    assert record.view()["receipts"] == {"out-1": "delivered"}
+    assert "receipts" not in record.caller_view()
+
+
+def test_a_receipt_is_delivered_or_failed_only():
+    with pytest.raises(ValueError, match="receipts"):
+        _record("m1", receipts={"out-1": DeliveryStatus.PROVISIONAL})

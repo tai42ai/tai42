@@ -487,13 +487,16 @@ async def _settle_full_send(
     store: ConversationRecordStore,
     ledger: ChannelSendLedger,
     record: ConversationRecord,
+    channel: Channel,
     sends: list[SentMessage],
     attempts: int,
     token: str,
 ) -> None:
     """Move a record whose every chunk went out to provisional, with its fallback confirmation.
 
-    The ledger is cleared only where this worker's write settled the record.
+    Where the receipts taken during the send already decide the record, it goes straight to that
+    terminal; a message reported failed is told to the participant here, after the answer's last
+    message. The ledger is cleared only where this worker's write settled the record.
     """
     from tai42_skeleton.conversations import delivery as _pkg
 
@@ -504,17 +507,19 @@ async def _settle_full_send(
         _pkg._spawn(_pkg._confirm_after_grace(record.message_id, store.settings.delivery_grace_seconds))
         return
     if outcome == 2:
-        # A receipt parked during the send terminalised the record delivered in the same step; no
-        # grace fallback is needed, the outcome is already recorded.
         await ledger.clear(record.message_id)
-        logger.info("conversations: record %s delivered via a receipt parked during send", record.message_id)
+        logger.info(
+            "conversations: record %s delivered: every message it sent was reported delivered during the send",
+            record.message_id,
+        )
         return
     if outcome == 3:
         await ledger.clear(record.message_id)
         logger.error(
-            "conversations: record %s reported FAILED by the channel via a receipt parked during send",
+            "conversations: record %s ends failed: the channel reported a message of its answer FAILED during the send",
             record.message_id,
         )
+        await notify_refusal(store, record, channel)
         return
     if outcome == -1:
         logger.warning(
@@ -588,5 +593,5 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
     if ended != "sent":
         return ended != "forgotten"
 
-    await _settle_full_send(store, ledger, record, sends, attempts, token)
+    await _settle_full_send(store, ledger, record, channel, sends, attempts, token)
     return True

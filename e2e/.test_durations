@@ -440,7 +440,7 @@
     "tests/bridge/test_person_forget.py::test_erasing_a_person_leaves_a_chat_continued_after_an_unlink": 3.696,
     "tests/bridge/test_person_forget.py::test_erasing_a_person_reaches_a_route_an_unlink_took_off_it": 5.551,
     "tests/bridge/test_person_forget.py::test_the_cli_erases_a_survivor_with_its_absorbed_ids_and_refuses_an_absorbed_id": 2.269,
-    "tests/bridge/test_receipt_race.py::test_receipt_before_provisional_is_parked_and_applied": 16.806,
+    "tests/bridge/test_receipt_race.py::test_receipt_before_provisional_is_recorded_and_counts_toward_delivered": 16.806,
     "tests/bridge/test_reply_to.py::test_a_slack_button_tap_hands_the_asker_the_tapped_message": 6.628,
     "tests/bridge/test_reply_to.py::test_a_slack_thread_reply_under_the_bot_message_is_found": 3.019,
     "tests/bridge/test_reply_to.py::test_a_telegram_button_tap_hands_the_asker_the_tapped_message": 2.472,

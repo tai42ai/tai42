@@ -283,10 +283,11 @@ class AppConversations(Protocol):
         """Ingest a channel's out-of-band delivery receipt for an outbound message.
 
         ``provider_message_id`` is one of the ids a prior ``notify`` or ``deliver`` returned,
-        resolved to its record through the outbound-id reverse index. ``FAILED`` marks the
-        record failed; ``DELIVERED`` confirms a ``provisional`` record. ``errors`` is the
-        provider's error detail, carried onto the trace receipt event of a recorded
-        ``notify_user`` send. Raises when the id resolves to no record.
+        resolved to its record through the outbound-id reverse index. The first report of a message
+        stands. ``FAILED`` marks the record failed; ``DELIVERED`` confirms it once every message it
+        sent is reported delivered. ``errors`` is the provider's error detail, carried onto the
+        trace receipt event of a recorded ``notify_user`` send. Raises when the id resolves to no
+        record.
         """
         ...
 

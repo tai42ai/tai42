@@ -25,7 +25,9 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     """Tell the participant the uniform could-not-deliver notice after a reachable channel refused a reply.
 
     A terminal, non-transport refusal on a reachable channel (an oversized answer, an unrenderable
-    part, or a permanent input refusal) has already failed the record; the participant is then sent
+    part, or a permanent input refusal) has already failed the record, or the channel reported a
+    message of the reply failed by receipt, which ends the record ``failed`` by the receipt door or by
+    the settle of its send; the participant is then sent
     the SAME uniform client-safe text a failed turn the participant sent is answered with, through the
     same channel, resolved via the route's ``reply_texts.error`` when it carries one (a route-lookup
     fault falls back to the built-in text). The notice is a ``notice`` send record of its own,
@@ -39,12 +41,13 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     a session turn's reply to the input it took alike (each an answer the participant awaits). A reply to a turn
     the participant did not send is skipped: an operator's hand-injected send (``operator_send``), the reply to
     an event turn (``inbound_kind`` ``event``) on a client record or on the completion record that answers it,
-    and the reply of a session turn its engine opened (``engine_originated``). None answers anything the
+    and the reply of a session turn its engine opened (``engine_originated``); so is a send record (``sent_by``),
+    this notice's own among them. None answers anything the
     participant asked and the uniform text speaks of "your message", so its refusal fails loudly with the
     record's ``failed`` state, its ERROR log and the failed-delivery listing as the signal, exactly as a
     transport exhaustion's is.
     """
-    if record.operator_send or record.inbound_kind == "event" or record.engine_originated:
+    if record.operator_send or record.inbound_kind == "event" or record.engine_originated or record.sent_by is not None:
         return
 
     from tai42_skeleton.conversations import cache

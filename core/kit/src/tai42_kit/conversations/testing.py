@@ -112,10 +112,11 @@ class StubConversations:
     It answers with ``accept_result``, or raises ``accept_error`` when it is set. Each rejection
     notice is recorded in ``rejected_calls``. Each delivery receipt is recorded in ``status_calls``
     and raises ``status_error`` when it is set; otherwise it applies the receipt seam's contract to
-    the ``SimpleNamespace(delivery_status, pending_receipt)`` a test seeded in ``records`` under its
-    provider message id: on a ``pending_delivery`` record the receipt is parked on
-    ``pending_receipt``, on a ``provisional`` record it becomes the delivery status and clears
-    ``pending_receipt``, and on any other record, or none, it changes nothing.
+    the ``SimpleNamespace(delivery_status, receipts)`` a test seeded in ``records`` under the
+    provider message id of each message it sent: on a ``pending_delivery`` or ``provisional`` record
+    a message's first receipt is kept in ``receipts`` under its id, a ``provisional`` record then
+    turns ``failed`` on a failed receipt and ``delivered`` once every message it is seeded under is
+    reported delivered, and any other record, or none, is left unchanged.
     """
 
     def __init__(self, *, accept_options: Collection[str]) -> None:
@@ -186,14 +187,16 @@ class StubConversations:
         if self.status_error is not None:
             raise self.status_error
         record = self.records.get(provider_message_id)
-        if record is None:
+        if record is None or record.delivery_status not in ("pending_delivery", "provisional"):
             return
-        target = status.value
+        record.receipts.setdefault(provider_message_id, status.value)
         if record.delivery_status == "pending_delivery":
-            record.pending_receipt = target
-        elif record.delivery_status == "provisional":
-            record.delivery_status = target
-            record.pending_receipt = None
+            return
+        reported = [record.receipts.get(sent) for sent, seeded in self.records.items() if seeded is record]
+        if "failed" in reported:
+            record.delivery_status = "failed"
+        elif None not in reported:
+            record.delivery_status = "delivered"
 
 
 class CorrelationStoreRedis:

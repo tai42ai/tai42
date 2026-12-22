@@ -260,6 +260,35 @@ class FakeRecordRedis:
             if name in self._lists:
                 self.ttl_ms[name] = int(ttl_ms)
 
+    # The receipt helpers the record scripts share: a message's first report stands on the row's
+    # ``receipts`` JSON object, and the record's outcome is the verdict of the messages its ``sends`` names.
+    def _record_receipts(self, record_key: str) -> dict[str, str]:
+        return json.loads(self._hashes.get(record_key, {}).get("receipts", "{}"))
+
+    def _record_receipt(self, record_key: str, provider_id: str, status: str) -> str:
+        receipts = self._record_receipts(record_key)
+        if provider_id in receipts:
+            return "same" if receipts[provider_id] == status else "conflict"
+        receipts[provider_id] = status
+        self._hset(record_key, "receipts", _compact(receipts))
+        return "recorded"
+
+    def _record_flagged(self, record_key: str, flag_key: str, provider_id: str) -> None:
+        flag = self._strings.get(flag_key)
+        if flag is not None:
+            self._record_receipt(record_key, provider_id, json.loads(flag)["status"])
+
+    @staticmethod
+    def _sent_ids(sends_json: str) -> list[str]:
+        return [provider_id for part in json.loads(sends_json) for provider_id in part["provider_message_ids"]]
+
+    def _receipt_verdict(self, record_key: str, sends_json: str) -> str | None:
+        receipts = self._record_receipts(record_key)
+        reported = [receipts.get(provider_id) for provider_id in self._sent_ids(sends_json)]
+        if "failed" in reported:
+            return "failed"
+        return "delivered" if reported and all(status == "delivered" for status in reported) else None
+
     def _forget_owned(self, record_key: str, message_id: str) -> None:
         for name in self._owned_names(record_key):
             if name in self._lists:
@@ -696,27 +725,31 @@ class FakeRecordRedis:
 
     def _complete_send_script(self, keys: list[str], argv: list[str]) -> list:
         record_key, message_id = keys[0], argv[4]
-        delivered_index = keys[1 + _INDEXED_STATUSES.index(DeliveryStatus.DELIVERED)]
 
         def write(after: int) -> str:
             row = self._hashes[record_key]
-            final = "delivered" if row.get("ask_reply") else "provisional"
+            n_k3 = int(argv[13])
+            for flag_key, provider_id in zip(keys[after + 2 * n_k3 :], json.loads(argv[17]), strict=True):
+                self._record_flagged(record_key, flag_key, provider_id)
+            final = self._receipt_verdict(record_key, argv[1]) or "provisional"
+            if row.get("ask_reply"):
+                final = "delivered"
             for index_key in keys[1 : _N + 1]:
                 self._zsets.get(index_key, {}).pop(message_id, None)
             row.update(data=argv[0], delivery_status=final, sends=argv[1], attempts=argv[2], updated_at=argv[3])
-            if final == "delivered":
+            if final != "provisional":
                 row["grace_deadline"] = ""
-                self._zsets.setdefault(delivered_index, {})[message_id] = float(argv[6])
+                terminal_index = keys[1 + _INDEXED_STATUSES.index(DeliveryStatus(final))]
+                self._zsets.setdefault(terminal_index, {})[message_id] = float(argv[6])
                 self.ttl_ms[record_key] = int(argv[8])
             else:
                 row["grace_deadline"] = argv[7]
                 self._zsets.setdefault(keys[_N + 1], {})[message_id] = float(argv[5])
-            n_k3 = int(argv[13])
             for key in keys[after : after + n_k3]:
                 self._own_value(record_key, key, message_id, argv[8])
-            for key in keys[after + n_k3 :]:
+            for key in keys[after + n_k3 : after + 2 * n_k3]:
                 self._own_ref(record_key, key, message_id, argv[8])
-            if final == "delivered":
+            if final != "provisional":
                 self._refresh_refs(record_key, argv[8])
             return final
 
@@ -805,8 +838,10 @@ class FakeRecordRedis:
         n_k3 = int(argv[2])
         for key in keys[1 : 1 + n_k3]:
             self._own_value(record_key, key, argv[0], argv[1])
-        for key in keys[1 + n_k3 :]:
+        for key in keys[1 + n_k3 : 1 + 2 * n_k3]:
             self._own_ref(record_key, key, argv[0], argv[1])
+        for flag_key, provider_id in zip(keys[1 + 2 * n_k3 :], json.loads(argv[3]), strict=True):
+            self._record_flagged(record_key, flag_key, provider_id)
         return 1
 
     def _merge_script(self, keys: list[str], argv: list[str]) -> list:
@@ -1225,27 +1260,26 @@ class FakeRecordRedis:
                 return self._answer(0)
             if self._foreign_lease(h, now=argv[3], token=argv[4]):
                 return self._answer(-3)
-            parked = h.get("pending_receipt", "") if h else ""
-            if parked:
-                # A receipt staged during the send terminalises the record in this same step,
-                # straight to the parked terminal, skipping ``provisional``.
+            verdict = self._receipt_verdict(key, argv[0])
+            if verdict is not None:
+                # The receipts taken during the send already decide the record: it lands in that
+                # terminal in this same step, skipping ``provisional``.
                 h.update(  # type: ignore[union-attr]
-                    delivery_status=parked,
+                    delivery_status=verdict,
                     sends=argv[0],
                     attempts=argv[1],
                     updated_at=argv[3],
                     claim="",
                     grace_deadline="",
-                    pending_receipt="",
                 )
                 self.ttl_ms[key] = int(argv[7])
                 self._refresh_refs(key, argv[7])
                 member = argv[5]
                 for index_key in indexes[:-1]:
                     self._zsets.get(index_key, {}).pop(member, None)
-                terminal_index = indexes[3] if parked == "delivered" else indexes[4]
+                terminal_index = indexes[3] if verdict == "delivered" else indexes[4]
                 self._zsets.setdefault(terminal_index, {})[member] = float(argv[8])
-                return self._landed(key, 2 if parked == "delivered" else 3)
+                return self._landed(key, 2 if verdict == "delivered" else 3)
             h.update(  # type: ignore[union-attr]
                 delivery_status="provisional",
                 sends=argv[0],
@@ -1286,7 +1320,6 @@ class FakeRecordRedis:
                 return self._answer(0)
             if self._foreign_lease(h, now=argv[1], token=argv[3]):
                 return self._answer(-3)
-            parked = h.get("pending_receipt", "") if h else ""
             h.update(  # type: ignore[union-attr]
                 delivery_status="failed",
                 attempts=argv[0],
@@ -1294,12 +1327,11 @@ class FakeRecordRedis:
                 updated_at=argv[1],
                 claim="",
                 grace_deadline="",
-                pending_receipt="",
             )
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(indexes, argv[4], argv[5])
-            return self._landed(key, 2 if parked else 1)
+            return self._landed(key, 1)
         if "conversations:record:unreadable" in script:
             # The sweep-owned terminal write: no lease token is threaded, a corrupt row's status
             # is read opaquely, and a provisional row (which the failed script refuses) is owned.
@@ -1311,12 +1343,11 @@ class FakeRecordRedis:
                 return self._answer(-2)
             if self._foreign_lease(h, now=argv[0], token=""):
                 return self._answer(-3)
-            parked = h.get("pending_receipt", "") if h else ""
-            h.update(delivery_status="failed", claim="", grace_deadline="", updated_at=argv[0], pending_receipt="")
+            h.update(delivery_status="failed", claim="", grace_deadline="", updated_at=argv[0])
             self.ttl_ms[key] = int(argv[1])
             self._refresh_refs(key, argv[1])
             self._reindex(indexes, argv[2], argv[3])
-            return self._landed(key, 2 if parked else 1)
+            return self._landed(key, 1)
         if "conversations:record:receipt" in script:
             target = argv[0]
             if status is None:
@@ -1325,18 +1356,19 @@ class FakeRecordRedis:
                 return self._answer(0)
             if status in ("delivered", "failed", "shed"):
                 return self._answer(-2)
-            if status == "pending_delivery":
-                # The send is still in flight: stage the receipt on the record for the completing
-                # provisional write to apply; first parked wins.
-                parked = h.get("pending_receipt", "") if h else ""
-                if parked == target:
-                    return self._answer(0)
-                if parked:
-                    return self._answer(-2)
-                h["pending_receipt"] = target  # type: ignore[index]
-                return self._answer(2)
-            if status != "provisional":
+            provider_id = argv[5]
+            if status != "provisional" and (status != "pending_delivery" or provider_id == ""):
                 return self._answer(-3)
+            if provider_id != "":
+                taken = self._record_receipt(key, provider_id, target)
+                if taken != "recorded":
+                    return self._answer(0 if taken == "same" else -2)
+                if status == "pending_delivery":
+                    return self._answer(2)
+                if provider_id not in self._sent_ids(h["sends"]):  # type: ignore[index]
+                    return self._answer(4)
+                if self._receipt_verdict(key, h["sends"]) != target:  # type: ignore[index]
+                    return self._answer(2)
             h.update(delivery_status=target, updated_at=argv[1], claim="", grace_deadline="")  # type: ignore[union-attr]
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])

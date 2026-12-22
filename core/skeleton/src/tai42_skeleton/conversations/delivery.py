@@ -25,6 +25,7 @@ from tai42_contract.conversations import DeliveryReceipt, conversation_door_kind
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.channels.send_receipts import record_send_receipt
 from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.channel_refusal import notify_refusal
 from tai42_skeleton.conversations.delivery_api import _deliver_api, _post_callback
 from tai42_skeleton.conversations.delivery_channel import _deliver_channel, _sent_messages
 from tai42_skeleton.conversations.ledger import LedgerInconsistentError
@@ -180,25 +181,72 @@ async def _confirm_after_grace(message_id: str, grace_seconds: float) -> None:
 # -- out-of-band receipt sink ------------------------------------------------
 
 
+def _log_receipt(message_id: str, provider_message_id: str, status: DeliveryReceipt, outcome: int, errors: Any) -> None:
+    """The line a receipt's ``ingest_receipt`` outcome calls for, where it calls for one."""
+    if outcome == 2 and status is DeliveryReceipt.DELIVERED:
+        logger.info(
+            "conversations: delivery receipt delivered for message %r of record %s recorded; the record is delivered "
+            "once every message it sent is reported, or by the grace",
+            provider_message_id,
+            message_id,
+        )
+    elif outcome == 2:
+        logger.error(
+            "conversations: the channel reported message %r of record %s FAILED (%r); the record ends failed when "
+            "its send completes and counts that message",
+            provider_message_id,
+            message_id,
+            errors,
+        )
+    elif outcome == 4:
+        logger.warning(
+            "conversations: delivery receipt %s for message %r of record %s recorded; the record's sends do not count "
+            "that message (sent after its worker lost the delivery lease), so it decides nothing",
+            status.value,
+            provider_message_id,
+            message_id,
+        )
+    elif outcome == -2:
+        logger.error(
+            "conversations: delivery receipt %s for message %r of record %s conflicts with what stands — the record's "
+            "settled outcome, or the message's first report; what stands is kept, on the record and on the message's "
+            "flag alike",
+            status.value,
+            provider_message_id,
+            message_id,
+        )
+    elif outcome == 1 and status is DeliveryReceipt.FAILED:
+        logger.error(
+            "conversations: the channel reported message %r of record %s FAILED (%r); the record ends failed",
+            provider_message_id,
+            message_id,
+            errors,
+        )
+
+
 async def record_delivery_status(
     channel: str, provider_message_id: str, status: DeliveryReceipt, *, errors: Any = None
 ) -> None:
     """Ingest a channel's out-of-band receipt for an outbound message.
 
-    Resolves ``provider_message_id`` through the outbound reverse index and applies the
-    receipt atomically. A receipt that lands while the record's send is still in flight is
-    PARKED and applied when the send completes, so the door acks. Raises when the id maps to no
-    record (unknown or already swept), and when it resolves to a record in a state that never
-    sent an answer — a programmer error, since such a record carries no outbound id to resolve.
+    Resolves ``provider_message_id`` through the outbound reverse index and records the receipt on
+    its record atomically, under that message. A receipt that does not decide the record yet — its
+    send is still in flight, or other messages are unreported — is recorded and acked. A ``FAILED``
+    one that ends the record sends the participant the could-not-deliver notice where one is due
+    (:func:`~tai42_skeleton.conversations.channel_refusal.notify_refusal`) in a detached delivery
+    task; the door answers once the receipt is recorded. One landing during the send is told by the
+    settle of that send, after the answer's last message. A receipt for a message the record's
+    ``sends`` does not name decides nothing. Raises when the id maps to no record (unknown or
+    already swept), and when it resolves to a record in a state that never sent an answer — a
+    programmer error, since such a record carries no outbound id to resolve.
 
     A receipt for a ``notify_user`` send record also reaches that send's trace, as the
     ``delivery_receipt`` event carrying ``errors`` (the provider's error detail).
 
     First of all the receipt is flagged by its channel and id, before anything resolves the id, so
     a send holding for this message's delivery is released on any process even when the id is not
-    yet indexed or names no record. A receipt landing while the record's send is in flight keeps its
-    flag for the answer retention, so a worker that resumes the send after the delivery claim lapsed
-    reads it as the uninterrupted send would.
+    yet indexed or names no record. The flag lives the answer retention, so a worker that resumes the
+    send after the delivery claim lapsed reads it as the uninterrupted send would.
     """
     store = get_conversations_manager().records
     await store.signal_receipt(channel, provider_message_id, status, errors)
@@ -208,7 +256,7 @@ async def record_delivery_status(
             f"conversations: delivery receipt names outbound id {provider_message_id!r} on channel {channel!r} "
             "that maps to no answer record"
         )
-    outcome = await store.ingest_receipt(message_id, channel, provider_message_id, status, time.time())
+    outcome = await store.ingest_receipt(message_id, provider_message_id, status, time.time())
     if outcome == -1:
         raise LookupError(
             f"conversations: outbound id {provider_message_id!r} resolved to record {message_id} which no longer exists"
@@ -221,24 +269,17 @@ async def record_delivery_status(
             f"conversations: delivery receipt {status.value} for outbound id {provider_message_id!r} resolved to "
             f"record {message_id}, which is in a state that never sent an answer"
         )
-    if outcome == 2:
-        logger.info(
-            "conversations: delivery receipt %s for record %s arrived before its send finished; parked to apply "
-            "when the send completes",
-            status.value,
-            message_id,
-        )
-        return
-    if outcome == -2:
-        logger.error(
-            "conversations: delivery receipt %s for record %s conflicts with the record's settled outcome — an "
-            "already-terminal state, or a different receipt already parked on the still-sending record; the "
-            "record's outcome stands, and the message's own receipt is kept for the send that holds for it",
-            status.value,
-            message_id,
-        )
-    elif status is DeliveryReceipt.FAILED and outcome == 1:
-        logger.error("conversations: outbound delivery of record %s reported FAILED by the channel", message_id)
+    _log_receipt(message_id, provider_message_id, status, outcome, errors)
+    if outcome == 1 and status is DeliveryReceipt.FAILED:
+        if record is None:
+            logger.error(
+                "conversations: record %s ended failed by the channel's receipt for message %r but does not read; its "
+                "could-not-deliver notice is not sent",
+                message_id,
+                provider_message_id,
+            )
+            return
+        _spawn(notify_refusal(store, record, tai42_app.channels.get(channel)))
 
 
 async def mark_wait_delivered(message_id: str) -> bool:

@@ -447,9 +447,9 @@ WhatsApp reports delivery asynchronously: a send returns `2xx` with a `wamid`, a
 a later `statuses` webhook carries `sent`/`delivered`/`read`/`failed`. The same
 `POST` endpoint records those receipts through the interactions facet — `failed`
 (e.g. a message outside the 24-hour session window, error 131047) marks the
-answer failed loudly; `delivered` confirms it, and so does `read` (Meta sends no
-`delivered` for a message read at once); `sent` only means Meta's servers took the
-message and is ignored.
+answer failed loudly; `delivered` for every message of the answer confirms it, and
+`read` counts as `delivered` (Meta sends no `delivered` for a message read at once);
+`sent` only means Meta's servers took the message and is ignored.
 
 Meta does not keep the order of a series of sends, so the channel declares that it
 confirms delivery by receipt: the platform holds the next send to the same participant

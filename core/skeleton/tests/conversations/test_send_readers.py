@@ -32,7 +32,7 @@ from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.conversations.operator_send import _person_target
 
-from .conftest import create_record
+from .conftest import FakeChannel, _FakeApp, create_record
 from .linked_erase import CHAT, LINE, LINE_B, channel_address, person, states_pg, world
 
 pytestmark = pytest.mark.usefixtures(world.__name__, states_pg.__name__)
@@ -359,6 +359,7 @@ async def test_a_receipt_for_a_notify_send_moves_its_record_and_reaches_its_trac
         return True
 
     monkeypatch.setattr(delivery_module, "record_send_receipt", _trace_receipt)
+    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(FakeChannel()))
 
     await record_delivery_status("twilio", provider_id, receipt, errors=errors)
 

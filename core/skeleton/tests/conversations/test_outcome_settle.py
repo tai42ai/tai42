@@ -393,7 +393,7 @@ async def test_a_receipt_landing_after_provisional_carries_provisional_as_the_fi
     await create_record(lua_env.store, _channel(delivery_status=DeliveryStatus.PENDING_DELIVERY))
     assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
     assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 1
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
 
     assert [(r.delivery_status, r.first_announced_status) for r in settled] == [
         (DeliveryStatus.PROVISIONAL, DeliveryStatus.PROVISIONAL),
@@ -401,12 +401,12 @@ async def test_a_receipt_landing_after_provisional_carries_provisional_as_the_fi
     ]
 
 
-async def test_a_receipt_parked_during_the_send_is_the_first_announced_status(
+async def test_the_status_a_receipt_taken_during_the_send_settles_is_the_first_announced(
     lua_env: LuaEnv, settled: list[ConversationRecord]
 ) -> None:
     await create_record(lua_env.store, _channel(delivery_status=DeliveryStatus.PENDING_DELIVERY))
     assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 2
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 2
     assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 2
 
     assert [(r.delivery_status, r.first_announced_status) for r in settled] == [
