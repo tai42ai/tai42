@@ -31,8 +31,8 @@ async def register_conversation_completion_tools() -> None:
 async def redrive_pending_conversations() -> None:
     """Resume on boot the conversation records a stopped process left stranded.
 
-    Intake re-drive must run FIRST: it gives every stranded ``accepted`` record a terminal
-    outcome, which is work the delivery re-drive then picks up. A reply minted
+    The intake re-drive gives every stranded ``accepted`` record a terminal outcome and sends it.
+    The delivery re-drive resumes the records whose delivery a stopped process left; a reply minted
     less than a delivery lease ago is left to its minting worker and the periodic sweep. No-op
     with no backend. The sweep is established separately (post-swap), so it starts once the swap
     has retired the previous generation's sweep, rather than while this handler runs during the
