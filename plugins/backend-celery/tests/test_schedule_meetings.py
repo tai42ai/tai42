@@ -198,7 +198,7 @@ _RUN_STATE = ["HSET", "ZADD"]
 @pytest.mark.parametrize(
     ("act", "written"),
     [
-        (_replace, ["HSET", "HSET", *_RUN_STATE]),
+        (_replace, ["HSET", "HSET", *_RUN_STATE, "SREM"]),
         (_new_cadence, ["HSET", *_RUN_STATE]),
         (lambda store, beat, name: store.set_paused(name, False), ["HSET", *_RUN_STATE]),
         (lambda store, beat, name: store.delete(name), ["HEXISTS", "ZREM", "DEL"]),
