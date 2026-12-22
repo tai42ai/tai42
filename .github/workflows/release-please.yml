@@ -36,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.HAS_RELEASE_TOKEN == 'true'
+        with:
+          fetch-depth: 0 # run.js reads a commit's files here when GitHub's list, cut at 3,000, may not be whole
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: env.HAS_RELEASE_TOKEN == 'true'
         with:
