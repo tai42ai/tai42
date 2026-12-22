@@ -2264,7 +2264,7 @@
         "type": "object"
       },
       "ApiKeyEdit": {
-        "description": "A partial api-key edit — only the fields present are overwritten.\n\nA ``null``/``{}``/``\"\"`` value clears an optional gate.",
+        "description": "A partial api-key edit — only the fields present are overwritten.\n\nA ``null``/``{}``/``\"\"`` value clears an optional gate; a ``description`` is none, and is\nrefused null or empty.",
         "properties": {
           "condition": {
             "anyOf": [

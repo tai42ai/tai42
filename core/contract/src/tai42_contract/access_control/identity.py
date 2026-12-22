@@ -136,7 +136,7 @@ class ApiKeyIdentityProvider(IdentityProvider):
     not mint and implements the plain :class:`IdentityProvider`). The api-key
     identity record — key hash -> ``{user_id, description}`` plus the reverse
     user -> hash lookup — is OWNED by the provider's storage. Every method here
-    mutates the provider's OWN storage; none touches the skeleton's stores.
+    works on the provider's OWN storage; none touches the skeleton's stores.
     """
 
     @abstractmethod

@@ -50,7 +50,8 @@ class ApiKeyCreate(BaseModel):
 class ApiKeyEdit(BaseModel):
     """A partial api-key edit — only the fields present are overwritten.
 
-    A ``null``/``{}``/``""`` value clears an optional gate.
+    A ``null``/``{}``/``""`` value clears an optional gate; a ``description`` is none, and is
+    refused null or empty.
     """
 
     description: str | None = Field(default=None, min_length=1)
