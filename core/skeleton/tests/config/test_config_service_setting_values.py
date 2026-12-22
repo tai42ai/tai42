@@ -2,31 +2,39 @@
 
 The env writes of :class:`~tai42_skeleton.config.service.ConfigService` are read: the save
 (``apply_env_change``), the derived change, the combined env and manifest write, a profile's save
-and a profile's apply; the marketplace's own write and its undo are not. The check is change-aware:
+and a profile's apply; the marketplace's own write and its undo, and the apply of ``@previous``, are
+not. The settings of each named database and FastMCP's are read as the registered groups are. The check is change-aware:
 a group that could not be read before a write refuses only what it names of the settings the write
 changes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from pathlib import Path
 from typing import Any, Self
 
 import pytest
 from pydantic import Field, model_validator
-from pydantic_settings import SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_kit.logging.settings import LoggingSettings
 from tai42_kit.settings import TaiBaseSettings, registered_settings, settings_value_refusals
 from tai42_kit.settings.registry import registrations_kept
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.boundary import refuse_incomplete_admin_pair
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService, validation
 from tai42_skeleton.marketplace.env_apply import EnvWrite, apply_provides_change, revert_env_write
+from tai42_skeleton.operations import BadRequestError, versioning_gate
+from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.plugins.settings import HostedUiSettings
+from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
 
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._worker_bus import disable_bus
 from ..marketplace._specs import make_spec
 from .fake_pipeline import FakeConfigStore, _service
@@ -347,9 +355,9 @@ async def test_each_validation_of_a_combined_write_reads_the_groups_or_none_does
         done.append("validation")
         refuse_incomplete_admin_pair(env)
 
-    def read() -> object:
+    def read(unregistered: Iterable[type[BaseSettings]]) -> object:
         done.append("reading")
-        return settings_value_refusals()
+        return settings_value_refusals(unregistered)
 
     async def moved(*_args: object, **_kwargs: object) -> None:
         monkeypatch.setenv("NEUTRAL_MOVED", "1")
@@ -374,3 +382,144 @@ async def test_a_group_registered_after_its_value_was_stored_is_read_from_the_ne
 
     assert await _saved({"OTHER_KEY": "v"}, stored=late) == {**late, "OTHER_KEY": "v"}
     assert await _refusal(late) == f"NEUTRAL_LATE_LIMIT: {_NOT_AN_INTEGER}"
+
+
+_DATABASE_PORT = "TAI_DATABASE_DEFAULT_PG_PORT"
+_OTHER_DATABASE_POOL = "TAI_DATABASE_MY_DB_PG_MAX_CONNECTIONS"
+
+
+@pytest.mark.parametrize(
+    ("name", "variable"),
+    [
+        (_DATABASE_PORT, _DATABASE_PORT),
+        (_OTHER_DATABASE_POOL, _OTHER_DATABASE_POOL),
+        (_DATABASE_PORT.lower(), _DATABASE_PORT),
+    ],
+    ids=["the default one", "an unbound one, its name holding _", "a lower-case spelling"],
+)
+async def test_a_named_database_s_value_is_refused_naming_its_variable(name: str, variable: str) -> None:
+    assert await _refusal({name: "x"}) == f"{variable}: {_NOT_AN_INTEGER}"
+
+
+async def test_a_database_s_bad_value_beside_another_database_s_stored_one_is_refused_alone() -> None:
+    refusal = await _refusal({_OTHER_DATABASE_POOL: "x"}, stored={_DATABASE_PORT: "x"})
+
+    assert refusal == f"{_OTHER_DATABASE_POOL}: {_NOT_AN_INTEGER}"
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "line"),
+    [
+        ("FASTMCP_PORT", "x", f"FASTMCP_PORT: {_NOT_AN_INTEGER}"),
+        (
+            "FASTMCP_LOG_LEVEL",
+            "bogus",
+            "FASTMCP_LOG_LEVEL: Input should be 'DEBUG', 'INFO', 'WARNING', 'ERROR' or 'CRITICAL'",
+        ),
+        ("FASTMCP_DOCKET_CONCURRENCY", "x", f"FASTMCP_DOCKET_CONCURRENCY: {_NOT_AN_INTEGER}"),
+        ("FASTMCP_DOCKET__CONCURRENCY", "x", "FASTMCP_DOCKET: concurrency: the value is refused (int_parsing)"),
+    ],
+)
+async def test_a_fastmcp_value_is_refused_naming_its_variable(name: str, value: str, line: str) -> None:
+    assert await _refusal({name: value}) == line
+
+
+@pytest.mark.parametrize("name", [_DATABASE_PORT, "FASTMCP_PORT"])
+async def test_a_stored_bad_value_of_a_database_or_fastmcp_blocks_no_other_write_and_is_mended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    """The stored env is the working directory's ``.env``, the env file both declare."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(f"{name}=x\n")
+    monkeypatch.setattr(ConfigService, "_stored_env_file", lambda _self: str(tmp_path / ".env"))
+    stored = {name: "x"}
+
+    assert await _saved({"OTHER_KEY": "v"}, stored=stored) == {**stored, "OTHER_KEY": "v"}
+    assert await _saved({name: "7000"}, stored=stored) == {name: "7000"}
+    assert await _saved({name: ""}, stored=stored) == {}
+
+
+@pytest.mark.parametrize(("judged", "readings"), [(True, 3), (False, 0)], ids=["judged", "put back"])
+async def test_each_validation_of_a_profile_s_apply_reads_the_groups_or_none_does(
+    monkeypatch: pytest.MonkeyPatch, judged: bool, readings: int
+) -> None:
+    """The validations: the first, the one run again when its inputs moved, and the one right before the build."""
+    service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}))
+    done: list[str] = []
+
+    def validated(env: dict[str, str]) -> None:
+        done.append("validation")
+        refuse_incomplete_admin_pair(env)
+
+    def read(unregistered: Iterable[type[BaseSettings]]) -> object:
+        done.append("reading")
+        return settings_value_refusals(unregistered)
+
+    async def moved(*_args: object, **_kwargs: object) -> None:
+        monkeypatch.setenv("NEUTRAL_MOVED", "1")
+
+    async def moved_again(_stored: dict[str, str]) -> None:
+        monkeypatch.setenv("NEUTRAL_MOVED", "2")
+
+    monkeypatch.setattr(validation, "refuse_incomplete_admin_pair", validated)
+    monkeypatch.setattr(validation, "settings_value_refusals", read)
+    monkeypatch.setattr(service, "_refuse_held_unpicks", moved)
+
+    await service.apply_replace_env(
+        {"NEUTRAL_SIZE_LIMIT": "3"}, save_previous=moved_again, build_and_swap=_swapped, judge_setting_values=judged
+    )
+
+    assert (done.count("validation"), done.count("reading")) == (3, readings)
+
+
+async def _swapped(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    return Epoch(number=1)
+
+
+@pytest.fixture
+def profiles(monkeypatch: pytest.MonkeyPatch) -> SettingsProfileStoreView:
+    view = SettingsProfileStoreView(MemoryVersionedStore())
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
+    monkeypatch.setattr(profile_ops, "settings_profile_store", lambda: view)
+    return view
+
+
+async def _applied(monkeypatch: pytest.MonkeyPatch, store: FakeConfigStore, name: str) -> None:
+    """Apply the saved profile ``name`` over ``store`` through its operation, the epoch build left out."""
+    service, _admin, bus = _service(store)
+    pipeline = service.apply_replace_env
+
+    async def unbuilt(profile_env: dict[str, str], **kwargs: Any) -> object:
+        return await pipeline(profile_env, build_and_swap=_swapped, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "apply_replace_env", unbuilt)
+        patched.setattr(ConfigService, "from_app", classmethod(lambda _cls: service))
+        patched.setattr(instance.app, "_bus", bus)
+        await profile_ops.apply_profile(name)
+
+
+async def test_the_previous_env_is_put_back_with_a_value_its_setting_refuses(
+    monkeypatch: pytest.MonkeyPatch, profiles: SettingsProfileStoreView
+) -> None:
+    before = {"NEUTRAL_SIZE_LIMIT": "x", "TAI_LOG_LEVEL": "bogus", "KEPT": "1"}
+    await profiles.create_profile("p", SettingsProfileBody(env={"KEPT": "2"}, secret_keys=[]))
+    store = FakeConfigStore(manifest={"mcp": []}, env=dict(before))
+
+    await _applied(monkeypatch, store, "p")
+    assert store.env == {"KEPT": "2"}
+    await _applied(monkeypatch, store, "@previous")
+
+    assert store.env == before
+
+
+async def test_another_profile_holding_a_value_its_setting_refuses_is_not_applied(
+    monkeypatch: pytest.MonkeyPatch, profiles: SettingsProfileStoreView
+) -> None:
+    await profiles.create_profile("p", SettingsProfileBody(env={"NEUTRAL_SIZE_LIMIT": "x"}, secret_keys=[]))
+    store = FakeConfigStore(manifest={"mcp": []}, env={"KEPT": "1"})
+
+    with pytest.raises(BadRequestError, match=f"^NEUTRAL_SIZE_LIMIT: {_NOT_AN_INTEGER}$"):
+        await _applied(monkeypatch, store, "p")
+
+    assert store.env == {"KEPT": "1"}

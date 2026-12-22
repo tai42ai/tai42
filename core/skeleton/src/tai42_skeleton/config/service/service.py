@@ -444,7 +444,8 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         with nothing written.
 
         ``judge_setting_values=False`` is for a write that puts back what stood before: a value a
-        loaded settings group refuses is then stored. Every other refusal still runs.
+        loaded settings group refuses is then stored, except one of the settings the validation
+        itself reads. Every other refusal still runs.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_derived_env_change")
@@ -523,8 +524,8 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
 
         ``judge_setting_values=False`` is for a write whose values code not loaded yet will read (a
         plugin install or update, imported by the reload after the write): a value a loaded
-        settings group refuses is then stored, a platform setting's included. Every other refusal
-        still runs.
+        settings group refuses is then stored, a platform setting's included, except one of the
+        settings the validation itself reads. Every other refusal still runs.
         """
         # STEP 0-3 run under the write exclusion: the stored read, the caller's derive,
         # and both persists are one atomic span so a concurrent write cannot read the same

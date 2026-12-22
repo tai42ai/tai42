@@ -1,18 +1,26 @@
-"""What the registered groups refuse of the process env: each refusal names its group, its env var and no secret."""
+"""What the settings a process reads refuse of its env: each refusal names its group, its env var and no secret."""
 
 from __future__ import annotations
 
 import logging
 import sys
 from collections.abc import Iterator, Mapping
+from pathlib import Path
 from types import ModuleType
 from typing import ClassVar, Self
 
 import pytest
 from pydantic import AliasChoices, BaseModel, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from tai42_kit.settings import DefaultNamespaceMixin, TaiBaseSettings, settings_value_refusals
+from tai42_kit.settings import (
+    DefaultNamespaceMixin,
+    TaiBaseSettings,
+    declare_env_reader,
+    env_file_reads_suspended,
+    settings_value_refusals,
+)
+from tai42_kit.settings.reader_descriptions import declarations_kept
 from tai42_kit.settings.registry import registered_only
 
 _NOT_AN_INTEGER = "Input should be a valid integer, unable to parse string as an integer"
@@ -97,9 +105,40 @@ class _NoSuchFieldSettings(TaiBaseSettings):
     inner: _InnerSettings = Field(default_factory=_InnerSettings)
 
 
+class _ReaderPart(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="NEUTRAL_READER_PART_")
+
+    size: int = 1
+
+
+class _Reader(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="NEUTRAL_READER_",
+        env_file="neutral.env",
+        env_nested_delimiter="__",
+        extra="ignore",
+        nested_model_default_partial_update=True,
+    )
+
+    part: _ReaderPart = _ReaderPart()
+    port: int = 1
+
+
+class _TwoFileReader(_Reader):
+    model_config = SettingsConfigDict(env_file=("neutral.env", "second.env"))
+
+
+class _UnregisteredSettings(TaiBaseSettings):
+    registry_exclude: ClassVar[bool] = True
+
+    model_config = SettingsConfigDict(env_prefix="NEUTRAL_UNREGISTERED_")
+
+    port: int = 1
+
+
 @pytest.fixture(autouse=True)
 def _neutral_groups() -> Iterator[None]:
-    with registered_only(_StoreSettings, _NeutralSettings, _RequiredSettings, _FaultySettings):
+    with declarations_kept(), registered_only(_StoreSettings, _NeutralSettings, _RequiredSettings, _FaultySettings):
         yield
 
 
@@ -275,3 +314,56 @@ def test_the_reading_logs_no_default_namespace_win(
         _StoreSettings()
 
     assert caplog.messages == ["NEUTRAL_STORE_: port ← TAI_DEFAULT_*"]
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("NEUTRAL_READER_PORT", f"NEUTRAL_READER_PORT: {_NOT_AN_INTEGER}"),
+        ("NEUTRAL_READER_PART_SIZE", f"NEUTRAL_READER_PART_SIZE: {_NOT_AN_INTEGER}"),
+        ("NEUTRAL_READER_PART__SIZE", "NEUTRAL_READER_PART: size: the value is refused (int_parsing)"),
+    ],
+    ids=["its own", "its nested reader's", "its nested reader's by the delimited name"],
+)
+def test_a_declared_reader_s_value_is_refused_naming_its_variable(
+    monkeypatch: pytest.MonkeyPatch, name: str, line: str
+) -> None:
+    declare_env_reader(_Reader)
+
+    assert _refused(monkeypatch, {name: "x"}) == [line]
+    assert _refused(monkeypatch, {name: "2"}) == []
+
+
+@pytest.mark.parametrize("reader", [_Reader, _TwoFileReader], ids=["one env file", "two env files"])
+def test_a_declared_reader_s_env_file_is_read_unless_its_reads_are_suspended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reader: type[BaseSettings]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "neutral.env").write_text("NEUTRAL_READER_PORT=x\n")
+    declare_env_reader(reader)
+
+    assert _refused(monkeypatch, {}) == [f"NEUTRAL_READER_PORT: {_NOT_AN_INTEGER}"]
+    with env_file_reads_suspended("neutral.env"):
+        assert _refused(monkeypatch, {}) == []
+
+
+def test_a_reader_whose_declaration_was_dropped_judges_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = {"NEUTRAL_READER_PORT": "x", "NEUTRAL_READER_PART_SIZE": "x"}
+    declare_env_reader(_ReaderPart)
+
+    with declarations_kept():
+        declare_env_reader(_Reader)
+        assert len(_refused(monkeypatch, bad)) == 2
+
+    assert _refused(monkeypatch, bad) == [f"NEUTRAL_READER_PART_SIZE: {_NOT_AN_INTEGER}"]
+
+
+def test_a_class_the_caller_hands_over_is_read_beside_the_registered_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEUTRAL_UNREGISTERED_PORT", "x")
+    monkeypatch.setenv("NEUTRAL_SIZE", "x")
+
+    assert {refusal.variable for refusal in settings_value_refusals()} == {"NEUTRAL_SIZE"}
+    assert {refusal.variable for refusal in settings_value_refusals([_UnregisteredSettings])} == {
+        "NEUTRAL_SIZE",
+        "NEUTRAL_UNREGISTERED_PORT",
+    }

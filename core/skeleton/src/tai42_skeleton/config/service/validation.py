@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
+from tai42_kit.db import named_database_settings
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.settings import SettingValueRefusal, present_env_value, settings_value_refusals
 
@@ -430,24 +431,28 @@ class _ValidationMixin(_ConfigServiceBase):
         _refuse_unrecyclable_merge(stored, changes, ownership)
 
     def _refuse_unreadable_settings(self, effective: dict[str, str], ownership: DeploymentOwnership) -> None:
-        """Refuse a write whose ``effective`` env holds a value a registered settings group refuses.
+        """Refuse a write whose ``effective`` env holds a value a settings group refuses.
+
+        The groups are the registered ones, the declared env readers (FastMCP's settings) and the
+        named databases ``effective`` sets a connection setting of, of the code this process has
+        loaded: a plugin not loaded yet has none.
 
         Change-aware, against the env the stored env converges to now: a group read under that env
         refuses all it refuses of ``effective``; one that could not be read refuses only what it names
         of the settings this write changes, since a group can report one fault at a time and the
         others it holds may have been stored before. A required setting left unset leaves its group
         readable, before the write as after it: its feature is not configured. Raises ``ValueError``
-        with the texts of :func:`~tai42_kit.settings.settings_value_refusals`, each once. The groups
-        are those whose code this process has loaded: a plugin not loaded yet has none.
+        with the texts of :func:`~tai42_kit.settings.settings_value_refusals`, each once.
         """
         stored_env_file = self._stored_env_file()
+        databases = named_database_settings(effective)
         with _environ(effective, stored_env_file=stored_env_file):
-            refused = settings_value_refusals()
+            refused = settings_value_refusals(databases)
         if not refused:
             return
         current = self.effective_env({}, ownership)
         with _environ(current, stored_env_file=stored_env_file):
-            unreadable = {refusal.group for refusal in settings_value_refusals()}
+            unreadable = {refusal.group for refusal in settings_value_refusals(databases)}
         texts = {
             refusal.text
             for refusal in refused
@@ -502,10 +507,15 @@ class _ValidationMixin(_ConfigServiceBase):
         (:meth:`_validate_replace`), judged by ``ownership``. A refusal raises ``ValueError``.
         """
         inputs = await self._manifest_validation_inputs()
-        self._validate_replace(profile_env, ownership, inputs)
+        self._validate_replace(profile_env, ownership, inputs, judge_setting_values=True)
 
     def _validate_replace(
-        self, profile_env: dict[str, str], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
+        self,
+        profile_env: dict[str, str],
+        ownership: DeploymentOwnership,
+        inputs: _ManifestValidationInputs,
+        *,
+        judge_setting_values: bool,
     ) -> None:
         """Validate a whole-env REPLACE (a settings-profile apply) before it persists, against ``inputs``.
 
@@ -514,7 +524,8 @@ class _ValidationMixin(_ConfigServiceBase):
         Refuses what :func:`_refuse_stored_env_write` refuses of the profile's DECLARED payload
         (NEVER the post-carry effective env — the applier legitimately CARRIES the whole X band
         across ``replace_env``), a half-set admin pair, what :meth:`_refuse_unreadable_settings`
-        refuses, and a change that leaves a manifest ``!ENV`` marker dangling against the
+        refuses (unless ``judge_setting_values`` is ``False``, for a replace that puts back an env
+        that stood before), and a change that leaves a manifest ``!ENV`` marker dangling against the
         replace-effective env, refuses a sign-in fall-back value no credential of its item's
         connector among the plugins the persisted manifest loads, and evaluates the backend-needs-bus,
         backend-needs-hooks-store, workers-need-bus, workers-need-shared-stores and apply-window
@@ -525,7 +536,8 @@ class _ValidationMixin(_ConfigServiceBase):
         _refuse_stored_env_write(profile_env, stored, profile_env, ownership, source="a profile")
         effective = self._effective_replace_env(profile_env, ownership)
         refuse_incomplete_admin_pair(effective)
-        self._refuse_unreadable_settings(effective, ownership)
+        if judge_setting_values:
+            self._refuse_unreadable_settings(effective, ownership)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()

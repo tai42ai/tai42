@@ -44,6 +44,7 @@ from tai42_kit.db.registry import (
     database_configured,
     database_password_env,
     database_settings,
+    named_database_settings,
 )
 
 __all__ = [
@@ -72,4 +73,5 @@ __all__ = [
     "database_settings",
     "discover_migrations",
     "migration_status",
+    "named_database_settings",
 ]

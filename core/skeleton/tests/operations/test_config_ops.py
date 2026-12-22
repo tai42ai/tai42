@@ -545,7 +545,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
     )
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, judge_setting_values):  # type: ignore[no-untyped-def]
             return _owe_writer_exit(outcome)
 
     class _Store:

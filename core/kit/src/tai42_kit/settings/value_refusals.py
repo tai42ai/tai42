@@ -1,8 +1,10 @@
-"""What the registered settings groups refuse of the process env, each refusal naming its env var and no secret.
+"""What the settings a process reads refuse of its env, each refusal naming its env var and no secret.
 
-Every registered group whose code is loaded is built from the env as it is at the call, past the
-cached accessors, so a caller that models an env in ``os.environ`` learns what a process started on
-it could not read.
+Three kinds of settings class are read: the registered groups, the declared env readers
+(:func:`~tai42_kit.settings.declare_env_reader`) and the classes the caller hands over, which are
+in neither store. Every one whose code is loaded is built from the env as it is at the call, past
+the cached accessors, so a caller that models an env in ``os.environ`` learns what a process
+started on it could not read.
 
 A required setting the env leaves unset is no refusal: its feature is not configured, and says so
 at use. A feature is so switched on and off one setting at a time.
@@ -11,18 +13,27 @@ at use. A feature is so switched on and off one setting at a time.
 import operator
 import os
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import cache
 from json import JSONDecodeError
 
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
-from pydantic_settings import SettingsError
+from pydantic_settings import BaseSettings, SettingsError
 
 from tai42_kit.model_refusals import _declared_path, _refusal
 from tai42_kit.settings.base import fold_env_name, present_env_value
 from tai42_kit.settings.default_namespace import default_wins_unlogged
-from tai42_kit.settings.registry import SettingsClassInfo, SettingsFieldInfo, _registered_infos, _settings_class_of
+from tai42_kit.settings.env_file import env_file_in_effect
+from tai42_kit.settings.reader_descriptions import _declared_infos
+from tai42_kit.settings.registry import (
+    SettingsClassInfo,
+    SettingsFieldInfo,
+    _extract,
+    _registered_infos,
+    _settings_class_of,
+)
 
 
 @dataclass(frozen=True)
@@ -38,8 +49,11 @@ class SettingValueRefusal:
     text: str
 
 
-def settings_value_refusals() -> frozenset[SettingValueRefusal]:
-    """What the registered settings groups refuse of the env as it is now; empty when every group reads it.
+def settings_value_refusals(unregistered: Iterable[type[BaseSettings]] = ()) -> frozenset[SettingValueRefusal]:
+    """What the settings this process reads refuse of the env as it is now; empty when every group reads it.
+
+    The groups are the registered ones, the declared env readers and ``unregistered``, the settings
+    classes the caller knows to be read and to be in neither store.
 
     A refusal's text starts with what it names: ``<env var>: <the rule>``, the env var the one the
     value was read from (a ``TAI_DEFAULT_*`` one where the setting fell back to it), or
@@ -50,13 +64,14 @@ def settings_value_refusals() -> frozenset[SettingValueRefusal]:
     group's read from its one JSON name, is the rule's name alone, since a validator's own text can
     quote the value.
     """
-    infos = [info for info in _registered_infos() if _is_loaded(info)]
+    described = [*_registered_infos(), *_declared_infos(), *map(_described, unregistered)]
+    infos = [info for info in described if _is_loaded(info)]
     groups = {info.name: info for info in infos}
     refusals: set[SettingValueRefusal] = set()
     with default_wins_unlogged():
         for info in infos:
             try:
-                _settings_class_of(info)()
+                _read(_settings_class_of(info))
             except ValidationError as exc:
                 # A nested group built as a field's default refuses under its own title.
                 refused = info if exc.title == info.name else groups.get(exc.title, info)
@@ -67,6 +82,26 @@ def settings_value_refusals() -> frozenset[SettingValueRefusal]:
                 text = f"{info.name}: cannot be read ({type(exc).__name__})"
                 refusals.add(SettingValueRefusal(info.qualname, None, text))
     return frozenset(refusals)
+
+
+@cache
+def _described(cls: type[BaseSettings]) -> SettingsClassInfo:
+    """The description of ``cls``, made once for the class."""
+    return _extract(cls)
+
+
+def _read(cls: type[BaseSettings]) -> None:
+    """Build ``cls`` from the env as it is now.
+
+    An env file declared in ``model_config`` is read by the framework's own source, which knows no
+    file whose reads are suspended: each one not in effect is left out here.
+    """
+    declared = cls.model_config.get("env_file")
+    if declared is None:
+        cls()
+        return
+    files = [declared] if isinstance(declared, str | os.PathLike) else declared
+    cls(_env_file=[file for file in files if env_file_in_effect(file) is not None])
 
 
 def _model_refusals(group: str, info: SettingsClassInfo, exc: ValidationError) -> Iterator[SettingValueRefusal]:

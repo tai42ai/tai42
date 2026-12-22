@@ -49,6 +49,7 @@ from tai42_e2e.tool_runs import submit
 from tai42_e2e.variants import BusWorker
 from tai42_e2e.waiting import wait_for
 from tai42_e2e.worker_lives import worker_generations
+from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
 
 from ._drain_probe_support import start_drain_probe, wait_drain_probe_done_pids
 
@@ -1317,17 +1318,12 @@ async def test_a_serve_worker_stopped_from_outside_mid_call_reads_leaving_throug
     )
 
 
-# A hot-class int settings field read at every build: a non-integer passes the save-time validator
-# and fails the build.
-_BUILD_POISON_VAR = "ACCESS_CONTROL_CACHE_SIZE"
-
-
 @pytest.mark.timeout(480)
 @pytest.mark.needs(*_SUPERVISED_RECYCLE_NEEDS, "probe-tools", "setting:extension:async_task")
 async def test_a_profile_whose_build_fails_applied_as_a_backend_job_persists_nothing(
     recycle_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """A profile whose build fails, applied as a backend job: the job fails naming the settings
+    """A profile whose build fails, applied as a backend job: the job fails naming the build's
     error, the stored env, the serving generation and every worker's life are unchanged, and no
     worker logged a forbidden line."""
     api = recycle_stack.api()
@@ -1338,7 +1334,7 @@ async def test_a_profile_whose_build_fails_applied_as_a_backend_job_persists_not
     name = uniq("jobpoison")
     await api.put(
         f"/api/config/profiles/{name}",
-        json={"env": {**before_env, _BUILD_POISON_VAR: "not-an-integer"}},
+        json={"env": {**before_env, BUILD_REFUSED_ENV: "1"}},
     )
 
     task_id = await _queue_as_backend_job(recycle_stack, "apply_profile", {"name": name})
@@ -1346,10 +1342,10 @@ async def test_a_profile_whose_build_fails_applied_as_a_backend_job_persists_not
 
     text = " ".join(getattr(part, "text", "") for part in result.content)
     assert result.is_error, f"a profile whose build fails was applied from a backend job: {result!r}"
-    assert "AccessControlSettings" in text, f"the job's failure does not name the settings error: {text}"
+    assert BUILD_REFUSED_ENV in text, f"the job's failure does not name the build's error: {text}"
     after_env = (await api.get("/api/config/env"))["env"]
     assert after_env == before_env, f"a failed build persisted the profile: {before_env} -> {after_env}"
-    assert _BUILD_POISON_VAR not in after_env, after_env
+    assert BUILD_REFUSED_ENV not in after_env, after_env
     assert await _settings_epoch(recycle_stack) == before_epoch
     assert {
         **worker_generations(recycle_stack, "backend"),

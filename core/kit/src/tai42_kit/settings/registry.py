@@ -79,7 +79,7 @@ class SettingsFieldInfo(BaseModel):
 
 
 class SettingsClassInfo(BaseModel):
-    """A registered settings class, identified by its qualified name."""
+    """A settings class as plain data, identified by its qualified name."""
 
     name: str
     module: str
@@ -509,14 +509,14 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
 
 
 def _env_reader_of(info: SettingsClassInfo) -> "EnvReader":
-    """The env-reader description of a registered group; raises for an info no extraction made."""
+    """The env-reader description of an extracted class; raises for an info no extraction made."""
     if info._env_reader is None:
         raise RuntimeError(f"settings group {info.qualname} carries no env-reader description")
     return info._env_reader
 
 
 def _settings_class_of(info: SettingsClassInfo) -> type[BaseSettings]:
-    """The class of a registered group; raises for an info no extraction made."""
+    """The class an extraction described; raises for an info no extraction made."""
     if info._settings_class is None:
         raise RuntimeError(f"settings group {info.qualname} carries no settings class")
     return info._settings_class

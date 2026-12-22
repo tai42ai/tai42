@@ -25,7 +25,10 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, TypeAdapter
 from pydantic_settings import BaseSettings
 
 from tai42_kit.settings.registry import (
+    SettingsClassInfo,
     _accepted_env_vars,
+    _env_reader_of,
+    _extract,
     _field_type,
     _qualname,
     _registered_readers,
@@ -70,8 +73,9 @@ class EnvReader(BaseModel):
 
 _READERS = TypeAdapter(tuple[EnvReader, ...])
 
-# The declared readers, keyed by qualified name: a re-declaration replaces the description.
-_DECLARED: dict[str, EnvReader] = {}
+# The declared readers, each its class and its description, keyed by qualified name: a
+# re-declaration replaces both.
+_DECLARED: dict[str, SettingsClassInfo] = {}
 
 # Called with each description, in subscription order (see :func:`on_env_reader_described`).
 _DESCRIBED_LISTENERS: list[Callable[[EnvReader], None]] = []
@@ -141,8 +145,9 @@ def declare_env_reader(cls: type[BaseSettings]) -> None:
     """Declare ``cls`` a reader of the applied env, with every nested settings class it reaches.
 
     Each class is described (:func:`describe_env_reader`) and enters :func:`env_readers`, not the
-    settings registry; each description reaches the :func:`on_env_reader_described` listeners,
-    ``cls`` first. A listener's exception propagates.
+    settings registry, and :func:`~tai42_kit.settings.settings_value_refusals` reads it; each
+    description reaches the :func:`on_env_reader_described` listeners, ``cls`` first. A listener's
+    exception propagates.
     """
     pending: list[type[BaseSettings]] = [cls]
     seen: set[str] = set()
@@ -152,9 +157,9 @@ def declare_env_reader(cls: type[BaseSettings]) -> None:
         if qualname in seen:
             continue
         seen.add(qualname)
-        reader = describe_env_reader(current)
-        _DECLARED[qualname] = reader
-        _notify(reader)
+        info = _extract(current)
+        _DECLARED[qualname] = info
+        _notify(_env_reader_of(info))
         for field_info in current.model_fields.values():
             member = _settings_member(field_info.annotation)
             if member is not None:
@@ -184,6 +189,11 @@ def on_env_reader_described(listener: Callable[[EnvReader], None]) -> Callable[[
     return listener
 
 
+def _declared_infos() -> list[SettingsClassInfo]:
+    """The declared readers, uncopied — for kit-internal read-only scans."""
+    return list(_DECLARED.values())
+
+
 def _sort_key(reader: EnvReader) -> tuple[str, str]:
     return reader.qualname, reader.model_dump_json()
 
@@ -196,7 +206,7 @@ def _sorted_unique(readers: Iterable[EnvReader]) -> tuple[EnvReader, ...]:
 
 def env_readers() -> tuple[EnvReader, ...]:
     """Every env reader of this process: each registered settings group and each declared reader, sorted."""
-    return _sorted_unique([*_registered_readers(), *_DECLARED.values()])
+    return _sorted_unique([*_registered_readers(), *map(_env_reader_of, _DECLARED.values())])
 
 
 def encode_env_readers(readers: Iterable[EnvReader]) -> str:

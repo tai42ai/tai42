@@ -43,6 +43,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
         profile_env: dict[str, str],
         *,
         save_previous: Callable[[dict[str, str]], Awaitable[None]],
+        judge_setting_values: bool = True,
         build_and_swap: Callable[..., Awaitable[Epoch]] = build_and_swap_epoch,
         build_and_discard: Callable[..., Awaitable[None]] = build_and_discard_epoch,
     ) -> ProfileApplyOutcome:
@@ -93,6 +94,9 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
            respawn after the roll — and a non-empty verdict is ERROR-logged once.
 
         ``save_previous`` persists the ``@previous`` snapshot it is handed (step 2).
+        ``judge_setting_values=False`` is for a replace that puts back an env that stood before
+        (``@previous``): a value a loaded settings group refuses, bad when it stood, then stands
+        again. Every other refusal still runs, and a build that cannot read the env still fails it.
         ``build_and_swap`` defaults to the running primitive and is injectable (the recycle roll
         through the service's ``orchestrate``) so the ordering / drain / recycle contract is
         exercised in isolation.
@@ -107,7 +111,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             ownership = await self.deployment_ownership("apply_replace_env")
 
             def validate(inputs: _ManifestValidationInputs) -> None:
-                self._validate_replace(profile_env, ownership, inputs)
+                self._validate_replace(profile_env, ownership, inputs, judge_setting_values=judge_setting_values)
 
             validated = await self._env_validation_inputs()
             validate(validated.process)

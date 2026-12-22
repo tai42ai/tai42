@@ -21,6 +21,7 @@ Every function serves the settings resolved once per process; a settings reset
 """
 
 import re
+from collections.abc import Iterable
 from functools import cache
 from typing import ClassVar
 
@@ -28,9 +29,14 @@ from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.clients.settings import PostgresConnectionSettings
-from tai42_kit.settings import TaiBaseSettings, keyed_settings_cache
+from tai42_kit.settings import TaiBaseSettings, fold_env_name, keyed_settings_cache
 
 _DEFAULT_BINDING = "default"
+
+# The env name of one connection setting of a named database, folded; its group is the database's name.
+_CONNECTION_SETTING_RE = re.compile(
+    rf"TAI_DATABASE_(.+)_(?:{'|'.join(fold_env_name(field) for field in PostgresConnectionSettings.model_fields)})"
+)
 
 
 class DatabaseNotConfiguredError(Exception):
@@ -88,7 +94,9 @@ def _binding_env(component: str) -> str:
 def _database_settings_cls(prefix: str) -> type[PostgresConnectionSettings]:
     # One cached settings class per database prefix; ``_database`` serves its one
     # instance. ``env_prefix`` on the class (not an init override) so ``pg_dsn``
-    # names the exact ``TAI_DATABASE_<NAME>_PG_*`` var in its unconfigured error.
+    # names the exact ``TAI_DATABASE_<NAME>_PG_*`` var in its unconfigured error. Kept out of the
+    # settings registry, which is keyed by qualified name: every database's class has the same one,
+    # so each would replace the last. ``named_database_settings`` gives them to a reader of the env.
     class _Database(PostgresConnectionSettings):
         registry_exclude: ClassVar[bool] = True
 
@@ -99,6 +107,7 @@ def _database_settings_cls(prefix: str) -> type[PostgresConnectionSettings]:
 
 @cache
 def _admin_identity_cls(prefix: str) -> type[_AdminIdentity]:
+    # Kept out of the registry for its shared qualified name; its free text holds no value to refuse.
     class _Admin(_AdminIdentity):
         registry_exclude: ClassVar[bool] = True
 
@@ -111,7 +120,8 @@ def _admin_identity_cls(prefix: str) -> type[_AdminIdentity]:
 def _binding_settings_cls(env_var: str) -> type[_ComponentBinding]:
     # One cached settings class per binding env var so the read goes through the
     # settings machinery (env + ``.env``, case-insensitive) rather than a raw
-    # ``os.environ`` peek. ``_binding_value`` serves its one resolved value.
+    # ``os.environ`` peek. ``_binding_value`` serves its one resolved value. Kept out of the
+    # registry for its shared qualified name; its free text holds no value to refuse.
     class _Binding(_ComponentBinding):
         registry_exclude: ClassVar[bool] = True
 
@@ -134,7 +144,8 @@ class _DeclaredBinding(TaiBaseSettings):
 def _declared_binding_settings_cls(env_var: str) -> type[_DeclaredBinding]:
     # One cached settings class per binding env var; ``_declared_binding_value``
     # serves its one resolved value. Unset resolves to None so set-vs-default is
-    # observable.
+    # observable. Kept out of the registry for its shared qualified name; its free text
+    # holds no value to refuse.
     class _Declared(_DeclaredBinding):
         registry_exclude: ClassVar[bool] = True
 
@@ -161,6 +172,17 @@ def _binding_value(env_var: str) -> str:
 @keyed_settings_cache
 def _declared_binding_value(env_var: str) -> str | None:
     return _declared_binding_settings_cls(env_var)().value
+
+
+def named_database_settings(names: Iterable[str]) -> list[type[PostgresConnectionSettings]]:
+    """The settings class of each database one of the env ``names`` sets a connection setting of, sorted by name.
+
+    A name is matched as the settings layer matches it, in any case. A database no component binds
+    to is one of them: a value it cannot read stops the process once something binds to it.
+    """
+    matches = (_CONNECTION_SETTING_RE.fullmatch(fold_env_name(name)) for name in names)
+    databases = {match.group(1) for match in matches if match is not None}
+    return [_database_settings_cls(_database_prefix(database)) for database in sorted(databases)]
 
 
 def _is_configured(settings: PostgresConnectionSettings) -> bool:
