@@ -1,0 +1,81 @@
+"""An extension is handed an iterator its tool returns as the list of its items, whatever reads it afterwards."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from tests.tools._handed_returns import COROUTINE_FUNCTIONS, FAILURES, OBJECTS, RETURNS
+
+from tai42_skeleton.app.instance import app
+from tai42_skeleton.manifest import Manifest
+
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__, "door_context", "as_the_platform")
+
+_READ_ONCE = ["yielding", "yielding_async", "mapping", "mapping_async"]
+
+
+@pytest.fixture(autouse=True)
+def _nothing_handed_yet() -> None:
+    for handed in (RETURNS, FAILURES, COROUTINE_FUNCTIONS):
+        handed.clear()
+
+
+def _answer(tool: str, *combo: str, **arguments: Any) -> Any:
+    """The answer of ``tool``'s branch under ``combo``, run by name."""
+    manifest = Manifest.model_validate(
+        {
+            "extensions_modules": ["tests.tools._returned_iterator_extensions", "tests.presets._ext_fixtures"],
+            "tools": [
+                {
+                    "title": "read_once",
+                    "module": "tests.tools._returned_iterator_fixtures",
+                    "include": [tool],
+                    "extensions": {tool: [list(combo)]},
+                }
+            ],
+        }
+    )
+
+    async def run() -> Any:
+        async with app.app_context(manifest):
+            return await app.tools.run_tool("_".join((tool, *combo)), arguments)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("combo", [("keeps",), ("keeps", "exta")], ids=["alone", "under_another"])
+@pytest.mark.parametrize("tool", _READ_ONCE)
+def test_a_return_read_only_once_is_handed_as_its_list(tool: str, combo: tuple[str, ...]) -> None:
+    assert _answer(tool, *combo) == [0, 1, 2]
+    assert RETURNS == [[0, 1, 2]]
+
+
+def test_a_failure_while_yielding_is_met_by_the_extension() -> None:
+    with pytest.raises(ValueError, match="upstream broke"):
+        _answer("failing_partway", "keeps")
+
+    assert [str(failure) for failure in FAILURES] == ["upstream broke"]
+    assert RETURNS == []
+
+
+def test_a_body_that_yields_runs_inside_the_extensions_call() -> None:
+    assert _answer("yielding_its_caller", "keeps") == ["keeps"]
+
+
+def test_an_iterator_another_extension_returns_is_handed_as_its_list() -> None:
+    assert _answer("kept_object", "iterates", "keeps", name="list") == [0, 1, 2]
+    assert RETURNS == [[0, 1, 2]]
+
+
+@pytest.mark.parametrize(("tool", "is_coroutine"), [("kept_object", False), ("kept_object_async", True)])
+@pytest.mark.parametrize("name", OBJECTS)
+def test_any_other_return_is_handed_as_it_is(tool: str, is_coroutine: bool, name: str) -> None:
+    _answer(tool, "keeps", name=name)
+
+    assert COROUTINE_FUNCTIONS[tool] is is_coroutine
+    assert len(RETURNS) == 1
+    assert RETURNS[0] is OBJECTS[name]

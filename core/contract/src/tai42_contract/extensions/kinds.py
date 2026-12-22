@@ -6,6 +6,11 @@ the tool's callable, its current name, and its description, and returns a
 NEW-NAMED callable that the platform binds as a branch tool ALONGSIDE the
 original. :class:`ExtensionFactory` names that shape.
 
+An iterator the tool returns, a tool that yields among them, reaches the
+extension as the list of its items. An iterator inside a returned value, and an
+async generator a plain function returns, reaches it unread: the first reader
+empties it.
+
 Per-kind rules (keyed by :class:`ExtensionKind` properties, never by member):
 
 * **wrapper** (``preserves_schema``) — presents the input schema it received

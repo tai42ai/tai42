@@ -42,6 +42,24 @@ async def test_second_identical_call_is_served_from_cache(
     assert len(records) == 1, f"cache did not memoize: expected 1 execution record, got {records}"
 
 
+@pytest.mark.needs("setting:single-worker")
+async def test_a_tool_that_yields_answers_the_same_items_from_the_cache(
+    extensions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    key = uniq("yielding")
+    args = {"key": key, "count": 3}
+
+    async with extensions_stack.mcp() as mcp:
+        answers = [
+            (await mcp.call_tool("run_tool", {"tool_name": "e2e_yielding_cache", "arguments": args})).data
+            for _ in range(2)
+        ]
+
+    assert answers == [[0, 1, 2], [0, 1, 2]]
+    # The body pushes its record before it yields, and a call answers after its body ended.
+    assert len(extensions_stack.records(key)) == 1
+
+
 async def test_different_arguments_are_a_cache_miss(extensions_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     """A cache that memoized on anything but its arguments — a constant key, a key
     ignoring the args — would serve the FIRST result for every call. So a second call

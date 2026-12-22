@@ -66,7 +66,8 @@ through the batch variant.
 
 ### cache
 
-Branches a tool into a variant that memoizes results by call arguments.
+Branches a tool into a variant that memoizes results by call arguments. A tool whose result
+holds an iterator inside another value must make it a list first: a cached copy of it is empty.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

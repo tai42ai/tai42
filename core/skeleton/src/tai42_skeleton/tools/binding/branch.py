@@ -20,6 +20,7 @@ from tai42_skeleton.tools.binding.call_connection import declare_connection_argu
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
+from tai42_skeleton.tools.binding.returned_iterator import reading_its_iterator
 from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
@@ -137,14 +138,15 @@ def combo_layers(
         # not the original tool, so a transformer->wrapper stack is
         # judged against the transformer's composed schema.
         prev_func = curr_func
+        handed = reading_its_iterator(curr_func)
         # Author config is threaded (by keyword) only to a factory that
         # declares a settings schema (registration ties the schema to the
         # ``config`` parameter); a config-agnostic factory keeps its
         # three-argument signature.
         if extension_registry.config_schema(extension) is not None:
-            curr_func = extension_func(curr_func, curr_name, curr_desc, config=ext_config)
+            curr_func = extension_func(handed, curr_name, curr_desc, config=ext_config)
         else:
-            curr_func = extension_func(curr_func, curr_name, curr_desc)
+            curr_func = extension_func(handed, curr_name, curr_desc)
 
         if curr_func.__name__ == prepared.orig_name:
             raise ValueError(

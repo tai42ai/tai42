@@ -64,6 +64,8 @@ def build_extensions_stack(res: StackResources, variants: Variants) -> StackConf
                     # cache over a tool whose hints are typing names: the branch runs
                     # by name (the in-process run_tool door), not only over MCP.
                     "e2e_typed_echo": [["cache"]],
+                    # cache over a tool that yields: a repeat call answers the same items.
+                    "e2e_yielding": [["cache"]],
                     # chain: transform e2e_echo's output with jq into e2e_record's args;
                     # monitor: suppressed under the call's run span; output_schema:
                     # echo's string result violates the bound schema (validate-and-raise half).
