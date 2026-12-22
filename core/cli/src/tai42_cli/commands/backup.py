@@ -65,8 +65,8 @@ def export_backup(
     typer.echo(document)
     errors: dict[str, str] = json.loads(document)["errors"]
     for name, message in errors.items():
-        # Server text reaches the terminal stripped of control characters, as every rendered value does.
-        echo_stderr(strip_control(f"backup section {name!r} failed to export: {message}"))
+        # Server text reaches the terminal stripped of control characters, its line breaks and tabs kept.
+        echo_stderr(strip_control(f"backup section {name!r} failed to export: {message}", keep="\n\t"))
     if errors:
         raise typer.Exit(code=1)
 

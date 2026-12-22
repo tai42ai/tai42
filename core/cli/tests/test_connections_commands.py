@@ -204,6 +204,17 @@ def test_an_unanswered_ask_prints_the_connection_then_its_line_on_stderr_and_exi
     assert json.loads(as_json.stdout) == answer
 
 
+@_FLOWS
+@pytest.mark.parametrize("outcome", ["ask_held", "ask_closed"])
+def test_an_unanswered_asks_text_keeps_its_line_breaks_and_tabs_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], outcome: str
+) -> None:
+    answer = {"connection_id": "c1", outcome: "line one\n\tline two\x1b"}
+    result = run_cli(monkeypatch, lambda r: data_response(answer), [*argv, "--for-ask", "a1"])
+    assert result.exit_code == 1
+    assert result.stderr.endswith(": line one\n\tline two.\n")
+
+
 def test_sub_services_puts_the_enabled_set(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
     handler = _capture(seen, {"connection_id": "c1", "enabled_sub_services": ["files", "mail"]})

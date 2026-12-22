@@ -68,8 +68,8 @@ def get_template(ctx: typer.Context, template_id: Annotated[str, typer.Argument(
     emit_result(ctx_obj, data)
     schema_error = data.get("schema_error")
     if schema_error:
-        # Server text reaches the terminal stripped of control characters, as every rendered value does.
-        echo_stderr(strip_control(f"Error: {schema_error}"))
+        # Server text reaches the terminal stripped of control characters, its line breaks and tabs kept.
+        echo_stderr(strip_control(f"Error: {schema_error}", keep="\n\t"))
         raise typer.Exit(code=1)
 
 

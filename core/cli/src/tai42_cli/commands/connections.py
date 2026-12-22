@@ -88,7 +88,7 @@ def _emit_flow(ctx_obj: AppContext, data: Any) -> None:
         unanswered = f"Connected. The question this answered is no longer open: {data['ask_closed']}."
     else:
         return
-    echo_stderr(strip_control(unanswered))
+    echo_stderr(strip_control(unanswered, keep="\n\t"))
     raise typer.Exit(code=1)
 
 

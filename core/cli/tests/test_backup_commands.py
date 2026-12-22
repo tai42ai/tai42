@@ -47,6 +47,17 @@ def test_backup_export_section_errors_reach_stderr_and_exit_nonzero(monkeypatch:
     )
 
 
+def test_backup_export_keeps_a_section_errors_line_breaks_and_tabs_on_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = {"version": 1, "sections": {}, "errors": {"templates": "line one\n\tline two\x1b"}}
+    result = run_cli(
+        monkeypatch, lambda r: httpx.Response(200, json=document), ["backup", "export", "--section", "templates"]
+    )
+    assert (result.exit_code, result.stderr) == (
+        1,
+        "backup section 'templates' failed to export: line one\n\tline two\n",
+    )
+
+
 def test_backup_export_error_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return error_response("unknown section(s): bogus", 400)
