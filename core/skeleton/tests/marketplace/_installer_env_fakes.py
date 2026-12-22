@@ -148,10 +148,12 @@ class _FakeSvc:
         self._cm.write_env(changes)
         return ApplyResult(fleet=_fleet_report(), local={"reloaded": True}, document=None)
 
-    async def apply_derived_env_change(self, derive: Any) -> ApplyResult:
+    async def apply_derived_env_change(self, derive: Any, *, judge_setting_values: bool = True) -> ApplyResult:
         return await self.apply_env_change(derive(self._cm.read_env()))
 
-    async def apply_env_and_change(self, prepare: Any, *, manifest_pointer: str | None = None) -> ApplyResult:
+    async def apply_env_and_change(
+        self, prepare: Any, *, manifest_pointer: str | None = None, judge_setting_values: bool = True
+    ) -> ApplyResult:
         import os
 
         stored = self._cm.read_env()

@@ -1,15 +1,19 @@
 """What the registered settings groups refuse of the process env, each refusal naming its env var and no secret.
 
-Every registered group is built from the env as it is at the call, past the cached accessors, so a
-caller that models an env in ``os.environ`` learns what a process started on it could not read.
+Every registered group whose code is loaded is built from the env as it is at the call, past the
+cached accessors, so a caller that models an env in ``os.environ`` learns what a process started on
+it could not read.
 
 A required setting the env leaves unset is no refusal: its feature is not configured, and says so
 at use. A feature is so switched on and off one setting at a time.
 """
 
+import operator
 import os
+import sys
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from json import JSONDecodeError
 
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
@@ -23,23 +27,30 @@ from tai42_kit.settings.registry import SettingsClassInfo, SettingsFieldInfo, _r
 
 @dataclass(frozen=True)
 class SettingValueRefusal:
-    """One refusal: its text, and the refused value, which tells two refusals of one text apart and is never shown."""
+    """One refusal: the group that cannot be read, the env var it names, ``None`` where it names a group, its text.
 
+    ``group`` is the qualified name of the group that was built. A group nested in others is built
+    with each of them, so its one fault is a refusal of each.
+    """
+
+    group: str
+    variable: str | None
     text: str
-    value: str | None = field(default=None, repr=False)
 
 
 def settings_value_refusals() -> frozenset[SettingValueRefusal]:
     """What the registered settings groups refuse of the env as it is now; empty when every group reads it.
 
-    A refusal's text is one line, ``<env var>: <the rule>``, the env var the one the value was read
-    from (a ``TAI_DEFAULT_*`` one where the setting fell back to it), or ``<group>: <the rule>``
-    where a group refuses its settings together. An unset required setting has none. The rule is worded as
+    A refusal's text starts with what it names: ``<env var>: <the rule>``, the env var the one the
+    value was read from (a ``TAI_DEFAULT_*`` one where the setting fell back to it), or
+    ``<group>: <the rule>`` where the group refuses its settings as a whole. An unset required
+    setting has none. A group whose module is not loaded, or no longer holds its class, is not
+    read: the loaded code holds another class, or none. The rule is worded as
     :func:`~tai42_kit.model_refusals.refusals_text` words it; a secret setting's, and a nested
     group's read from its one JSON name, is the rule's name alone, since a validator's own text can
     quote the value.
     """
-    infos = _registered_infos()
+    infos = [info for info in _registered_infos() if _is_loaded(info)]
     groups = {info.name: info for info in infos}
     refusals: set[SettingValueRefusal] = set()
     with default_wins_unlogged():
@@ -49,16 +60,17 @@ def settings_value_refusals() -> frozenset[SettingValueRefusal]:
             except ValidationError as exc:
                 # A nested group built as a field's default refuses under its own title.
                 refused = info if exc.title == info.name else groups.get(exc.title, info)
-                refusals.update(_model_refusals(refused, exc))
+                refusals.update(_model_refusals(info.qualname, refused, exc))
             except SettingsError as exc:
-                refusals.add(_undecoded_refusal(info, exc))
+                refusals.add(_undecoded_refusal(info, groups, exc))
             except Exception as exc:  # a group no process can build is refused, whatever its validator raised
-                refusals.add(SettingValueRefusal(f"{info.name}: cannot be read ({type(exc).__name__})"))
+                text = f"{info.name}: cannot be read ({type(exc).__name__})"
+                refusals.add(SettingValueRefusal(info.qualname, None, text))
     return frozenset(refusals)
 
 
-def _model_refusals(info: SettingsClassInfo, exc: ValidationError) -> Iterator[SettingValueRefusal]:
-    """The refusals ``exc`` makes of the group ``info``, an unset required setting left out."""
+def _model_refusals(group: str, info: SettingsClassInfo, exc: ValidationError) -> Iterator[SettingValueRefusal]:
+    """The refusals ``exc`` makes of the group ``info`` while ``group`` is built, an unset required setting left out."""
     fields = _fields_by_place(info)
     for error in exc.errors(include_url=False):
         loc = error["loc"]
@@ -66,10 +78,10 @@ def _model_refusals(info: SettingsClassInfo, exc: ValidationError) -> Iterator[S
             continue
         refused = fields.get(fold_env_name(str(loc[0]))) if loc else None
         if refused is None:
-            yield SettingValueRefusal(_refusal(info.name, error))
+            yield SettingValueRefusal(group, None, _refusal(info.name, error))
         else:
-            text = f"{_variable(refused)}: {_field_rule(info, refused, error)}"
-            yield SettingValueRefusal(text, value=repr(error["input"]))
+            variable = _variable(refused)
+            yield SettingValueRefusal(group, variable, f"{variable}: {_field_rule(info, refused, error)}")
 
 
 def _fields_by_place(info: SettingsClassInfo) -> Mapping[str, SettingsFieldInfo]:
@@ -88,13 +100,47 @@ def _field_rule(info: SettingsClassInfo, refused: SettingsFieldInfo, error: Erro
     return _refusal(path, error)
 
 
-def _undecoded_refusal(info: SettingsClassInfo, exc: SettingsError) -> SettingValueRefusal:
-    """The refusal of a value the settings layer could not decode; its error quotes the field's name."""
-    for own in info.fields:
-        if f'"{own.name}"' in str(exc):
-            variable = _variable(own)
-            return SettingValueRefusal(f"{variable}: not valid JSON", value=present_env_value(os.environ, variable))
-    return SettingValueRefusal(f"{info.name}: {exc}")
+def _undecoded_refusal(
+    info: SettingsClassInfo, groups: Mapping[str, SettingsClassInfo], exc: SettingsError
+) -> SettingValueRefusal:
+    """The refusal of a value the settings layer could not decode, of ``info`` or of a group nested in it.
+
+    The error quotes the field's name alone, which both can hold; the text that failed tells them apart.
+    """
+    undecoded = exc.__cause__.doc if isinstance(exc.__cause__, JSONDecodeError) else None
+    for own in _own_and_nested_fields(info, groups) if undecoded is not None else ():
+        variable = _variable(own)
+        if f'"{own.name}"' in str(exc) and present_env_value(os.environ, variable) == undecoded:
+            return SettingValueRefusal(info.qualname, variable, f"{variable}: not valid JSON")
+    return SettingValueRefusal(info.qualname, None, f"{info.name}: {exc}")
+
+
+def _own_and_nested_fields(
+    info: SettingsClassInfo, groups: Mapping[str, SettingsClassInfo]
+) -> Iterator[SettingsFieldInfo]:
+    """The fields of ``info``, then those of the groups nested in it at any depth, each group once."""
+    walked = [info]
+    for group in walked:
+        yield from group.fields
+        for own in group.fields:
+            nested = groups.get(own.nested_group) if own.nested_group is not None else None
+            if nested is not None and nested not in walked:
+                walked.append(nested)
+
+
+def _is_loaded(info: SettingsClassInfo) -> bool:
+    """Whether the group's module is loaded and holds the group's class under its name.
+
+    A class defined inside a function has no name in its module: its module being loaded is enough.
+    """
+    module = sys.modules.get(info.module)
+    path = info.qualname.removeprefix(f"{info.module}.")
+    if module is None or "<locals>" in path:
+        return module is not None
+    try:
+        return operator.attrgetter(path)(module) is _settings_class_of(info)
+    except AttributeError:
+        return False
 
 
 def _variable(own: SettingsFieldInfo) -> str:

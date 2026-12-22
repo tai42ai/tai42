@@ -1,9 +1,11 @@
-"""What the registered groups refuse of the process env: one line per refusal, naming the env var and no secret."""
+"""What the registered groups refuse of the process env: each refusal names its group, its env var and no secret."""
 
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Iterator, Mapping
+from types import ModuleType
 from typing import ClassVar, Self
 
 import pytest
@@ -72,6 +74,29 @@ class _FaultySettings(TaiBaseSettings):
         return {"": ""}[value]
 
 
+class _InnerSettings(TaiBaseSettings):
+    model_config = SettingsConfigDict(env_prefix="NEUTRAL_IN_")
+
+    names: list[str] = Field(default_factory=list)
+
+
+# The inner group under a name a class of its own name can nest it by.
+_NESTED = _InnerSettings
+
+
+class _SameFieldSettings(TaiBaseSettings):
+    model_config = SettingsConfigDict(env_prefix="NEUTRAL_OUT_")
+
+    names: list[str] = Field(default_factory=list)
+    inner: _InnerSettings = Field(default_factory=_InnerSettings)
+
+
+class _NoSuchFieldSettings(TaiBaseSettings):
+    model_config = SettingsConfigDict(env_prefix="NEUTRAL_OUT_")
+
+    inner: _InnerSettings = Field(default_factory=_InnerSettings)
+
+
 @pytest.fixture(autouse=True)
 def _neutral_groups() -> Iterator[None]:
     with registered_only(_StoreSettings, _NeutralSettings, _RequiredSettings, _FaultySettings):
@@ -109,8 +134,61 @@ def test_each_refusal_is_a_line_naming_what_refuses_it(
     assert _refused(monkeypatch, env) == lines
 
 
-def test_a_nested_group_s_refusal_is_told_once_by_its_own_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _refused(monkeypatch, {"NEUTRAL_STORE_PORT": "x"}) == [f"NEUTRAL_STORE_PORT: {_NOT_AN_INTEGER}"]
+def test_a_nested_group_s_refusal_names_its_own_variable_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(_refused(monkeypatch, {"NEUTRAL_STORE_PORT": "x"})) == {f"NEUTRAL_STORE_PORT: {_NOT_AN_INTEGER}"}
+
+
+def test_a_nested_group_s_refusal_is_one_of_each_group_built_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEUTRAL_STORE_PORT", "x")
+
+    refusals = settings_value_refusals()
+
+    assert {(refusal.group, refusal.variable) for refusal in refusals} == {
+        (f"{__name__}._StoreSettings", "NEUTRAL_STORE_PORT"),
+        (f"{__name__}._NeutralSettings", "NEUTRAL_STORE_PORT"),
+    }
+
+
+def test_a_refusal_of_a_group_as_a_whole_names_no_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEUTRAL_LOW", "9")
+
+    refusals = settings_value_refusals()
+
+    assert [(refusal.group, refusal.variable) for refusal in refusals] == [(f"{__name__}._NeutralSettings", None)]
+
+
+@pytest.mark.parametrize(
+    ("outer", "outer_env"),
+    [
+        (_SameFieldSettings, {}),
+        (_SameFieldSettings, {"NEUTRAL_OUT_NAMES": '["a"]'}),
+        (_NoSuchFieldSettings, {}),
+    ],
+    ids=["the outer's field unset", "the outer's field good JSON", "no such field in the outer"],
+)
+def test_a_nested_group_s_value_that_is_not_json_names_its_variable_alone(
+    monkeypatch: pytest.MonkeyPatch, outer: type[TaiBaseSettings], outer_env: dict[str, str]
+) -> None:
+    with registered_only(_InnerSettings, outer):
+        assert set(_refused(monkeypatch, {"NEUTRAL_IN_NAMES": "a,b", **outer_env})) == {
+            "NEUTRAL_IN_NAMES: not valid JSON"
+        }
+
+
+def test_a_group_nesting_one_of_its_own_name_is_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    def named_alike() -> type[TaiBaseSettings]:
+        class _InnerSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="NEUTRAL_OUT_")
+
+            inner: _NESTED = Field(default_factory=_NESTED)
+
+        return _InnerSettings
+
+    with registered_only(_InnerSettings, named_alike()):
+        assert set(_refused(monkeypatch, {"NEUTRAL_IN_NAMES": "a,b"})) == {
+            "NEUTRAL_IN_NAMES: not valid JSON",
+            '_InnerSettings: error parsing value for field "names" from source "EnvSettingsSource"',
+        }
 
 
 def test_a_nested_group_s_json_name_is_named_with_the_path_inside_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,7 +198,9 @@ def test_a_nested_group_s_json_name_is_named_with_the_path_inside_it(monkeypatch
 
 
 def test_a_value_of_the_default_namespace_is_named_by_its_shared_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _refused(monkeypatch, {"TAI_DEFAULT_NEUTRAL_PORT": "x"}) == [f"TAI_DEFAULT_NEUTRAL_PORT: {_NOT_AN_INTEGER}"]
+    assert set(_refused(monkeypatch, {"TAI_DEFAULT_NEUTRAL_PORT": "x"})) == {
+        f"TAI_DEFAULT_NEUTRAL_PORT: {_NOT_AN_INTEGER}"
+    }
 
 
 def test_a_required_setting_the_env_leaves_unset_is_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,21 +223,45 @@ def test_a_refusal_carries_no_secret(monkeypatch: pytest.MonkeyPatch, env: dict[
 
     refusals = settings_value_refusals()
 
-    assert [refusal.text for refusal in refusals] == [line]
+    assert {refusal.text for refusal in refusals} == {line}
     assert "hunter2" not in repr(refusals)
 
 
-@pytest.mark.parametrize("name", ["NEUTRAL_SIZE", "NEUTRAL_NAMES"])
-def test_two_refused_values_of_one_variable_are_two_refusals(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    monkeypatch.setenv(name, "x")
-    first = settings_value_refusals()
-    again = settings_value_refusals()
-    monkeypatch.setenv(name, "y")
-    second = settings_value_refusals()
+def _load_plugin(monkeypatch: pytest.MonkeyPatch, class_name: str, modes: str) -> None:
+    """Load ``neutral_plugin`` holding one group, ``class_name``, whose mode is one of ``modes``."""
+    module = ModuleType("neutral_plugin")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    exec(
+        "from typing import Literal\n"
+        "from pydantic_settings import SettingsConfigDict\n"
+        "from tai42_kit.settings import TaiBaseSettings\n"
+        f"class {class_name}(TaiBaseSettings):\n"
+        "    model_config = SettingsConfigDict(env_prefix='NEUTRAL_PLUGIN_')\n"
+        f"    mode: Literal[{modes}] = 'a'\n",
+        module.__dict__,
+    )
 
-    assert first == again
-    assert first.isdisjoint(second)
-    assert [refusal.text for refusal in first] == [refusal.text for refusal in second]
+
+def test_a_class_its_module_no_longer_holds_judges_nothing_and_the_new_one_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _load_plugin(monkeypatch, "FirstSettings", "'a', 'b'")
+    assert _refused(monkeypatch, {"NEUTRAL_PLUGIN_MODE": "c"}) == ["NEUTRAL_PLUGIN_MODE: Input should be 'a' or 'b'"]
+
+    _load_plugin(monkeypatch, "SecondSettings", "'a', 'b', 'c'")
+
+    assert _refused(monkeypatch, {"NEUTRAL_PLUGIN_MODE": "c"}) == []
+    assert _refused(monkeypatch, {"NEUTRAL_PLUGIN_MODE": "z"}) == [
+        "NEUTRAL_PLUGIN_MODE: Input should be 'a', 'b' or 'c'"
+    ]
+
+
+def test_a_class_of_a_dropped_module_judges_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _load_plugin(monkeypatch, "FirstSettings", "'a', 'b'")
+
+    monkeypatch.delitem(sys.modules, "neutral_plugin")
+
+    assert _refused(monkeypatch, {"NEUTRAL_PLUGIN_MODE": "c"}) == []
 
 
 def test_the_reading_logs_no_default_namespace_win(

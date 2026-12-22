@@ -245,8 +245,11 @@ async def write_env(env: dict[str, str], secret_keys: list[str] | None = None) -
     the key, under any spelling of its name: a key that locates the worker bus (a bus URL or the
     bus namespace), a deployment / boot-identity (X-band) key no editor may set, a key the
     deployment sets (set it in the deployment's environment and restart; removing its stored
-    copy is allowed), and a value the setting it sets refuses. Settings a group refuses together
-    are named by their group; a value already stored does not refuse a write of another key.
+    copy is allowed), and a value its settings group refuses. A fault the group finds in its
+    settings as a whole is named by the group. What was already stored is not held against a write:
+    a group that could not be read before it refuses only what it names of the settings this write
+    changes. The worker bus, hooks and sub-MCP settings are read by every write, so a bad value
+    stored there refuses each write until it is mended.
 
     ``secret_keys`` (when not ``None``) replaces the operator's secret marks in the same write;
     the marks variable itself is never accepted as an ``env`` key.

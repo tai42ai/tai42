@@ -2,7 +2,7 @@
 
 Covers the pydantic ``Manifest`` schema, the boundary refusals (X-band, unknown owned-prefix
 settings, key material, a key the deployment sets, an unrecyclable change, dangling ``!ENV``,
-incomplete admin pair, a value its registered setting refuses, a setting naming a stored file
+incomplete admin pair, a value its settings group refuses, a setting naming a stored file
 not shared with everyone, a loaded kind's sign-in fall-back value that is no credential of its
 item's connector, an installed kind's connections setting value its entries' schema refuses),
 the backend-needs-bus and backend-needs-hooks-store invariants in both directions, the workers-need-shared-stores
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 from tai42_kit.model_refusals import refusals_text
-from tai42_kit.settings import settings_value_refusals
+from tai42_kit.settings import SettingValueRefusal, present_env_value, settings_value_refusals
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -127,6 +127,13 @@ def _refuse_stored_env_write(
     refuse_key_material(written, stored)
     refuse_deployment_owned(written, stored, ownership)
     refuse_invalid_connection_entries(written, stored)
+
+
+def _names_a_changed_setting(refusal: SettingValueRefusal, before: Mapping[str, str], after: Mapping[str, str]) -> bool:
+    """Whether ``refusal`` names an env var whose value differs between the envs ``before`` and ``after``."""
+    if refusal.variable is None:
+        return False
+    return present_env_value(before, refusal.variable) != present_env_value(after, refusal.variable)
 
 
 def _check_apply_window(effective: dict[str, str], *, stored_env_file: str | None) -> None:
@@ -355,14 +362,21 @@ class _ValidationMixin(_ConfigServiceBase):
         return inputs
 
     def _validate_env(
-        self, changes: dict[str, str], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
+        self,
+        changes: dict[str, str],
+        ownership: DeploymentOwnership,
+        inputs: _ManifestValidationInputs,
+        *,
+        judge_setting_values: bool,
     ) -> None:
         """Validate an env change before it persists, against ``inputs``.
 
         The change is judged as :meth:`_validate_env_and_manifest` judges a combined write, with the
         persisted manifest as the manifest the write leaves.
         """
-        self._validate_env_and_manifest(changes, self._read_preserved_manifest(), ownership, inputs)
+        self._validate_env_and_manifest(
+            changes, self._read_preserved_manifest(), ownership, inputs, judge_setting_values=judge_setting_values
+        )
 
     def _validate_env_and_manifest(
         self,
@@ -370,13 +384,16 @@ class _ValidationMixin(_ConfigServiceBase):
         document: Mapping[str, Any],
         ownership: DeploymentOwnership,
         inputs: _ManifestValidationInputs,
+        *,
+        judge_setting_values: bool,
     ) -> None:
         """Validate an env write and the manifest ``document`` it leaves before either persists, against ``inputs``.
 
         ``document`` is the manifest the write leaves: the mutated manifest of a combined
         env-write + manifest-mutate, the persisted manifest of an env change. Refuses what
         :func:`_refuse_stored_env_write` refuses, a half-set admin pair, what
-        :meth:`_refuse_unreadable_settings` refuses, and a change no recycle can carry, resolves
+        :meth:`_refuse_unreadable_settings` refuses (unless ``judge_setting_values`` is ``False``),
+        and a change no recycle can carry, resolves
         ``document``'s ``!ENV`` markers against the post-change effective env (so a marker
         the mutator just wrote resolves against the value the env write supplies, a marker that
         materializes a backend participates, and a dropped reference is caught as dangling),
@@ -392,7 +409,8 @@ class _ValidationMixin(_ConfigServiceBase):
         _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
-        self._refuse_unreadable_settings(effective, ownership)
+        if judge_setting_values:
+            self._refuse_unreadable_settings(effective, ownership)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             refuse_dangling_env_markers(document, effective)
@@ -414,20 +432,29 @@ class _ValidationMixin(_ConfigServiceBase):
     def _refuse_unreadable_settings(self, effective: dict[str, str], ownership: DeploymentOwnership) -> None:
         """Refuse a write whose ``effective`` env holds a value a registered settings group refuses.
 
-        Change-aware: what the groups refuse of the env the stored env converges to now is not
-        refused again, so a stored bad value blocks no write of another key. A required setting the
-        write leaves unset is not refused: its feature is not configured. Raises ``ValueError``,
-        one line per refusal (:func:`~tai42_kit.settings.settings_value_refusals`). The groups are
-        those this process holds registered: a plugin not loaded yet has none.
+        Change-aware, against the env the stored env converges to now: a group read under that env
+        refuses all it refuses of ``effective``; one that could not be read refuses only what it names
+        of the settings this write changes, since a group can report one fault at a time and the
+        others it holds may have been stored before. A required setting left unset leaves its group
+        readable, before the write as after it: its feature is not configured. Raises ``ValueError``
+        with the texts of :func:`~tai42_kit.settings.settings_value_refusals`, each once. The groups
+        are those whose code this process has loaded: a plugin not loaded yet has none.
         """
         stored_env_file = self._stored_env_file()
         with _environ(effective, stored_env_file=stored_env_file):
             refused = settings_value_refusals()
-        if refused:
-            with _environ(self.effective_env({}, ownership), stored_env_file=stored_env_file):
-                refused -= settings_value_refusals()
-        if refused:
-            raise ValueError("\n".join(sorted({refusal.text for refusal in refused})))
+        if not refused:
+            return
+        current = self.effective_env({}, ownership)
+        with _environ(current, stored_env_file=stored_env_file):
+            unreadable = {refusal.group for refusal in settings_value_refusals()}
+        texts = {
+            refusal.text
+            for refusal in refused
+            if refusal.group not in unreadable or _names_a_changed_setting(refusal, current, effective)
+        }
+        if texts:
+            raise ValueError("\n".join(sorted(texts)))
 
     async def _hold_named_stored_files(
         self, span: WriteSpan, after: Mapping[str, str], ownership: DeploymentOwnership

@@ -1,9 +1,10 @@
-"""An env write leaving a value its registered setting refuses: refused before anything is written, naming the setting.
+"""An env write leaving a value its settings group refuses: refused before anything is written, naming the setting.
 
-Every env write of :class:`~tai42_skeleton.config.service.ConfigService` is read: the save
+The env writes of :class:`~tai42_skeleton.config.service.ConfigService` are read: the save
 (``apply_env_change``), the derived change, the combined env and manifest write, a profile's save
-and a profile's apply. The check is change-aware: a value the stored env already holds blocks no
-write of another key.
+and a profile's apply; the marketplace's own write and its undo are not. The check is change-aware:
+a group that could not be read before a write refuses only what it names of the settings the write
+changes.
 """
 
 from __future__ import annotations
@@ -15,17 +16,19 @@ import pytest
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.logging.settings import LoggingSettings
-from tai42_kit.settings import TaiBaseSettings, registered_settings
+from tai42_kit.settings import TaiBaseSettings, registered_settings, settings_value_refusals
 from tai42_kit.settings.registry import registrations_kept
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.config.boundary import refuse_incomplete_admin_pair
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
-from tai42_skeleton.config.service import ConfigService
-from tai42_skeleton.marketplace.env_apply import EnvWrite, revert_env_write
+from tai42_skeleton.config.service import ConfigService, validation
+from tai42_skeleton.marketplace.env_apply import EnvWrite, apply_provides_change, revert_env_write
 from tai42_skeleton.plugins.settings import HostedUiSettings
 
 from .._worker_bus import disable_bus
+from ..marketplace._specs import make_spec
 from .fake_pipeline import FakeConfigStore, _service
 
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -37,7 +40,11 @@ _PAIR_REFUSAL = "NeutralPairSettings: Value error, NEUTRAL_PAIR_LOW must not exc
 
 @pytest.fixture(autouse=True)
 def _groups(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Neutral groups beside the platform's own: a pair judged together, a second group, one with required settings."""
+    """Neutral groups beside the platform's own.
+
+    A pair judged together, a second group, two with required settings, one holding every shape of
+    fault that hides another: a value that is no JSON, a nested group and two pairs.
+    """
     disable_bus(monkeypatch)
     names = {info.qualname for info in registered_settings()}
     for cls in (HostedUiSettings, LoggingSettings, AccessControlSettings):
@@ -66,6 +73,43 @@ def _groups(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
             host: str
             port: int = Field(gt=0)
+
+        class NeutralGuardedSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="NEUTRAL_GUARDED_")
+
+            host: str
+            low: int = 1
+            high: int = 5
+
+            @model_validator(mode="after")
+            def _ordered(self) -> Self:
+                if self.low > self.high:
+                    raise ValueError("NEUTRAL_GUARDED_LOW must not exceed NEUTRAL_GUARDED_HIGH")
+                return self
+
+        class NeutralInnerSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="NEUTRAL_INNER_")
+
+            port: int = 1
+
+        class NeutralWideSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="NEUTRAL_WIDE_")
+
+            inner: NeutralInnerSettings = Field(default_factory=NeutralInnerSettings)
+            names: list[str] = Field(default_factory=list)
+            size: int = 1
+            low: int = 1
+            high: int = 5
+            first: int = 1
+            last: int = 5
+
+            @model_validator(mode="after")
+            def _ordered(self) -> Self:
+                if self.low > self.high:
+                    raise ValueError("NEUTRAL_WIDE_LOW must not exceed NEUTRAL_WIDE_HIGH")
+                if self.first > self.last:
+                    raise ValueError("NEUTRAL_WIDE_FIRST must not exceed NEUTRAL_WIDE_LAST")
+                return self
 
         yield
 
@@ -194,10 +238,46 @@ async def test_a_stored_bad_value_blocks_no_write_of_another_key_and_can_be_corr
     assert await _saved({"NEUTRAL_SIZE_LIMIT": ""}, stored=stored) == {"NEUTRAL_PAIR_LOW": "9"}
 
 
-async def test_a_stored_bad_value_replaced_by_another_bad_value_is_refused() -> None:
-    refusal = await _refusal({"NEUTRAL_SIZE_LIMIT": "y"}, stored={"NEUTRAL_SIZE_LIMIT": "x"})
+@pytest.mark.parametrize(
+    ("stored", "correction"),
+    [
+        ({"NEUTRAL_WIDE_NAMES": "a,b", "NEUTRAL_WIDE_SIZE": "x"}, {"NEUTRAL_WIDE_NAMES": '["a"]'}),
+        ({"NEUTRAL_INNER_PORT": "x", "NEUTRAL_WIDE_SIZE": "x"}, {"NEUTRAL_INNER_PORT": "2"}),
+        ({"NEUTRAL_WIDE_SIZE": "x", "NEUTRAL_WIDE_LOW": "9"}, {"NEUTRAL_WIDE_SIZE": "2"}),
+        ({"NEUTRAL_WIDE_LOW": "9", "NEUTRAL_WIDE_FIRST": "9"}, {"NEUTRAL_WIDE_LOW": "2"}),
+    ],
+    ids=["not JSON", "nested", "a field beside a pair", "the first of two pairs"],
+)
+async def test_one_of_two_stored_faults_of_a_group_can_be_corrected(
+    stored: dict[str, str], correction: dict[str, str]
+) -> None:
+    assert await _saved(correction, stored=stored) == {**stored, **correction}
 
-    assert refusal == f"NEUTRAL_SIZE_LIMIT: {_NOT_AN_INTEGER}"
+
+@pytest.mark.parametrize(
+    ("name", "stored", "value", "rule"),
+    [
+        ("NEUTRAL_SIZE_LIMIT", "x", "y", _NOT_AN_INTEGER),
+        ("NEUTRAL_WIDE_NAMES", "a,b", "c,d", "not valid JSON"),
+    ],
+    ids=["plain", "JSON"],
+)
+async def test_a_stored_bad_value_replaced_by_another_bad_value_is_refused(
+    name: str, stored: str, value: str, rule: str
+) -> None:
+    assert await _refusal({name: value}, stored={name: stored}) == f"{name}: {rule}"
+
+
+async def test_a_new_bad_value_beside_a_stored_one_of_its_group_is_refused_alone() -> None:
+    refusal = await _refusal({"NEUTRAL_WIDE_LOW": "y"}, stored={"NEUTRAL_WIDE_SIZE": "x"})
+
+    assert refusal == f"NEUTRAL_WIDE_LOW: {_NOT_AN_INTEGER}"
+
+
+async def test_the_last_required_setting_of_a_feature_over_a_stored_broken_pair_is_refused() -> None:
+    refusal = await _refusal({"NEUTRAL_GUARDED_HOST": "h"}, stored={"NEUTRAL_GUARDED_LOW": "9"})
+
+    assert refusal == ("NeutralGuardedSettings: Value error, NEUTRAL_GUARDED_LOW must not exceed NEUTRAL_GUARDED_HIGH")
 
 
 _FEATURE = {"NEUTRAL_FEATURE_HOST": "h", "NEUTRAL_FEATURE_PORT": "1"}
@@ -224,6 +304,63 @@ async def test_a_failed_install_s_undo_clears_the_required_settings_it_wrote() -
     await revert_env_write(service, store, EnvWrite(values={name: ("", value) for name, value in _FEATURE.items()}))
 
     assert {name: value for name, value in store.env.items() if value != ""} == {"KEPT": "1"}
+
+
+async def test_a_failed_install_s_undo_puts_back_a_stored_value_its_setting_refuses() -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={"NEUTRAL_SIZE_LIMIT": "3"})
+    service, _admin, _bus = _service(store)
+
+    await revert_env_write(service, store, EnvWrite(values={"NEUTRAL_SIZE_LIMIT": ("x", "3")}))
+
+    assert store.env == {"NEUTRAL_SIZE_LIMIT": "x"}
+
+
+async def _provides_change(service: ConfigService, changes: dict[str, str]) -> object:
+    return await apply_provides_change(
+        service, make_spec(), lambda _document: None, env=changes, secret_keys=None, env_written=EnvWrite()
+    )
+
+
+async def test_an_update_s_value_the_loaded_version_refuses_is_stored() -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={"NEUTRAL_SIZE_LIMIT": "3"})
+    service, admin, _bus = _service(store)
+
+    await _provides_change(service, {"NEUTRAL_SIZE_LIMIT": "unlimited"})
+
+    assert store.env == {"NEUTRAL_SIZE_LIMIT": "unlimited"}
+    assert admin.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("write", "readings"), [(_provides_change, 0), (_combined_write, 3)], ids=["marketplace", "combined write"]
+)
+async def test_each_validation_of_a_combined_write_reads_the_groups_or_none_does(
+    monkeypatch: pytest.MonkeyPatch,
+    write: Callable[[ConfigService, dict[str, str]], Awaitable[object]],
+    readings: int,
+) -> None:
+    """The validations: the first, the one run again when its inputs moved, and the manifest transaction's."""
+    service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}))
+    done: list[str] = []
+
+    def validated(env: dict[str, str]) -> None:
+        done.append("validation")
+        refuse_incomplete_admin_pair(env)
+
+    def read() -> object:
+        done.append("reading")
+        return settings_value_refusals()
+
+    async def moved(*_args: object, **_kwargs: object) -> None:
+        monkeypatch.setenv("NEUTRAL_MOVED", "1")
+
+    monkeypatch.setattr(validation, "refuse_incomplete_admin_pair", validated)
+    monkeypatch.setattr(validation, "settings_value_refusals", read)
+    monkeypatch.setattr(service, "_refuse_held_unpicks", moved)
+
+    await write(service, {"NEUTRAL_SIZE_LIMIT": "3"})
+
+    assert (done.count("validation"), done.count("reading")) == (3, readings)
 
 
 async def test_a_group_registered_after_its_value_was_stored_is_read_from_the_next_write_on() -> None:
