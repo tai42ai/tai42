@@ -184,6 +184,15 @@ class ApiKeyIdentityProvider(IdentityProvider):
         ...
 
     @abstractmethod
+    async def has_identity(self, user_id: str) -> bool:
+        """Whether ``user_id`` has an identity record; nothing is changed.
+
+        Reads that user's record alone, never the whole store. A fault raises: an existence
+        that could not be read is never answered.
+        """
+        ...
+
+    @abstractmethod
     async def list_identities(self) -> list[tuple[str, str]]:
         """Enumerate every stored identity as ``(user_id, description)``."""
         ...

@@ -40,6 +40,7 @@ from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
 
@@ -819,7 +820,7 @@ async def test_an_identity_record_lost_while_the_edit_runs_is_409_with_the_polic
     assert resp.status_code == 409
     assert response_error(resp) == (
         "user id 'u1' lost its identity record while the edit ran: the description is not saved, "
-        "the rest of the edit is; send the edit again to see what the key takes now"
+        "the rest of the edit was; send the edit again to see what the key takes now"
     )
     assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
     assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
@@ -853,6 +854,51 @@ async def test_an_edit_whose_description_write_fails_is_completed_by_the_same_ed
     assert provider.identities == {"u1": "d2"}
     assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
     assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
+
+
+async def test_a_key_s_description_edit_never_enumerates_the_identities(
+    store: _Fakes, provider: SpyApiKeyProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+
+    async def _damaged_stranger() -> list[tuple[str, str]]:
+        raise ValueError("identity record for user id 'u2' carries no owner claim")
+
+    monkeypatch.setattr(provider, "list_identities", _damaged_stranger)
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"description": "d2"}))
+    assert resp.status_code == 200
+    assert provider.identities == {"u1": "d2"}
+
+
+async def test_a_fault_of_the_identity_store_at_the_check_propagates_with_nothing_written(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+
+    async def _fault(_user_id: str) -> bool:
+        raise ValueError("unreadable identity record")
+
+    monkeypatch.setattr(provider, "has_identity", _fault)
+    with pytest.raises(ValueError, match=r"^unreadable identity record$"):
+        await api_keys.edit_api_key(
+            _req(path_params={"user_id": "u1"}, body={"description": "d2", "condition": _cond("b")})
+        )
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("a")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+
+
+@pytest.mark.parametrize("description", [None, ""])
+async def test_the_operation_refuses_an_empty_description_with_nothing_written(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, description: str | None
+) -> None:
+    await _seed_key(store, condition="a")
+    with pytest.raises(BadRequestError, match=r"^description must be a non-empty string$"):
+        await operations_api_keys.edit_api_key(
+            "u1", {"description": description, "condition": TemplatedText(content="b")}
+        )
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("a")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+    assert provider.description_calls == []
 
 
 async def test_an_edit_refused_by_the_policy_leaves_the_description(

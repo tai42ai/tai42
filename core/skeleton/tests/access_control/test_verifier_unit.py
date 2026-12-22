@@ -107,6 +107,9 @@ class _MintProvider(ApiKeyIdentityProvider):
     async def update_description(self, user_id: str, description: str) -> bool:  # pragma: no cover - unused
         return False
 
+    async def has_identity(self, user_id: str) -> bool:  # pragma: no cover - unused
+        raise NotImplementedError
+
     async def list_identities(self) -> list[tuple[str, str]]:  # pragma: no cover - unused
         return []
 

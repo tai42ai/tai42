@@ -368,8 +368,8 @@ async def test_a_live_key_and_an_unknown_id_are_not_refused_a_description(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
     await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
-    await api_key_lifecycle.refuse_undescribable("u1")
-    await api_key_lifecycle.refuse_undescribable("missing")
+    api_key_lifecycle.refuse_undescribable("u1", await management.api_key_state("u1"))
+    api_key_lifecycle.refuse_undescribable("missing", await management.api_key_state("missing"))
 
 
 @pytest.mark.parametrize("is_principal", [True, False])
@@ -380,7 +380,7 @@ async def test_an_id_no_key_was_minted_on_is_refused_a_description_as_no_api_key
         pg.add_principal("p1")
     pg.add_policy("p1", scopes=["*"])
     with pytest.raises(ValueError, match="not an api key") as refused:
-        await api_key_lifecycle.refuse_undescribable("p1")
+        api_key_lifecycle.refuse_undescribable("p1", await management.api_key_state("p1"))
     assert str(refused.value) == (
         "user id 'p1' is not an api key: no key was minted on it, so it has no key description to edit; "
         "a principal's display name is changed through the principals door"
@@ -420,7 +420,7 @@ async def test_an_orphan_is_refused_a_description_in_the_mint_s_words(
     with pytest.raises(ValueError, match="orphaned policy row") as minted:
         await api_key_lifecycle.add_user_api_key("orphan", "d", ["*"], owner_user_id=OWNER)
     with pytest.raises(ValueError, match="orphaned policy row") as refused:
-        await api_key_lifecycle.refuse_undescribable("orphan")
+        api_key_lifecycle.refuse_undescribable("orphan", await management.api_key_state("orphan"))
     assert str(refused.value) == str(minted.value)
 
 

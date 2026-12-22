@@ -21,8 +21,8 @@ Two backends are reached here, each owning a distinct slice of state:
 - The api-key IDENTITY records are OWNED by the active identity provider plugin, reached
   ONLY through the ``ApiKeyIdentityProvider`` API resolved through the module-level
   registry the runtime auth adapter uses — this module never imports the plugin nor
-  touches ``ac:key:*``. It resolves the mint-capable provider and reads the identity
-  enumeration to classify and list provisioned keys.
+  touches ``ac:key:*``. It resolves the mint-capable provider, asks it for one user's record
+  to classify a key, and reads its enumeration to list provisioned keys.
 
 Backend errors are never swallowed — they propagate so a failed provisioning op is
 loud.
@@ -48,6 +48,9 @@ from tai42_skeleton.template.stored_refs import condition_template_refs
 
 if TYPE_CHECKING:
     from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
+
+type ApiKeyState = Literal["absent", "live", "orphaned", "account"]
+"""What the policy store and the identity provider hold for one user id (:func:`api_key_state`)."""
 
 # Identities that are infrastructure, not provisioned end-user keys, and so are
 # omitted from the enumerated tokens payload.
@@ -196,17 +199,7 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
     return sorted(payload, key=lambda row: row["user_id"])
 
 
-async def _has_identity_record(provider: ApiKeyIdentityProvider, user_id: str) -> bool:
-    """Whether the provider still holds an identity record for ``user_id``.
-
-    The enumeration is the provider API's only NON-destructive existence read (``revoke``
-    answers by destroying the record). A provider fault propagates: a revoke must never
-    proceed on a guessed existence.
-    """
-    return any(uid == user_id for uid, _description in await provider.list_identities())
-
-
-async def api_key_state(user_id: str) -> Literal["absent", "live", "orphaned", "account"]:
+async def api_key_state(user_id: str) -> ApiKeyState:
     """The provisioning state of ``user_id`` across the policy store and identity provider.
 
     - ``absent`` — no policy row;
@@ -216,16 +209,16 @@ async def api_key_state(user_id: str) -> Literal["absent", "live", "orphaned", "
     - ``account`` — a policy row with no fingerprint and no identity record (a
       role-assigned account user, never minted as an api key).
 
-    The classification the import and mint paths read to choose skip / re-mint / mint:
-    one policy read plus (only when a row exists) one provider enumeration. Revoke uses
-    its own identity-first read instead, so a half-finished revoke stays retriable.
+    One policy read plus (only when a row exists) the provider's read of that one user's
+    record; a provider fault propagates. Revoke uses its own identity-first read instead,
+    so a half-finished revoke stays retriable.
     """
     store = access_control_store()
     body = await store.get_policy_body(user_id)
     if body is None:
         return "absent"
     provider = _identity_provider()
-    if await _has_identity_record(provider, user_id):
+    if await provider.has_identity(user_id):
         return "live"
     if is_minted_policy(body):
         return "orphaned"

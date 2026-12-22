@@ -888,6 +888,9 @@ class SpyApiKeyProvider(ApiKeyIdentityProvider):
         self.identities[user_id] = description
         return True
 
+    async def has_identity(self, user_id: str) -> bool:
+        return user_id in self.identities
+
     async def list_identities(self) -> list[tuple[str, str]]:
         return list(self.identities.items())
 

@@ -147,7 +147,7 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
 
     Every refusal comes before the first write, but one. The policy is saved first, then its history, and
     the description last, on the key's identity record: a record lost in between is a 409 that says the
-    rest is saved. After a server error, the same edit sent again completes it.
+    rest was saved. After a server error, the same edit sent again completes it.
     """
     # OFF: access control disabled → refuse the edit with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
@@ -160,8 +160,12 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
 
     policy_updates = {field: value for field, value in updates.items() if field != "description"}
     if "description" in updates:
+        if not isinstance(updates["description"], str) or not updates["description"]:
+            raise BadRequestError("description must be a non-empty string")
+        # Read outside the ``try``: a fault of the identity store is no fault of the request.
+        state = await management.api_key_state(user_id)
         try:
-            await api_key_lifecycle.refuse_undescribable(user_id)
+            api_key_lifecycle.refuse_undescribable(user_id, state)
         except ValueError as exc:
             raise BadRequestError(str(exc)) from exc
     updated = await _edit_key_policy(user_id, **policy_updates)
@@ -172,7 +176,7 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     if "description" in updates and not await api_key_lifecycle.write_key_description(user_id, updates["description"]):
         raise ConflictError(
             f"user id {user_id!r} lost its identity record while the edit ran: the description is not saved, "
-            "the rest of the edit is; send the edit again to see what the key takes now"
+            "the rest of the edit was; send the edit again to see what the key takes now"
         )
     return {"user_id": user_id, "updated": True}
 

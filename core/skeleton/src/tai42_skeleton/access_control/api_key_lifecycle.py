@@ -5,7 +5,7 @@ A key spans three homes, and every op here keeps them in step:
 - The api-key IDENTITY record (key hash → ``{user_id, description}`` plus its
   ``user_id`` → hash reverse lookup) is OWNED by the active identity provider plugin,
   reached ONLY through the ``ApiKeyIdentityProvider`` API (``provision``/``revoke``/
-  ``update_description``/``list_identities``) resolved by
+  ``update_description``/``has_identity``) resolved by
   :mod:`~tai42_skeleton.access_control.management` — this module never imports the
   plugin nor touches ``ac:key:*``.
 - The key's POLICY row (scopes, condition, ``policy_data`` with the key fingerprint and
@@ -37,7 +37,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.management import (
-    _has_identity_record,
+    ApiKeyState,
     _identity_provider,
     api_key_state,
     hold_principal_condition_files,
@@ -290,12 +290,11 @@ async def edit_user_payload(
     return policy
 
 
-async def refuse_undescribable(user_id: str) -> None:
-    """Raise ``ValueError`` when ``user_id`` has a policy row but no identity record to hold a description.
+def refuse_undescribable(user_id: str, state: ApiKeyState) -> None:
+    """Raise ``ValueError`` when ``state``, ``user_id``'s own, is a policy row with no identity record to describe.
 
     An orphaned key's refusal names its repairs; an id no key was minted on is no api key.
     """
-    state = await api_key_state(user_id)
     if state == "orphaned":
         raise _orphaned_key_refusal(user_id)
     if state == "account":
@@ -390,7 +389,7 @@ async def revoke_api_key(user_id: str) -> bool:
     provider = _identity_provider()
     store = access_control_store()
 
-    if await _has_identity_record(provider, user_id):
+    if await provider.has_identity(user_id):
         await _clear_policy_records(user_id)
         # A concurrent revoke that won the race reached the same outcome, so still report True.
         await provider.revoke(user_id)

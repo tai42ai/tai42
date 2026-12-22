@@ -278,6 +278,41 @@ async def test_update_description_record_without_owner_claim_raises(monkeypatch)
         await _provider(fake, monkeypatch).update_description("u1", "new")
 
 
+# -- has_identity ------------------------------------------------------------
+
+
+async def test_has_identity_reads_one_user_s_record_alone(monkeypatch):
+    """Another user's record, one without its owner claim among them, is never read."""
+    fake = FakeRedis(hashes={f"{_KEY_PREFIX}bad": {"user_id": "u2", "description": "two"}})
+    provider = _provider(fake, monkeypatch)
+    hashed = hash_api_key(await provider.provision("u1", "d", owner_user_id="owner-1"))
+    stored = fake.hgetall
+    read: list[str] = []
+
+    async def watched(key):
+        read.append(key)
+        return await stored(key)
+
+    monkeypatch.setattr(fake, "hgetall", watched)
+    assert await provider.has_identity("u1") is True
+    assert await provider.has_identity("nobody") is False
+    assert read == [f"{_KEY_PREFIX}{hashed}"]
+
+
+async def test_has_identity_dangling_reverse_lookup_returns_false(monkeypatch):
+    fake = FakeRedis(strings={f"{_REVERSE_PREFIX}u1": "deadhash"})
+    assert await _provider(fake, monkeypatch).has_identity("u1") is False
+
+
+async def test_has_identity_record_without_owner_claim_raises(monkeypatch):
+    fake = FakeRedis(
+        strings={f"{_REVERSE_PREFIX}u1": "h1"},
+        hashes={f"{_KEY_PREFIX}h1": {"user_id": "u1", "description": "old"}},
+    )
+    with pytest.raises(OwnerlessIdentityError, match="no owner claim"):
+        await _provider(fake, monkeypatch).has_identity("u1")
+
+
 # -- list_identities ---------------------------------------------------------
 
 

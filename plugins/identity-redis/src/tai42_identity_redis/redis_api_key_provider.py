@@ -230,6 +230,18 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
                     continue
         return True
 
+    async def has_identity(self, user_id: str) -> bool:
+        """Whether ``user_id`` has a stored identity record; one without its owner claim is refused loudly."""
+        async with client_ctx(RedisClient, self._redis_settings()) as r:
+            hashed = cast("str | None", await r.get(self._reverse_key(user_id)))
+            if not hashed:
+                return False
+            identity = await hgetall(r, self._identity_key(hashed))
+        if not identity:
+            return False
+        _require_owner_claim(identity, user_id)
+        return True
+
     async def list_identities(self) -> list[tuple[str, str]]:
         """Every stored identity as ``(user_id, description)`` pairs."""
         identities: list[tuple[str, str]] = []

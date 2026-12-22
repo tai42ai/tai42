@@ -54,6 +54,7 @@ The provider implements `tai42_contract.access_control.identity.ApiKeyIdentityPr
 | `provision(user_id, description, *, owner_user_id)` | Mints a raw `sk-…` key, writes the identity record + reverse lookup in one transaction, and returns the **raw** key (surfaced once). `owner_user_id` is **required** — every api key belongs to a principal — and is stored on the record as the owner claim, so `validate_token` surfaces it for per-request attenuation. A `None`/empty owner is a `ValueError` raised before any write. |
 | `revoke(user_id)` | Deletes the identity record + reverse lookup; `False` if the user is unknown. |
 | `update_description(user_id, description)` | Rewrites the record's `description`; `False` if the user is unknown. A present record carrying no owner claim is refused loudly. |
+| `has_identity(user_id)` | Reads that user's record alone and returns whether it is stored. A present record carrying no owner claim is refused loudly. |
 | `list_identities()` | SCANs `ac:key:*` and returns every stored `(user_id, description)`; an enumerated record carrying no owner claim is an invariant breach and is refused loudly. |
 | `healthcheck()` | Probes the provider's OWN Redis storage; raises loudly if the record store is unreachable or broken. |
 
