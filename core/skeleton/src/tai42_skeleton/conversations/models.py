@@ -154,7 +154,8 @@ class AskSend(BaseModel):
     ``sensitive`` is the question's own flag: a reply to it is recorded without its body.
     ``attempts`` counts the delivery attempts that ran; ``timed_out_attempts`` numbers the ones
     that passed their bound with no answer from the medium, each of which may have reached the
-    participant.
+    participant. Both are written when the send ends and are ``None`` until then, so they stay
+    ``None`` on a record whose send was stranded: how many attempts ran is not known.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -162,8 +163,8 @@ class AskSend(BaseModel):
     interaction_id: str = Field(min_length=1)
     answer_format: str
     sensitive: bool
-    attempts: int = Field(default=0, ge=0)
-    timed_out_attempts: list[int] = Field(default_factory=list)
+    attempts: int | None = Field(default=None, ge=0)
+    timed_out_attempts: list[int] | None = None
 
 
 class AskReply(BaseModel):
@@ -186,8 +187,9 @@ class AskReply(BaseModel):
 class AskSendView(BaseModel):
     """A record's :class:`AskSend` as a read door serves it.
 
-    The route owner's whole read carries every field; the caller projection carries only
-    ``sensitive``, so the others are absent from it.
+    The route owner's whole read carries every field, ``attempts`` and ``timed_out_attempts`` as
+    ``null`` while the attempts are not known; the caller projection carries only ``sensitive``,
+    so the others are absent from it.
     """
 
     sensitive: bool

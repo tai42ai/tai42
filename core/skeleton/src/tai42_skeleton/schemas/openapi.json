@@ -2567,7 +2567,7 @@
         "type": "object"
       },
       "AskSendView": {
-        "description": "A record's :class:`AskSend` as a read door serves it.\n\nThe route owner's whole read carries every field; the caller projection carries only\n``sensitive``, so the others are absent from it.",
+        "description": "A record's :class:`AskSend` as a read door serves it.\n\nThe route owner's whole read carries every field, ``attempts`` and ``timed_out_attempts`` as\n``null`` while the attempts are not known; the caller projection carries only ``sensitive``,\nso the others are absent from it.",
         "properties": {
           "answer_format": {
             "anyOf": [
