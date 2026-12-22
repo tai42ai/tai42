@@ -279,6 +279,91 @@ async def test_a_run_cut_after_its_last_call_was_recorded_finishes_its_save_with
     assert (probe.applied, notified) == ([], [])
 
 
+async def _a_row_past_its_first_call(bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Two resumable calls under a limit of 2: ``first`` timed out once; its second run is due and will succeed."""
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2")
+    probe.resume = True
+    probe.raises = TimeoutError("slow")
+    row = await _calls_row(bed, ("first", {}), ("second", {}))
+    await run_calls(bed.svc, row)
+    assert await _attempts_and_failure(row) == ("calls", 1, None, "TimeoutError: slow")
+    await execute("UPDATE state_outbox SET next_attempt_at = now() WHERE id = %s", (row,))
+    probe.raises = None
+    probe.applied.clear()
+    return row
+
+
+def _ran(probe: ProbeKind) -> list[str]:
+    return [payload["target"] for payload, _key in probe.applied]
+
+
+async def _cut_in_the_second_call(bed: OutboxBed, probe: ProbeKind, row: int) -> None:
+    """Run the save's calls, ``first`` to its end where it is not done, and cut the run inside ``second``."""
+    real = probe.apply
+    hanging = asyncio.Event()
+
+    async def _hang_in_second(payload: dict[str, Any], *, idempotency_key: str) -> None:
+        await real(payload, idempotency_key=idempotency_key)
+        if payload["target"] == "second":
+            hanging.set()
+            await asyncio.Event().wait()
+
+    probe.apply = _hang_in_second  # type: ignore[method-assign]
+    runner = asyncio.create_task(run_calls(bed.svc, row))
+    await poll_until(lambda: hanging.is_set() or runner.done())
+    assert hanging.is_set(), "the second call never ran"
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    probe.apply = real  # type: ignore[method-assign]
+    await execute("UPDATE state_outbox SET lease_until = now() - interval '1 second' WHERE id = %s", (row,))
+
+
+async def test_a_call_cut_once_runs_again_whatever_attempts_the_call_before_it_spent(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    row = await _a_row_past_its_first_call(bed, probe, monkeypatch)
+    await _cut_in_the_second_call(bed, probe, row)
+    await run_calls(bed.svc, row)
+    assert _ran(probe) == ["first", "second", "second"]
+    assert await bed.status(row) is None
+    assert notified == []
+
+
+async def test_a_second_call_cut_on_its_own_last_attempt_fails_the_save(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    row = await _a_row_past_its_first_call(bed, probe, monkeypatch)
+    await _cut_in_the_second_call(bed, probe, row)
+    await _cut_in_the_second_call(bed, probe, row)
+    await run_calls(bed.svc, row)
+    assert _ran(probe) == ["first", "second", "second"]
+    assert await _attempts_and_failure(row) == (
+        "failed",
+        2,
+        "calls",
+        "deferred call 'second' was interrupted on attempt 2 of 2 before its end was recorded, and no attempts remain",
+    )
+    assert len(notified) == 1
+
+
+async def test_a_second_call_that_times_out_once_backs_off_on_its_own_first_attempt(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = await _a_row_past_its_first_call(bed, probe, monkeypatch)
+    real = probe.apply
+
+    async def _second_times_out(payload: dict[str, Any], *, idempotency_key: str) -> None:
+        await real(payload, idempotency_key=idempotency_key)
+        if payload["target"] == "second":
+            raise TimeoutError("slow")
+
+    monkeypatch.setattr(probe, "apply", _second_times_out)
+    await run_calls(bed.svc, row)
+    assert _ran(probe) == ["first", "second"]
+    assert await _attempts_and_failure(row) == ("calls", 1, None, "TimeoutError: slow")
+
+
 async def test_the_heartbeat_extends_the_lease_while_the_call_runs(
     bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1635,25 +1635,16 @@ def _retry_in(pg, row: dict[str, Any]) -> float | None:
     return None if due is None else (due - pg.now()).total_seconds()
 
 
-@_on(r"^SELECT id, status, record_keys, .* FROM state_outbox WHERE id = %s$")
-def _outbox_row_by_id(cur, pg, norm, params):
-    row = pg.outbox.get(params[0])
-    cur._one = None if row is None else dict(row)
-
-
-@_on(r"^SELECT id, status, record_keys, .* AS retry_in FROM state_outbox WHERE id = %s FOR UPDATE$")
-def _outbox_lock_row(cur, pg, norm, params):
+@_on(r"^SELECT id, status, record_keys, .* AS retry_in FROM state_outbox WHERE id = %s( FOR UPDATE)?$")
+def _outbox_row_and_due(cur, pg, norm, params):
     row = pg.outbox.get(params[0])
     cur._one = None if row is None else {**row, "due": (_retry_in(pg, row) or 0) <= 0, "retry_in": _retry_in(pg, row)}
 
 
-@_exact(
-    "SELECT extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS retry_in "
-    "FROM state_outbox WHERE id = %s AND status = 'pending'"
-)
-def _outbox_pending_due_in(cur, pg, norm, params):
+@_on(r"^SELECT id, status, record_keys, .* FROM state_outbox WHERE id = %s$")
+def _outbox_row_by_id(cur, pg, norm, params):
     row = pg.outbox.get(params[0])
-    cur._one = None if row is None or row["status"] != "pending" else {"retry_in": _retry_in(pg, row)}
+    cur._one = None if row is None else dict(row)
 
 
 @_exact(

@@ -1,4 +1,4 @@
-"""A pending save in its backoff on real Postgres: nothing attempts it before it is due, and a reader waits for it."""
+"""A pending save in its backoff on real Postgres: no attempt before it is due, and a reader or a scan waits for it."""
 
 from __future__ import annotations
 
@@ -6,19 +6,22 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from psycopg import OperationalError
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
+from tai42_contract.states.models import WriteOrigin
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.db import component_store_settings
 from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.states.db import STATES_COMPONENT
+from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
+from tai42_skeleton.states.outbox.models import RowApply
 
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
@@ -186,3 +189,118 @@ async def test_a_due_save_that_loses_its_connection_under_many_readers_records_o
     assert [outcome for outcome in read if not isinstance(outcome, Exception)] == []
     assert [outcome for outcome in read if isinstance(outcome, StatePendingSaveFailedError)] == []
     assert (await _attempts(row), await bed.status(row)) == (1, "pending")
+
+
+async def _in_its_last_backoff(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> int:
+    """A save every attempt of which loses its connection, waiting for its last one."""
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2", STATES_OUTBOX_RETRY_BASE_SECONDS="0.4")
+    row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
+    _LostConnection(bed, monkeypatch, times=100)
+    assert (await apply_row(bed.svc, row)).outcome == "retry"
+    return row
+
+
+def _another_runner_makes_the_last_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan, back from its wait, meets the save only once another runner's last attempt has failed it."""
+    real = apply_mod._apply_once
+    met = 0
+
+    async def _once(*args: Any) -> Any:
+        nonlocal met
+        met += 1
+        if met == 2:
+            last = await real(*args)
+            assert isinstance(last, RowApply)
+            assert last.outcome == "failed"
+        return await real(*args)
+
+    monkeypatch.setattr(apply_mod, "_apply_once", _once)
+
+
+@pytest.mark.parametrize("door", ["a raising scan", "delete_declaration"])
+async def test_a_save_another_runner_fails_while_a_scan_waits_refuses_the_scan(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    row = await _in_its_last_backoff(bed, monkeypatch)
+    _another_runner_makes_the_last_attempt(monkeypatch)
+    refused = (
+        bed.svc.delete_declaration(bed.state)
+        if door == "delete_declaration"
+        else bed.svc.drain_pending_saves(bed.state, held="raise", scan=door)
+    )
+    with pytest.raises(StatePendingSaveFailedError, match=f"failed pending save {row}"):
+        await refused
+    assert await bed.svc.get_declaration(bed.state) is not None
+    assert await bed.status(row) == "failed"
+
+
+@pytest.mark.parametrize("held", ["skip", "count"])
+async def test_a_save_another_runner_fails_while_a_scan_waits_is_named_by_the_scan(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, held: Literal["skip", "count"]
+) -> None:
+    row = await _in_its_last_backoff(bed, monkeypatch)
+    _another_runner_makes_the_last_attempt(monkeypatch)
+    saves = await bed.svc.drain_pending_saves(bed.state, held=held, scan="a scan")
+    assert [(save.save_id, save.held_by) for save in saves] == [(str(row), str(row))]
+
+
+async def test_a_prune_keeps_the_expired_record_of_a_save_another_runner_fails_while_it_waits(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await bed.svc.replace(bed.state, bed.subject(), {"n": 5}, origin=WriteOrigin(consumer="c"))
+    await execute("UPDATE state_declarations SET retention_days = 1 WHERE name = %s", (bed.state,))
+    await execute("UPDATE state_records SET updated_at = now() - interval '9 days' WHERE state = %s", (bed.state,))
+    row = await _in_its_last_backoff(bed, monkeypatch)
+    _another_runner_makes_the_last_attempt(monkeypatch)
+    pruned = await bed.svc.prune_expired()
+    assert [save.save_id for save in pruned.held] == [str(row)]
+    assert await execute("SELECT data FROM state_records WHERE state = %s", (bed.state,)) == [({"n": 5},)]
+
+
+async def test_eight_scans_at_once_over_a_save_that_fails_all_name_it(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = await _in_its_last_backoff(bed, monkeypatch)
+    scans = (bed.svc.drain_pending_saves(bed.state, held="skip", scan="a scan") for _ in range(8))
+    named = await asyncio.gather(*scans)
+    assert [[save.save_id for save in saves] for saves in named] == [[str(row)]] * 8
+
+
+async def test_a_scan_whose_own_attempt_fails_after_another_runner_failed_the_save_names_it(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
+    _LostConnection(bed, monkeypatch, times=1)
+    record = bed.svc._store.outbox_record_failure
+
+    async def _after_another_runner(row_id: int, **kwargs: Any) -> Any:
+        await bed.fail(row_id)
+        return await record(row_id, **kwargs)
+
+    monkeypatch.setattr(bed.svc._store, "outbox_record_failure", _after_another_runner)
+    saves = await bed.svc.drain_pending_saves(bed.state, held="skip", scan="a scan")
+    assert [save.save_id for save in saves] == [str(row)]
+    assert "moved on before the failure was recorded" in caplog.text
+
+
+async def test_a_save_that_failed_in_its_calls_holds_no_scan_of_the_records(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
+
+    async def _fails_in_its_calls() -> None:
+        await execute(
+            "UPDATE state_outbox SET status = 'failed', failed_phase = 'calls', failed_at = now(), "
+            "records_applied_at = now() WHERE id = %s",
+            (row,),
+        )
+
+    real = apply_mod._apply_once
+
+    async def _once(*args: Any) -> Any:
+        await _fails_in_its_calls()
+        return await real(*args)
+
+    monkeypatch.setattr(apply_mod, "_apply_once", _once)
+    assert await bed.svc.drain_pending_saves(bed.state, held="raise", scan="a scan") == []
+    assert (await apply_row(bed.svc, row)).outcome == "not_pending"

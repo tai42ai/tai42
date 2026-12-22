@@ -36,8 +36,9 @@ from tai42_skeleton.states.service.migration import (
     nothing_to_migrate,
     record_migrator,
 )
+from tai42_skeleton.states.store.held_saves import HeldUnderLock, saves_written_since
 from tai42_skeleton.states.store.migrations import RecordMigration
-from tai42_skeleton.states.store.schema_change import ChangedDeclaration, Decide, HeldUnderLock, WriteRow
+from tai42_skeleton.states.store.schema_change import ChangedDeclaration, Decide, WriteRow
 
 logger = logging.getLogger(__name__)
 
@@ -133,10 +134,7 @@ def change_decision(
             return
         changed = canonical(existing["effective_schema"]) != canonical(change.effective_schema)
         if held.written_since and (changed or migrating or check is not None):
-            raise DeclarationInUseError(
-                f"state {change.state!r} has pending save(s) {held.written_since} written while its schema was "
-                f"being changed; retry the {change.act}"
-            )
+            raise saves_written_since(change.state, held, meanwhile="its schema was being changed", act=change.act)
         judged = changed and bool(per_kind) and not migrating
         if judged:
             change.refuse_lost_fields(existing["effective_schema"])

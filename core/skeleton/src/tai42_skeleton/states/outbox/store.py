@@ -37,6 +37,8 @@ _COLUMNS = (
 # Seconds until a row's next attempt, on the database's clock: NULL when no backoff is set, negative once it is due.
 _RETRY_IN = "extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS retry_in"
 
+_ROW_AND_DUE = f"SELECT {_COLUMNS}, {_DUE} AS due, {_RETRY_IN} FROM state_outbox WHERE id = %s"  # noqa: S608 constant column list and status predicates, no input
+
 
 def outbox_row(row: dict[str, Any]) -> OutboxRow:
     """An :class:`OutboxRow` from a fetched ``state_outbox`` row."""
@@ -67,6 +69,11 @@ def outbox_row(row: dict[str, Any]) -> OutboxRow:
         turn_id=row["turn_id"],
         landed_status=row["landed_status"],
     )
+
+
+def _row_and_due(row: dict[str, Any] | None) -> tuple[OutboxRow, float | None] | None:
+    """A fetched :data:`_ROW_AND_DUE` row, with the seconds until its next attempt: ``None`` when it is due."""
+    return None if row is None else (outbox_row(row), None if row["due"] else row["retry_in"])
 
 
 class _OutboxStore(_StoreBase):
@@ -303,12 +310,8 @@ class _OutboxStore(_StoreBase):
         Beside it, the seconds until its next attempt is due: ``None`` when it is due.
         """
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                f"SELECT {_COLUMNS}, {_DUE} AS due, {_RETRY_IN} FROM state_outbox WHERE id = %s FOR UPDATE",  # noqa: S608 constant column list and status predicates, no input
-                (row_id,),
-            )
-            row = await cur.fetchone()
-            return None if row is None else (outbox_row(row), None if row["due"] else row["retry_in"])
+            await cur.execute(f"{_ROW_AND_DUE} FOR UPDATE", (row_id,))
+            return _row_and_due(await cur.fetchone())
 
     async def outbox_finish_records(self, conn: AsyncConnection[Any], row_id: int, *, has_calls: bool) -> None:
         """On the apply's transaction: delete the row, or move it to its calls phase."""
@@ -374,15 +377,11 @@ class _OutboxStore(_StoreBase):
             row = await cur.fetchone()
             return None if row is None else (row["status"], int(row["attempts"]), row["retry_in"])
 
-    async def outbox_pending_due_in(self, row_id: int) -> float | None:
-        """Seconds until ``pending`` row ``row_id`` is due, 0 once it is; ``None`` when it is no longer pending."""
+    async def outbox_row_and_due(self, row_id: int) -> tuple[OutboxRow, float | None] | None:
+        """:meth:`outbox_lock_row`'s answer, read without a lock."""
         async with self._read_cursor(None) as cur:
-            await cur.execute(
-                f"SELECT {_RETRY_IN} FROM state_outbox WHERE id = %s AND status = 'pending'",  # noqa: S608 constant expression, no input
-                (row_id,),
-            )
-            row = await cur.fetchone()
-            return None if row is None else max(0.0, row["retry_in"] or 0.0)
+            await cur.execute(_ROW_AND_DUE, (row_id,))
+            return _row_and_due(await cur.fetchone())
 
     async def outbox_fail(self, row_id: int, *, phase: str, error: str, claim: str | None) -> bool:
         """Fail row ``row_id`` outright (``running`` under ``claim``); ``False`` when the claim no longer holds.
@@ -437,10 +436,13 @@ class _OutboxStore(_StoreBase):
             return bool(cur.rowcount)
 
     async def outbox_call_done(self, row_id: int, claim: str) -> bool:
-        """Count one call done under the claim; ``False`` when the claim was taken over."""
+        """Count one call done under the claim; ``False`` when the claim was taken over.
+
+        The attempts are the current call's: the claim goes on into the next one, whose first attempt it is.
+        """
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                "UPDATE state_outbox SET calls_done = calls_done + 1 WHERE id = %s AND claimed_by = %s",
+                "UPDATE state_outbox SET calls_done = calls_done + 1, attempts = 1 WHERE id = %s AND claimed_by = %s",
                 (row_id, claim),
             )
             return bool(cur.rowcount)

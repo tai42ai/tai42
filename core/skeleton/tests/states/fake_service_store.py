@@ -25,7 +25,8 @@ from tai42_kit.states.apply import partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
-from tai42_skeleton.states.store.schema_change import ChangedDeclaration, HeldUnderLock
+from tai42_skeleton.states.store.held_saves import HeldUnderLock
+from tai42_skeleton.states.store.schema_change import ChangedDeclaration
 from tai42_skeleton.states.store.trace import _refuse_composing_shape
 
 from .._fakes.template_renderer import FakeTemplateRenderer

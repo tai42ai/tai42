@@ -191,8 +191,8 @@ async def drain_state_rows(
     A save awaiting its reply's outcome, or held behind one, is waited for until the deadline and
     is held past it. ``raise`` raises on the first held save naming the save that holds it;
     ``skip`` collects them and logs a WARNING naming them (the scan proceeds over committed
-    records); ``count`` collects them for the caller. A row whose help-along apply fails here is
-    collected as held by itself.
+    records); ``count`` collects them for the caller. A row that fails while the scan
+    runs, by its help-along or by another runner, is collected as held by itself.
     """
     out: list[tuple[HeldPendingSave, OutboxRow]] = []
     for row in await service._store.outbox_unapplied_on_state(state):

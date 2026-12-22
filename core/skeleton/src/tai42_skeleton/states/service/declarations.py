@@ -28,7 +28,7 @@ from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.migration import check_migration_program, nothing_to_migrate
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
 from tai42_skeleton.states.service.schema_change import DoorCheck, held_extra, subject_text
-from tai42_skeleton.states.store.schema_change import HeldUnderLock
+from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.storage.references import assert_templates_usable
 
 
@@ -127,12 +127,13 @@ class _DeclarationMixin(_StatesServiceBase):
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records, attachments, aliases and migration history.
 
-        Refuses while a registered consumer still binds it (:class:`DeclarationInUseError`).
+        Refuses while a registered consumer still binds it, or for a save written since its pending
+        saves were applied (:class:`DeclarationInUseError`).
         """
         self._ensure_available()
         if await self._store.declaration_version(name) is None:
             raise StateNotFoundError(f"no state declared as {name!r}")
-        # Deleting the state under a held save would leave a save whose declaration is gone.
+        # Deleting the state under a pending save would leave a save whose declaration is gone.
         deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
         await drain_state(self, name, deadline, held="raise", scan="delete_declaration")
         consumers = await self.consumers(name)

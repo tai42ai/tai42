@@ -62,7 +62,7 @@ from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.declarations import removed_kinds_check
 from tai42_skeleton.states.service.schema_change import change_decision
-from tai42_skeleton.states.store.schema_change import HeldUnderLock
+from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.template.out_of_reach import judged_at_use
 

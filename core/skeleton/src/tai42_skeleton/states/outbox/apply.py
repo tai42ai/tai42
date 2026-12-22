@@ -18,7 +18,7 @@ import os
 import socket
 import uuid
 from collections.abc import Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -115,6 +115,8 @@ def _not_applicable_now(row: OutboxRow, retry_in: float | None) -> RowApply | No
     """The answer for a row that takes no attempt now; ``None`` for a ``pending`` row that is due."""
     if row.status == "awaiting_outcome":
         return RowApply("awaiting", held_by=row.id)
+    if row.status == "failed" and row.records_applied_at is None:
+        return RowApply("failed", held_by=row.id)
     if row.status != "pending":
         return RowApply("not_pending")
     if retry_in is not None:
@@ -212,12 +214,20 @@ def _report_divergence(row: OutboxRow, provisional: list[ApplyResult], applied: 
     )
 
 
+async def _answer_now(store: PostgresStatesStore, row_id: int) -> RowApply:
+    """What row ``row_id`` answers as it stands, no attempt made; a due one answers ``retry`` in 0 seconds."""
+    current = await store.outbox_row_and_due(row_id)
+    if current is None:
+        return RowApply("not_pending")
+    return _not_applicable_now(*current) or RowApply("retry", retry_in=0.0)
+
+
 async def _attempt_failed(
     store: PostgresStatesStore, row_id: int, phase: str, exc: BaseException, *, claim: str | None
 ) -> RowApply:
     """Record one failed attempt: back off when transient and attempts remain, else fail the row loudly.
 
-    A record-part failure on a row still ``pending`` that is not due is no attempt: the answer is its backoff.
+    A record-part failure on a row no longer ``pending`` and due is no attempt: the answer is what the row is now.
     """
     transient = is_transient(exc)
     outcome = await store.outbox_record_failure(
@@ -230,15 +240,16 @@ async def _attempt_failed(
         retry_cap_seconds=states_settings().outbox_retry_cap_seconds,
         claim=claim,
     )
+    now = RowApply("not_pending")
     if outcome is None and phase == "records":
-        due_in = await store.outbox_pending_due_in(row_id)
-        if due_in is not None:
+        now = await _answer_now(store, row_id)
+        if now.outcome == "retry":
             logger.warning(
                 "states outbox: pending save %s met a failure before it is due, which counts as no attempt: %s",
                 row_id,
                 named_error_text(exc),
             )
-            return RowApply("retry", error=exc, retry_in=due_in)
+            return replace(now, error=exc)
     metrics = outbox_metrics()
     metrics.attempt_failures.labels(phase, "transient" if transient else "deterministic").inc()
     if outcome is None:
@@ -249,7 +260,7 @@ async def _attempt_failed(
             named_error_text(exc),
             exc_info=exc,
         )
-        return RowApply("not_pending", error=exc)
+        return replace(now, error=exc)
     status, attempts, retry_in = outcome
     if status != "failed":
         logger.warning(

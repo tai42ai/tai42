@@ -10,8 +10,8 @@ import pytest
 from tai42_contract.states.models import CompletedOrigin
 
 from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.states.store.migrations import RecordMigration
-from tai42_skeleton.states.store.schema_change import HeldUnderLock
 
 from .conftest import FakeStatesPg
 from .guarded_writes import redeclare

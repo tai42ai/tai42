@@ -345,6 +345,33 @@ async def test_a_save_enqueued_between_the_drain_and_the_guard_refuses_the_re_de
     assert str(rows[0]) in str(await _message_of(bed))
 
 
+async def test_a_save_enqueued_between_the_drain_and_the_delete_refuses_the_delete(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_skeleton.states.service import declarations as declarations_mod
+
+    real_drain = declarations_mod.drain_state
+    rows: list[int] = []
+
+    async def _drain_then_enqueue(*args: Any, **kwargs: Any) -> Any:
+        out = await real_drain(*args, **kwargs)
+        rows.append(await bed.enqueue(bed.write(bed.subject("late"), [_set("n", 1)])))
+        return out
+
+    with monkeypatch.context() as patched:
+        patched.setattr(declarations_mod, "drain_state", _drain_then_enqueue)
+        with pytest.raises(DeclarationInUseError) as raised:
+            await bed.svc.delete_declaration(bed.state)
+    assert str(raised.value) == (
+        f"state {bed.state!r} has pending save(s) {rows} written while it was being deleted; retry the delete"
+    )
+    record = await bed.svc.read(bed.state, bed.subject("late"))
+    assert record is not None
+    assert record.data == {"n": 1}
+    await bed.svc.delete_declaration(bed.state)
+    assert await execute("SELECT name FROM state_declarations WHERE name = %s", (bed.state,)) == []
+
+
 async def _message_of(bed: OutboxBed) -> str:
     rows = await execute("SELECT id FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (bed.state,))
     return str([r[0] for r in rows])

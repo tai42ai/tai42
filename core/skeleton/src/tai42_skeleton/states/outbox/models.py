@@ -121,10 +121,10 @@ class RowApply:
     ``applied`` — this call applied it; ``not_pending`` — gone or past its record part already;
     ``awaiting`` — the row (``held_by``) awaiting its reply's outcome is this one or an older one
     sharing one of its record keys; ``held`` — an older failed row (``held_by``) shares one of its
-    record keys; ``failed`` — the apply failed deterministically and the row is now failed;
-    ``retry`` — the row, or the older one it is ordered behind, is pending in its backoff, attempted
-    now or not, and due in ``retry_in`` seconds; ``contended`` — a key lock was not granted in time.
-    ``error`` carries the failure for ``failed`` / ``contended``, and for a ``retry`` whose apply met one.
+    record keys; ``failed`` — the row is failed with its records unapplied, by this apply or by
+    another runner's; ``retry`` — the row, or the older one it is ordered behind, is pending in its
+    backoff, attempted now or not, and due in ``retry_in`` seconds; ``contended`` — a key lock was
+    not granted in time. ``error`` is the failure this apply itself met, ``None`` when it met none.
     """
 
     outcome: Literal["applied", "not_pending", "awaiting", "held", "failed", "retry", "contended"]
