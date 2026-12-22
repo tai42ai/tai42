@@ -27,9 +27,9 @@ from tai42_skeleton.channels.send_receipts import record_send_receipt
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.channel_refusal import notice_due, notify_refusal
 from tai42_skeleton.conversations.delivery_api import _deliver_api, _post_callback
-from tai42_skeleton.conversations.delivery_channel import _deliver_channel, _sent_messages
+from tai42_skeleton.conversations.delivery_channel import _deliver_channel, _index_accepted
 from tai42_skeleton.conversations.ledger import LedgerInconsistentError
-from tai42_skeleton.conversations.models import DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.record_send import send_placement_warning
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
@@ -135,7 +135,7 @@ async def deliver(message_id: str) -> bool:
             record.attempts,
             time.time(),
             token,
-            sends=await _ledgered_sends(record.message_id, record.door),
+            sends=await _ledgered_sends(store, record),
         )
         logger.error(
             "conversations: record %s exhausted %d delivery attempt(s) without a terminal outcome "
@@ -153,23 +153,25 @@ async def deliver(message_id: str) -> bool:
     return await _deliver_api(store, record, token)
 
 
-async def _ledgered_sends(message_id: str, door: str) -> list[SentMessage]:
-    """The parts a channel record's ledger holds as accepted; none for an api record.
+async def _ledgered_sends(store: ConversationRecordStore, record: ConversationRecord) -> list[SentMessage]:
+    """The parts a channel record's ledger holds as accepted, their ids indexed; none for an api record.
 
     A ledger that cannot describe its chunks is logged at ERROR and keeps no part: the record is
     being failed either way.
     """
-    if conversation_door_kind(door) != "channel":
+    channel_name = door_channel(record.door)
+    if channel_name is None:
         return []
     try:
-        return _sent_messages(await get_conversations_manager().send_ledger.sent_chunks(message_id))
+        sent = await get_conversations_manager().send_ledger.sent_chunks(record.message_id)
     except LedgerInconsistentError:
         logger.error(
             "conversations: the send ledger of record %s is inconsistent; the record is failed without its sent parts",
-            message_id,
+            record.message_id,
             exc_info=True,
         )
         return []
+    return await _index_accepted(store, record, channel_name, sent)
 
 
 async def _confirm_after_grace(message_id: str, grace_seconds: float) -> None:

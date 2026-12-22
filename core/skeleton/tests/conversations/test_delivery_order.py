@@ -659,13 +659,19 @@ async def test_a_resumed_send_stops_the_answer_on_a_failed_receipt_for_its_ledge
     assert any(r.levelno >= logging.ERROR for r in caplog.records)
 
 
-async def _sent_by_a_dead_worker(lua_env: LuaEnv, message_id: str, ids: list[str]) -> None:
-    """``message_id`` created and claimed by a worker whose lease has since lapsed, which sent one part per id."""
+async def _sent_by_a_dead_worker(
+    lua_env: LuaEnv, message_id: str, ids: list[str], *, not_indexed: str | None = None
+) -> None:
+    """``message_id`` claimed by a worker whose lease has since lapsed, which sent one part per id.
+
+    The worker stopped between the ledger and the index of ``not_indexed``.
+    """
     store = lua_env.store
     assert await store.claim_delivery(message_id, time.time() - 200, "worker-dead", 120) == 1
     for part, pid in enumerate(ids):
         await ChannelSendLedger(ConversationsSettings()).append(message_id, 5, [pid], part=part)
-        assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, [pid], message_id) == 1
+        if pid != not_indexed:
+            assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, [pid], message_id) == 1
 
 
 @in_virtual_time
@@ -743,6 +749,53 @@ async def test_a_resumed_send_that_meets_a_transport_fault_tells_the_failed_rece
 
     assert channel.sends == ["third", outcome_module._ERROR_ANSWER_TEXT]
     assert await _status(lua_env, "m-resume-fault") is DeliveryStatus.FAILED
+
+
+@in_virtual_time
+async def test_a_part_ledgered_but_not_indexed_before_its_worker_stopped_is_told_when_every_attempt_is_spent(
+    lua_env, wire
+):
+    channel = wire(ReceiptChannel("w2"))
+    store = lua_env.store
+    spent = answered_parts_record("m-spent-gap", _parts("first", "after", "third")).model_copy(
+        update={"attempts": store.settings.delivery_max_attempts}
+    )
+    await create_record(store, spent)
+    await _sent_by_a_dead_worker(lua_env, "m-spent-gap", ["w1-1", "w1-2"], not_indexed="w1-2")
+    assert not await _indexed(lua_env, "w1-2")
+    with pytest.raises(LookupError):
+        await _receipt("w1-2", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    assert await delivery_module.deliver("m-spent-gap") is True
+
+    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert await _indexed(lua_env, "w1-2")
+    # The stopped worker's own index comes late: it changes nothing and tells nobody again.
+    assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-2"], "m-spent-gap") == 1
+    record = await store.get_record("m-spent-gap")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.receipts == {"w1-2": DeliveryStatus.FAILED}
+    assert len(channel.sends) == 1
+
+
+@in_virtual_time
+async def test_a_resumed_send_indexes_the_part_its_worker_ledgered_before_stopping(lua_env, wire):
+    channel = wire(ReceiptChannel("w2"))
+    store = lua_env.store
+    await create_record(store, answered_parts_record("m-resume-gap", _parts("first", "after", "third")))
+    await _sent_by_a_dead_worker(lua_env, "m-resume-gap", ["w1-1", "w1-2"], not_indexed="w1-2")
+    with pytest.raises(LookupError):
+        await _receipt("w1-2", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    assert await delivery_module.deliver("m-resume-gap") is True
+
+    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert await _indexed(lua_env, "w1-2")
+    record = await store.get_record("m-resume-gap")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.receipts == {"w1-2": DeliveryStatus.FAILED}
 
 
 def _flag_key(provider_message_id: str) -> str:

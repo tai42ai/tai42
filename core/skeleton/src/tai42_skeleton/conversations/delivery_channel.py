@@ -218,14 +218,16 @@ def _channel_send_plan(
     return pending
 
 
-async def _reindex_resume(
-    store: ConversationRecordStore, record: ConversationRecord, channel_name: str, sent: list[SentChunk], answer: str
+async def _index_accepted(
+    store: ConversationRecordStore, record: ConversationRecord, channel_name: str, sent: list[SentChunk]
 ) -> list[SentMessage]:
-    """The parts already accepted before a resume, in send order, with their ids.
+    """The ledger's accepted chunks as the record keeps them, their ids indexed first.
 
-    On a resume their ids are re-indexed first — a chunk accepted just before a crash may never
-    have reached the reverse index, and a receipt naming an unindexed id resolves to nothing. The
-    re-index is idempotent, so a chunk already indexed is unchanged. Empty on a fresh send.
+    A chunk accepted just before its worker stopped may never have reached the reverse index: a
+    receipt naming an unindexed id resolves to nothing, and the report its flag holds reaches the
+    record only through the index. Every re-drive passes here before it counts those chunks: the
+    resumed send, and the end that finds every attempt spent. Idempotent for a chunk already
+    indexed. Empty on a fresh send.
     """
     if sent:
         outbound_ids = [outbound_id for chunk in sent for outbound_id in chunk.outbound_ids]
@@ -238,16 +240,6 @@ async def _reindex_resume(
                 record.message_id,
                 outbound_ids,
             )
-        chars_sent = sum(chunk.chars for chunk in sent)
-        logger.info(
-            "conversations: resuming channel delivery of record %s on %r at character %d/%d (%d chunk(s) already "
-            "accepted by the provider)",
-            record.message_id,
-            channel_name,
-            chars_sent,
-            len(answer),
-            len(sent),
-        )
     return _sent_messages(sent)
 
 
@@ -587,7 +579,17 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
         if refused is not None:
             return refused != -1
 
-    sends = await _reindex_resume(store, record, channel_name, sent, answer)
+    sends = await _index_accepted(store, record, channel_name, sent)
+    if sent:
+        logger.info(
+            "conversations: resuming channel delivery of record %s on %r at character %d/%d (%d chunk(s) already "
+            "accepted by the provider)",
+            record.message_id,
+            channel_name,
+            sum(chunk.chars for chunk in sent),
+            len(answer),
+            len(sent),
+        )
     ended = await _run_channel_send_loop(
         store, ledger, record, channel, channel_name, pending, sent, sends, parts, attempts, token, settings
     )
