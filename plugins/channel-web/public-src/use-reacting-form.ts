@@ -78,7 +78,10 @@ export interface ReactingForm {
   readonly busy: boolean;
   /** The submit press is in flight: its reaction, then the submission itself. */
   readonly submitting: boolean;
-  readonly pageRef: RefObject<HTMLDivElement | null>;
+  /** A Next or submit press is in flight. What it checks and sends is the value it was
+   * pressed on, so the fields take no edit until it ends. */
+  readonly fieldsHeld: boolean;
+  readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
   readonly onChange: (value: unknown) => void;
   readonly onBack: () => void;
@@ -364,6 +367,7 @@ export function useReactingForm(input: ReactingFormInput): ReactingForm {
     reactionError: runner.reactionError,
     busy: sending || runner.reacting !== null,
     submitting: sending || runner.reacting === 'submitted',
+    fieldsHeld: sending || (runner.reacting !== null && runner.reacting !== 'field_changed'),
     pageRef,
     headingRef,
     ...handlers,

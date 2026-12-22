@@ -1,0 +1,244 @@
+import { act, cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { FormCard } from '@/form-card';
+import { mountRoot, okUpdate, reactions } from '@/form-reaction.test-support';
+import { formQuestion, renderCard } from '@/question-card.test-support';
+import type { FormPage, JsonSchema, ReactionEventKind } from '@/transcript-model';
+
+const NOTE: JsonSchema = {
+  type: 'object',
+  properties: { note: { type: 'string', title: 'Note' } },
+};
+const NOTE_IS_ONE = { values: { note: 'one' }, options: {} };
+
+/** Run every continuation of a settled round-trip. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  });
+}
+
+let waiting: { kind: ReactionEventKind; answer: (response: Response) => void }[] = [];
+
+/** Answer the oldest reaction of `kind` still waiting at the door. */
+async function land(kind: ReactionEventKind, response: Response = okUpdate({})): Promise<void> {
+  const index = waiting.findIndex((one) => one.kind === kind);
+  const [found] = index === -1 ? [] : waiting.splice(index, 1);
+  if (found === undefined) throw new Error(`no ${kind} reaction is waiting`);
+  found.answer(response);
+  await settle();
+}
+
+const helperDown = (): Response =>
+  ({
+    ok: false,
+    status: 502,
+    text: () => Promise.resolve(JSON.stringify({ error: 'helper down' })),
+  }) as Response;
+
+beforeEach(() => {
+  mountRoot();
+  waiting = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((_url: string, init: RequestInit) => {
+      const { event } = JSON.parse(init.body as string) as { event: { kind: ReactionEventKind } };
+      return new Promise<Response>((answer) => {
+        waiting.push({ kind: event.kind, answer });
+      });
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  document.getElementById('root')?.remove();
+  vi.unstubAllGlobals();
+});
+
+describe('a submit press on its way', () => {
+  function renderNote(overrides = {}) {
+    return renderCard(
+      formQuestion(NOTE, NOTE_IS_ONE, null, reactions({ submitted: true, fieldChanged: ['note'] })),
+      overrides,
+    );
+  }
+
+  it('takes no edit, keeps its sending word and posts the pressed value once', async () => {
+    const user = userEvent.setup();
+    let accept = (): void => {};
+    const onAnswer = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    renderNote({ onAnswer });
+    const field = screen.getByRole('textbox');
+    const submit = screen.getByRole('button', { name: 'Answer' });
+
+    await user.click(submit);
+    await user.type(field, '2');
+    expect(field).toHaveValue('one');
+    expect(field).toBeDisabled();
+    expect(waiting.map((one) => one.kind)).toEqual(['submitted']);
+    expect(submit).toHaveTextContent('Sending your answer…');
+
+    await land('submitted');
+    await user.type(field, '2');
+    await user.click(submit);
+    expect(field).toHaveValue('one');
+    expect(submit).toHaveTextContent('Sending your answer…');
+    expect(onAnswer.mock.calls).toEqual([['int-1', { note: 'one' }]]);
+
+    accept();
+    await settle();
+    expect(field).toBeEnabled();
+  });
+
+  it('shows the refusal its reaction returns and frees the fields', async () => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderNote();
+    const field = screen.getByRole('textbox');
+
+    await user.click(screen.getByRole('button', { name: 'Answer' }));
+    await user.type(field, '2');
+    await land('submitted', okUpdate({ errors: { note: 'too short' } }));
+    expect(screen.getByText('too short')).toBeInTheDocument();
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    await user.type(field, '2');
+    expect(field).toHaveValue('one2');
+  });
+
+  it('frees the fields after a failed reaction and after a refused post', async () => {
+    const user = userEvent.setup();
+    renderNote({ onAnswer: vi.fn().mockRejectedValue(new Error('That was not accepted.')) });
+    const field = screen.getByRole('textbox');
+    const submit = screen.getByRole('button', { name: 'Answer' });
+
+    await user.click(submit);
+    expect(field).toBeDisabled();
+    await land('submitted', helperDown());
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(field).toBeEnabled();
+
+    await user.click(submit);
+    expect(field).toBeDisabled();
+    await land('submitted');
+    expect(screen.getByText('That was not accepted.')).toBeInTheDocument();
+    expect(field).toBeEnabled();
+  });
+
+  it('holds the fields of an ask-less card during its send alone', async () => {
+    const user = userEvent.setup();
+    let accept = (): void => {};
+    const onSubmitForm = () =>
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      });
+    render(
+      <FormCard
+        item={{
+          kind: 'form',
+          id: 'f1',
+          text: 'Fill this in',
+          schema: NOTE,
+          token: 'tok-1',
+          media: null,
+          location: null,
+          formData: NOTE_IS_ONE,
+          pages: null,
+          wording: null,
+          ts: new Date().toISOString(),
+        }}
+        onSubmitForm={onSubmitForm}
+        locked={false}
+      />,
+    );
+    const field = screen.getByRole('textbox');
+    expect(field).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(field).toBeDisabled();
+    accept();
+    await settle();
+    expect(field).toBeEnabled();
+  });
+});
+
+it('a field reaction leaves the fields free', async () => {
+  const user = userEvent.setup();
+  renderCard(formQuestion(NOTE, NOTE_IS_ONE, null, reactions({ fieldChanged: ['note'] })));
+  const field = screen.getByRole('textbox');
+  await user.type(field, '2');
+  expect(waiting.map((one) => one.kind)).toEqual(['field_changed']);
+  await user.type(field, '3');
+  expect(field).toHaveValue('one23');
+});
+
+describe('a "Next" press on its way', () => {
+  const STEPS: JsonSchema = {
+    type: 'object',
+    properties: {
+      note: { type: 'string', title: 'Note' },
+      second: { type: 'string', title: 'Second' },
+      third: { type: 'string', title: 'Third' },
+    },
+  };
+  const step = (title: string, name: string): FormPage => ({
+    title,
+    elements: [{ kind: 'field', name }],
+    kind: 'input',
+    buttonLabel: null,
+  });
+
+  function renderSteps(): void {
+    renderCard(
+      formQuestion(
+        STEPS,
+        NOTE_IS_ONE,
+        [step('One', 'note'), step('Two', 'second'), step('Three', 'third')],
+        reactions({ pageAdvanced: ['One'], fieldChanged: ['note'] }),
+      ),
+    );
+  }
+
+  it('takes no edit and no second press, and turns one step', async () => {
+    const user = userEvent.setup();
+    renderSteps();
+    const next = screen.getByRole('button', { name: 'Next' });
+
+    await user.click(next);
+    await user.type(screen.getByRole('textbox', { name: 'Note' }), '2');
+    await user.click(next);
+    expect(waiting.map((one) => one.kind)).toEqual(['page_advanced']);
+
+    await land('page_advanced');
+    expect(screen.getByText(/Step 2 of 3/)).toBeInTheDocument();
+    const second = screen.getByRole('textbox', { name: 'Second' });
+    expect(second).toBeEnabled();
+    expect(second).toHaveFocus();
+  });
+
+  it('keeps the focus on "Next" while its reaction runs and after a refusal', async () => {
+    const user = userEvent.setup();
+    renderSteps();
+    const next = screen.getByRole('button', { name: 'Next' });
+
+    await user.click(next);
+    expect(next).toHaveFocus();
+    // jsdom keeps the focus on a natively disabled control, where a browser drops it.
+    expect(next).not.toBeDisabled();
+    expect(next).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('{Enter}');
+    expect(waiting).toHaveLength(1);
+
+    await land('page_advanced', okUpdate({ errors: { note: 'too short' } }));
+    expect(screen.getByText('too short')).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    expect(next).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('textbox', { name: 'Note' })).toBeEnabled();
+  });
+});

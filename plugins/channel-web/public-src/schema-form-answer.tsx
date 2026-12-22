@@ -17,7 +17,6 @@ import {
   Badge,
   Button,
   isFieldVisible,
-  LeavingButton,
   pageElementRuns,
   SchemaForm,
   schemaWithRangeFloors,
@@ -149,11 +148,12 @@ function FormNav({
         </Button>
       ) : null}
       {stepped && !isLast ? (
-        <LeavingButton variant="primary" disabled={busy} onClick={onNext}>
+        <Button type="button" variant="primary" aria-disabled={busy} onClick={onNext}>
           {buttonLabel ?? 'Next'}
-        </LeavingButton>
+        </Button>
       ) : (
-        <LeavingButton
+        <Button
+          type="button"
           variant="primary"
           pending={submitting}
           pendingLabel={sendingLabel}
@@ -161,7 +161,7 @@ function FormNav({
           onClick={onSubmit}
         >
           {buttonLabel ?? terminalLabel}
-        </LeavingButton>
+        </Button>
       )}
     </div>
   );
@@ -202,6 +202,7 @@ function FormSurface({
   reactionError,
   busy,
   submitting,
+  fieldsHeld,
   submitLabel,
   steppedSubmitLabel,
   sendingLabel,
@@ -232,6 +233,7 @@ function FormSurface({
   readonly reactionError: ReactionError | null;
   readonly busy: boolean;
   readonly submitting: boolean;
+  readonly fieldsHeld: boolean;
   readonly submitLabel: string;
   readonly steppedSubmitLabel: string;
   readonly sendingLabel: string;
@@ -240,7 +242,7 @@ function FormSurface({
   readonly fieldPlaceholder: string;
   readonly updateFailedLine: string | null;
   readonly stepProgressLine: string | null;
-  readonly pageRef: RefObject<HTMLDivElement | null>;
+  readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
   readonly onChange: (value: unknown) => void;
   readonly onBack: () => void;
@@ -261,7 +263,7 @@ function FormSurface({
           {updateFailed(updateFailedLine, reactionError)}
         </p>
       ) : null}
-      <div className="tcw-form-page" ref={pageRef}>
+      <fieldset className="tcw-form-page" ref={pageRef} disabled={fieldsHeld}>
         {pageElementRuns(page.elements, properties).flatMap((run, index) =>
           run.kind === 'fields'
             ? run.names.map((field) => (
@@ -290,7 +292,7 @@ function FormSurface({
         {page.kind === 'review' ? (
           <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
         ) : null}
-      </div>
+      </fieldset>
       <FormNav
         stepped={stepped}
         pageIndex={pageIndex}
@@ -359,6 +361,7 @@ export function SchemaFormAnswer(
       reactionError={form.reactionError}
       busy={form.busy}
       submitting={form.submitting}
+      fieldsHeld={form.fieldsHeld}
       submitLabel={submitLabel}
       steppedSubmitLabel={steppedSubmitLabel}
       sendingLabel={sendingLabel}

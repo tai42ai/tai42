@@ -16,17 +16,21 @@ export function ConnectionStatus({
 }): ReactElement {
   return (
     <>
-      {reconnecting ? (
-        <p className="tcw-pill" role="status">
-          <Spinner label="Reconnecting" />
-          <span>Reconnecting…</span>
-        </p>
-      ) : null}
-      {frameDropped ? (
-        <p className="tcw-pill tcw-pill--warn" role="status">
-          <span>Part of this conversation couldn&apos;t be shown.</span>
-        </p>
-      ) : null}
+      <div role="status">
+        {reconnecting ? (
+          <p className="tcw-pill">
+            <Spinner label="Reconnecting" />
+            <span>Reconnecting…</span>
+          </p>
+        ) : null}
+      </div>
+      <div role="status">
+        {frameDropped ? (
+          <p className="tcw-pill tcw-pill--warn">
+            <span>Part of this conversation couldn&apos;t be shown.</span>
+          </p>
+        ) : null}
+      </div>
     </>
   );
 }

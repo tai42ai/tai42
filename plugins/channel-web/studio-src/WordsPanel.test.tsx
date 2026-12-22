@@ -114,6 +114,20 @@ describe('WordsPanel — saving', () => {
     expect(screen.getByLabelText('Not sent')).toHaveValue('{subject} was refused.');
   });
 
+  it('says "Words saved." in a region that stands before it', async () => {
+    const user = userEvent.setup();
+    const replaceWords = vi.fn().mockResolvedValue(SET_WORDS);
+    renderWordsPanel({ getWords: vi.fn().mockResolvedValue(SET_WORDS), replaceWords });
+
+    const save = await screen.findByRole('button', { name: 'Save words' });
+    const standing = screen.getAllByRole('status');
+    for (const region of standing) expect(region).toBeEmptyDOMElement();
+
+    await user.click(save);
+    const said = await screen.findByText('Words saved.');
+    expect(standing).toContain(said);
+  });
+
   it('offers no save while no input is set, since the door refuses empty words', async () => {
     const user = userEvent.setup();
     const replaceWords = vi.fn();

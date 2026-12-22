@@ -59,6 +59,29 @@ describe('an empty tray', () => {
   });
 });
 
+it('says every change in one region, from the first file added to the last one removed', () => {
+  const tray = (items: readonly AttachItem[], announcement: string) => (
+    <AttachTray
+      items={items}
+      announcement={announcement}
+      onRemove={vi.fn()}
+      onRetry={vi.fn()}
+      disabled={false}
+    />
+  );
+  const { rerender } = render(tray([], ''));
+  const region = screen.getByRole('status');
+  expect(region).toBeEmptyDOMElement();
+
+  rerender(tray([item({ status: 'uploading' })], 'Uploading photo.png'));
+  expect(region).toBeInTheDocument();
+  expect(region).toHaveTextContent('Uploading photo.png');
+
+  rerender(tray([], 'photo.png removed'));
+  expect(region).toBeInTheDocument();
+  expect(region).toHaveTextContent('photo.png removed');
+});
+
 describe('a ready attachment', () => {
   it('shows the image preview from its data URL', () => {
     renderTray();

@@ -434,6 +434,10 @@
   display: flex;
   flex-direction: column;
   gap: var(--tai-space-2);
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
 }
 
 .tcw-form-nav {
@@ -485,6 +489,13 @@ fieldset.tcw-form-field > legend {
   background: var(--tai-color-surface);
   color: var(--tai-color-text);
   font: inherit;
+}
+
+.tcw-select:disabled {
+  background: var(--tai-color-surface-disabled);
+  color: var(--tai-color-text-disabled);
+  border-color: var(--tai-color-border-disabled);
+  cursor: not-allowed;
 }
 
 .tcw-select:focus-visible {
@@ -814,7 +825,7 @@ fieldset.tcw-form-field > legend {
 }
 
 .tcw-pill {
-  align-self: center;
+  width: fit-content;
   display: flex;
   align-items: center;
   gap: var(--tai-space-2);

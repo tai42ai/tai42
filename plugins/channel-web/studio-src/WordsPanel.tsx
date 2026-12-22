@@ -323,7 +323,7 @@ function WordsForm({
             Clear words
           </Button>
         )}
-        {saved ? <span role="status">Words saved.</span> : null}
+        <span role="status">{saved ? 'Words saved.' : null}</span>
       </div>
       {confirmClear ? (
         <ConfirmDialog

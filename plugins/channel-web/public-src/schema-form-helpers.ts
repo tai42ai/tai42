@@ -159,11 +159,11 @@ export function errorsForFields(
  * step change, but only when an explicit Next/Back armed it — the initial render
  * must not steal focus into the form. */
 export function useStepFocus(pageIndex: number): {
-  pageRef: RefObject<HTMLDivElement | null>;
+  pageRef: RefObject<HTMLFieldSetElement | null>;
   headingRef: RefObject<HTMLParagraphElement | null>;
   armStepMove: () => void;
 } {
-  const pageRef = useRef<HTMLDivElement | null>(null);
+  const pageRef = useRef<HTMLFieldSetElement | null>(null);
   const headingRef = useRef<HTMLParagraphElement | null>(null);
   const moveFocusOnStep = useRef(false);
   useEffect(() => {
