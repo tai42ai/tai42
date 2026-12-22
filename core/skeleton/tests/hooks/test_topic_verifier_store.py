@@ -89,10 +89,7 @@ async def test_redis_reads_reject_wrong_shape_binding(fake_redis, monkeypatch) -
         await manager.all_topic_verifiers()
 
 
-async def test_a_redis_binding_the_store_cannot_read_back_is_refused_and_the_one_standing_stays(
-    fake_redis, monkeypatch
-) -> None:
-    manager = _redis(fake_redis, monkeypatch)
+async def test_a_binding_the_store_cannot_read_back_is_refused_and_the_one_standing_stays(manager) -> None:
     await manager.set_topic_verifier("events", _BINDING)
     with pytest.raises(
         UnstorableJsonError, match=r"^the webhook verifier of topic 'events' cannot be stored and read back: "

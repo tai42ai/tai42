@@ -10,6 +10,7 @@ from tai42_contract.hooks.models import HookParams, TopicVerifierBinding
 from tai42_contract.interactions import VisitAct
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
+from tai42_skeleton.hooks.managers.stored_json import hook_json, topic_verifier_json
 from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
     ClaimIntent,
@@ -68,7 +69,11 @@ class InMemoryHooksManager(BaseHooksManager):
         return sum(len(bucket) for bucket in self._hooks.values())
 
     async def _store_hook(self, params: HookParams) -> bool:
-        """Store a hook by name, moving it off any prior topic's bucket; returns ``True``."""
+        """Store a hook by name, moving it off any prior topic's bucket; returns ``True``.
+
+        One with no JSON that reads back is refused, as on the Redis store: nothing is stored then.
+        """
+        hook_json(params)
         key = self.settings.get_hook_key(params.topic)
 
         prev_topic = self._name_topic_map.get(params.name)
@@ -124,10 +129,13 @@ class InMemoryHooksManager(BaseHooksManager):
         return dict(sorted(all_hooks.items()))
 
     async def set_topic_verifier(self, topic: str, binding: dict[str, Any]) -> None:
-        """Store the verifier ``binding`` for ``topic``, validating its shape on write."""
-        # Validate the shape on write (loud on a wrong shape) so both backends
-        # enforce the same binding contract; store the canonical dict.
-        self._topic_verifiers[topic] = TopicVerifierBinding.model_validate(binding)
+        """Store the verifier ``binding`` for ``topic``, validating its shape on write.
+
+        One with no JSON that reads back is refused, as on the Redis store: the standing one stays.
+        """
+        model = TopicVerifierBinding.model_validate(binding)
+        topic_verifier_json(topic, model)
+        self._topic_verifiers[topic] = model
 
     async def get_topic_verifier(self, topic: str) -> TopicVerifierBinding | None:
         """``topic``'s verifier binding (a frozen model), or ``None`` when none is set."""

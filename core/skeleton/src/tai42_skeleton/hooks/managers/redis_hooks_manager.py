@@ -23,6 +23,7 @@ from tai42_skeleton.hooks.managers.redis_hook_runs import (
     RESCHEDULE_LUA,
     RETRY_LUA,
 )
+from tai42_skeleton.hooks.managers.stored_json import hook_json, topic_verifier_json
 from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
     ClaimIntent,
@@ -37,7 +38,6 @@ from tai42_skeleton.hooks.runs.models import (
     StartSpec,
 )
 from tai42_skeleton.hooks.settings import HooksSettings
-from tai42_skeleton.utils.finite_json import readable_model_json
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
@@ -113,7 +113,7 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.prefix,
                 params.topic,
                 params.name,
-                _hook_json(params),
+                hook_json(params),
             )
         return True
 
@@ -128,7 +128,7 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.prefix,
                 params.topic,
                 params.name,
-                _hook_json(params),
+                hook_json(params),
             )
         return bool(written)
 
@@ -184,7 +184,7 @@ class RedisHooksManager(BaseHooksManager):
         # Validate the shape on write so a malformed binding can never be stored;
         # persist the canonical JSON.
         model = TopicVerifierBinding.model_validate(binding)
-        stored = readable_model_json(model, f"the webhook verifier of topic {topic!r}")
+        stored = topic_verifier_json(topic, model)
         async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.hset(self.settings.topic_verifiers_key, topic, stored))
 
@@ -445,11 +445,6 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.hook_runs_failed_key,
                 run_id,
             )
-
-
-def _hook_json(params: HookParams) -> str:
-    """``params`` as its stored JSON; one the store cannot hold and read back raises ``UnstorableJsonError``."""
-    return readable_model_json(params, f"the hook {params.name!r}")
 
 
 def _pairs(flat: list[str]) -> dict[str, str]:

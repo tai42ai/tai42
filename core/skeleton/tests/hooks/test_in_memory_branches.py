@@ -10,11 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.hooks import HookParams
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.hooks.managers import in_memory_hooks_manager as in_memory_module
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.runs.models import ReplayClaim
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from .conftest import replay_claim_status
 
@@ -193,3 +195,21 @@ async def test_replay_claim_evicts_only_expired_prefix(monkeypatch: pytest.Monke
 def test_replay_claim_non_positive_ttl_raises():
     with pytest.raises(ValueError, match="positive ttl_seconds"):
         ReplayClaim("d", 0)
+
+
+async def test_a_hook_that_cannot_be_read_back_is_refused_and_the_one_standing_stays():
+    manager = InMemoryHooksManager(HooksSettings())
+    standing = HookParams(
+        owner="k-fire",
+        name="a",
+        topic="t",
+        target_kind="tool",
+        target_name="x",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
+    )
+    await manager.register(standing)
+    deep = standing.model_copy(update={"topic": "u", "tool_kwargs": {"x": nested_lists(300)}})
+    with pytest.raises(UnstorableJsonError, match=r"^the hook 'a' cannot be stored and read back: "):
+        await manager.register(deep)
+    assert await manager.list_hooks() == {"a": standing}
