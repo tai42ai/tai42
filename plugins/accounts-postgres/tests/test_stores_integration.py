@@ -9,6 +9,7 @@ Selected without them, the tests fail."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -64,7 +65,7 @@ async def test_get_member_flags_an_open_invitation(accounts_db: PostgresConnecti
     member = await _make_user(users, "member@a-42.example", password_hash="argon2$x")
     invited = await _make_user(users, "invited@a-42.example")
     await invites.create(f"th-{invited}", invited, _future())
-    consumed = await _make_user(users, "consumed@a-42.example", password_hash="argon2$x")
+    consumed = await _make_user(users, "consumed@a-42.example")
     await invites.create(f"th-{consumed}", consumed, _future())
     assert await invites.consume(f"th-{consumed}", _now()) == consumed
 
@@ -189,13 +190,44 @@ async def test_an_expired_invite_stays_listed_when_another_person_is_invited(
     invites = InvitesStore(accounts_db)
     expired = await _make_user(users, "alice@a-42.example")
     await invites.create("inv-expired", expired, _past())
-    consumed = await _make_user(users, "bob@a-42.example")
-    await invites.create("inv-consumed", consumed, _future())
-    assert await invites.consume("inv-consumed", _now()) == consumed
-
-    await invites.create("inv-other", await _make_user(users, "carol@a-42.example"), _future())
+    await invites.create("inv-other", await _make_user(users, "bob@a-42.example"), _future())
 
     assert "alice@a-42.example" in [row["email"] for row in await invites.list_open()]
+
+
+async def test_invites_minted_at_once_for_one_person_leave_one(accounts_db: PostgresConnectionSettings) -> None:
+    users = UsersStore(accounts_db)
+    invites = InvitesStore(accounts_db)
+    uid = await _make_user(users, "alice@a-42.example")
+    tokens = [f"inv-{n}" for n in range(8)]
+    await asyncio.gather(*(invites.create(token, uid, _future()) for token in tokens))
+
+    assert [row["user_id"] for row in await invites.list_open()] == [uid]
+    assert [await invites.consume(token, _now()) for token in tokens].count(uid) == 1
+
+
+async def test_an_invite_minted_after_a_consumed_one_is_open(accounts_db: PostgresConnectionSettings) -> None:
+    users = UsersStore(accounts_db)
+    invites = InvitesStore(accounts_db)
+    uid = await _make_user(users, "alice@a-42.example")
+    await invites.create("inv-1", uid, _future())
+    assert await invites.consume("inv-1", _now()) == uid
+    await invites.create("inv-2", uid, _future())
+    assert [row["user_id"] for row in await invites.list_open()] == [uid]
+    assert await invites.consume("inv-2", _now()) == uid
+
+
+async def test_an_invite_of_a_person_with_a_password_is_not_open(accounts_db: PostgresConnectionSettings) -> None:
+    # A mint that lands between an acceptance's consume and its password leaves an unconsumed row.
+    users = UsersStore(accounts_db)
+    invites = InvitesStore(accounts_db)
+    uid = await _make_user(users, "alice@a-42.example")
+    await invites.create("inv-late", uid, _future())
+    await users.set_password_hash(uid, "argon2$x")
+
+    assert await invites.list_open() == []
+    assert (await users.get_member(uid) or {})["invited"] is False
+    assert await invites.consume("inv-late", _now()) is None
 
 
 async def test_list_open_joins_the_invited_person_and_skips_consumed(

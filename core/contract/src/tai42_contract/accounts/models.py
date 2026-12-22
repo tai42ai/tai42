@@ -375,9 +375,9 @@ class MemberRow(BaseModel):
 class InviteRow(BaseModel):
     """An invite row in the aggregated directory the Members door returns.
 
-    Display fields plus the opaque routing tokens. An invitation holds no principal, so it
-    carries no principal state, and ``role`` is provider-sourced; ``None`` — the policy is
-    not written from a role template. ``provider_name`` is the display name the owning
+    Display fields plus the opaque routing tokens. It carries no principal state, and
+    ``role`` is provider-sourced; ``None`` — the policy is not written from a role
+    template. ``provider_name`` is the display name the owning
     provider declares (never the platform's registry name) — the caller shows it on the
     row so rows of different providers read apart.
     """

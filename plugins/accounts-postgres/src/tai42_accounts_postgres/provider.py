@@ -151,7 +151,7 @@ class PostgresAccountsProvider(LoginAttachingProvider):
     async def list_members(self) -> MemberListing:
         """The deployment's people and its open invitations.
 
-        A user awaiting an open (unconsumed) invitation is an INVITE, carrying that
+        A user awaiting an open invitation is an INVITE, carrying that
         invitation's expiry, while its principal stands; every other user is a MEMBER. The two lists are disjoint and
         total — each user appears exactly once, so a user in any anomalous in-between state
         is shown as a member rather than dropped. Store errors propagate (fail loud).

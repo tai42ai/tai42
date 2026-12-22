@@ -162,14 +162,15 @@ async def test_sessions_delete_for_user_keep_variants(monkeypatch):
     assert "token_hash <>" in sqls[1]
 
 
-async def test_invites_create_replaces_and_sweeps(monkeypatch):
+async def test_invites_create_replaces_the_person_s_row_in_one_statement(monkeypatch):
     pg = ScriptedPg()
     _pg(monkeypatch, pg)
-    await InvitesStore(_settings()).create("th", "usr-1", future())
-    sqls = [sql for sql, _ in pg.executed]
-    assert any("DELETE FROM accounts_invites WHERE user_id" in s for s in sqls)
-    assert any(s.endswith("DELETE FROM accounts_invites WHERE consumed_at IS NOT NULL") for s in sqls)
-    assert any("INSERT INTO accounts_invites" in s for s in sqls)
+    expires_at = future()
+    await InvitesStore(_settings()).create("th", "usr-1", expires_at)
+    ((sql, params),) = pg.executed
+    assert "INSERT INTO accounts_invites" in sql
+    assert "ON CONFLICT (user_id) DO UPDATE" in sql
+    assert params == ("th", "usr-1", expires_at)
 
 
 async def test_invites_consume_hit_and_miss(monkeypatch):
