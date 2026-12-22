@@ -19,7 +19,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
-    fetch_download,
+    print_download,
 )
 
 app = typer.Typer(
@@ -94,7 +94,7 @@ def list_runs(
             raise typer.BadParameter("the export is unpaged; drop --cursor and --page-size", param_hint="--export")
         if fmt is not None:
             params["format"] = fmt
-        typer.echo(fetch_download(ctx_obj, "GET", "/api/runs/export", params=params))
+        print_download(ctx_obj, "GET", "/api/runs/export", params=params)
         return
     if fmt is not None:
         raise typer.BadParameter("--format applies only with --export", param_hint="--format")

@@ -39,7 +39,7 @@ def _text(value: Any) -> str:
 
 
 def _pairs(data: Mapping[str, Any]) -> str:
-    return " ".join(f"{name}={_text(value)}" for name, value in data.items())
+    return " ".join(f"{_text(name)}={_text(value)}" for name, value in data.items())
 
 
 def _pairs_present(data: Mapping[str, Any], *names: str) -> list[str]:

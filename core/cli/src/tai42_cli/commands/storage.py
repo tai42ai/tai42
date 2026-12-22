@@ -18,7 +18,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
-    fetch_download,
+    print_download,
     read_bytes_file,
     subpath,
 )
@@ -91,7 +91,7 @@ def download_resource(ctx: typer.Context, resource_id: Annotated[str, typer.Argu
     Example: ``tai storage download notes/todo.txt``
     """
     ctx_obj = app_context(ctx)
-    typer.echo(fetch_download(ctx_obj, "GET", f"/api/storage/resources/{subpath(resource_id)}/content"))
+    print_download(ctx_obj, "GET", f"/api/storage/resources/{subpath(resource_id)}/content")
 
 
 @app.command("upload")

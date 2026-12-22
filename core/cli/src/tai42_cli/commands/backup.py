@@ -20,8 +20,8 @@ from tai42_cli.commands._common import (
     echo_stderr,
     emit_records,
     emit_result,
-    fetch_download,
     parse_json_value,
+    print_download,
     read_text_file,
 )
 from tai42_cli.render import strip_control_keeping_lines
@@ -61,8 +61,7 @@ def export_backup(
     command exits 1.
     """
     ctx_obj = app_context(ctx)
-    document = fetch_download(ctx_obj, "POST", "/api/backup/export", json_body={"sections": list(section)})
-    typer.echo(document)
+    document = print_download(ctx_obj, "POST", "/api/backup/export", json_body={"sections": list(section)})
     errors: dict[str, str] = json.loads(document)["errors"]
     for name, message in errors.items():
         echo_stderr(strip_control_keeping_lines(f"backup section {name!r} failed to export: {message}"))

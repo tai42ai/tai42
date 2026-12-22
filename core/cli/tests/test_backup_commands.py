@@ -24,6 +24,22 @@ def test_backup_export_streams_raw_document(monkeypatch: pytest.MonkeyPatch) -> 
     assert json.loads(result.output) == document
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param('{"sections": {"a": "é"}, "errors": {}}\n'.encode("utf-16"), id="not UTF-8"),
+        pytest.param(b'{"sections": {"a": "\\u001b[31m"}, "errors": {}}\n', id="an escaped ANSI sequence"),
+        pytest.param(b'{"sections": {},\n "errors": {}}', id="no final line break"),
+    ],
+)
+def test_backup_export_writes_the_bytes_the_server_sent(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
+    result = run_cli(
+        monkeypatch, lambda r: httpx.Response(200, content=body), ["backup", "export", "--section", "access_control"]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == body
+
+
 def test_backup_export_section_errors_reach_stderr_and_exit_nonzero(monkeypatch: pytest.MonkeyPatch) -> None:
     document = {
         "version": 1,

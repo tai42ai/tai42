@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli, table_cell, visible
+from .remote_harness import DOWNLOAD_BODIES, data_response, error_response, run_cli, table_cell, visible
 
 _FULL_ROW = {
     "runId": "run_1",
@@ -197,6 +197,13 @@ def test_runs_list_export_downloads_the_filtered_list_raw(monkeypatch: pytest.Mo
     result = run_cli(monkeypatch, handler, ["runs", "list", "--outcome", "error", "--export", "--format", fmt])
     assert result.exit_code == 0, result.output
     assert "run_1,tool" in result.output
+
+
+@pytest.mark.parametrize("body", DOWNLOAD_BODIES.values(), ids=DOWNLOAD_BODIES)
+def test_runs_list_export_writes_the_bytes_the_server_sent(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
+    result = run_cli(monkeypatch, lambda r: httpx.Response(200, content=body), ["runs", "list", "--export"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == body
 
 
 @pytest.mark.parametrize("paging", [["--cursor", "Y3Vyc29y"], ["--page-size", "10"]])

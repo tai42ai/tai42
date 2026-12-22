@@ -23,6 +23,13 @@ from tai42_cli.context import AppContext
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
+#: Bodies a download spoils when it decodes them, strips their escapes or ends them with a line break.
+DOWNLOAD_BODIES = {
+    "not UTF-8": b"\x89PNG\r\n\x1a\n\x00\xff\xfe\n",
+    "an ANSI sequence": b"a \x1b[31mred\x1b[0m\n\x07end\n",
+    "no final line break": b"one\ntwo",
+}
+
 # CSI sequences (colour/style) Click's rich formatter emits when the runner
 # forces colour; stripping them lets content assertions read the visible text.
 _ANSI_CSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

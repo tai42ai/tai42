@@ -521,25 +521,26 @@ def _render_frame(event: str | None, data: str, frame_id: str | None) -> str:
     return json.dumps({**cursor, "event": event, "data": payload})
 
 
-def fetch_download(
+def print_download(
     ctx_obj: AppContext,
     method: str,
     path: str,
     *,
     json_body: Any | None = None,
     params: Mapping[str, Any] | None = None,
-) -> str:
-    """Fetch the raw body text of a DOWNLOAD route (backup / observability exports).
+) -> bytes:
+    """Write the body of a DOWNLOAD route to stdout byte for byte, and return it.
 
-    A few routes answer a file download — a bare backup document or a CSV/JSON
-    export — outside the ``{"data": ...}`` envelope the enveloped client helpers
+    A few routes answer a file download — a stored object, a bare backup document or
+    a CSV/JSON export — outside the ``{"data": ...}`` envelope the enveloped client helpers
     unwrap. The client's :meth:`ApiClient.request_raw` performs the auth'd request
     and applies the typed-error mapping without unwrapping an envelope, so error
     handling stays owned by the one client module.
     """
     with ctx_obj.client() as client:
-        response = client.request_raw(method, path, json=json_body, params=params)
-        return response.text
+        body = client.request_raw(method, path, json=json_body, params=params).content
+    typer.echo(body, nl=False)
+    return body
 
 
 def echo_stderr(message: str) -> None:

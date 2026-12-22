@@ -17,7 +17,7 @@ from tai42_cli.commands._common import (
     compact,
     covers,
     emit_result,
-    fetch_download,
+    print_download,
     seg,
 )
 
@@ -44,7 +44,7 @@ def get_trace(
     """
     ctx_obj = app_context(ctx)
     if export:
-        typer.echo(fetch_download(ctx_obj, "GET", f"/api/observability/runs/{seg(trace_id)}/trace/export"))
+        print_download(ctx_obj, "GET", f"/api/observability/runs/{seg(trace_id)}/trace/export")
         return
     with ctx_obj.client() as client:
         data = client.get(f"/api/observability/runs/{seg(trace_id)}/trace")

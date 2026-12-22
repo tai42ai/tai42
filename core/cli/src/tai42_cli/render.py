@@ -1,10 +1,11 @@
 """Output rendering for the ``tai`` CLI.
 
 Human-readable tables by default; raw JSON under the global ``--json`` flag for
-scripting and piping. Every server-supplied string is treated as untrusted:
-control characters (which include terminal escape sequences) are stripped before
-anything is written to a terminal, so a malicious tool/resource name cannot
-inject cursor moves or colour codes. A table cell first reads each whitespace run
+scripting and piping. Every server-supplied string in human-readable output is
+treated as untrusted: control characters (which include terminal escape sequences)
+are stripped before it is printed, so a malicious tool/resource name cannot inject
+cursor moves or colour codes. The raw JSON and a download's body are printed exact,
+never stripped. A table cell first reads each whitespace run
 (line breaks and tabs included) as one space, so a multi-line value stays on its row
 with its words apart.
 """
