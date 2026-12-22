@@ -179,7 +179,8 @@ async def setup_lock() -> AsyncIterator[None]:
 
     Acquires ``setup_lock_key`` with ``SET NX`` (TTL-bounded, so a crashed holder cannot
     deadlock the door forever) and releases it — only if still owned — on exit, so a failed
-    setup frees the lock for a clean retry. A caller that cannot acquire it raises
+    setup frees the lock for a clean retry; a release that fails is logged and the lock ends at its
+    TTL, so what the block did or raised stands. A caller that cannot acquire it raises
     :class:`SetupContendedError`: another setup is mid-mint, so exactly one ever passes the
     check-and-mint.
     """
@@ -192,10 +193,14 @@ async def setup_lock() -> AsyncIterator[None]:
         try:
             yield
         finally:
-            stored = await awaited(r.get(settings.setup_lock_key))
-            held = stored.decode() if isinstance(stored, bytes) else stored
-            if held == owner:
-                await awaited(r.delete(settings.setup_lock_key))
+            try:
+                stored = await awaited(r.get(settings.setup_lock_key))
+                held = stored.decode() if isinstance(stored, bytes) else stored
+                if held == owner:
+                    await awaited(r.delete(settings.setup_lock_key))
+            except Exception:
+                # The lock ends at its TTL, so what the block did stands without the release.
+                logger.warning("setup: the mint lock was not released; it ends at its lifetime", exc_info=True)
 
 
 async def setup_throttle_locked(client_ip: str) -> bool:
@@ -228,12 +233,21 @@ async def record_setup_failure(client_ip: str) -> None:
 
 
 async def clear_setup_failures(client_ip: str) -> None:
-    """Reset an IP's failure counter and backoff lock after a successful setup."""
+    """Reset an IP's failure counter and backoff lock after a successful setup.
+
+    A failure is logged and the setup stands: both keys end at their TTL.
+    """
     settings = access_control_settings()
-    async with client_ctx(RedisClient, settings.redis) as r:
-        await awaited(
-            r.delete(
-                f"{settings.setup_throttle_fail_prefix}{client_ip}",
-                f"{settings.setup_throttle_lock_prefix}{client_ip}",
+    try:
+        async with client_ctx(RedisClient, settings.redis) as r:
+            await awaited(
+                r.delete(
+                    f"{settings.setup_throttle_fail_prefix}{client_ip}",
+                    f"{settings.setup_throttle_lock_prefix}{client_ip}",
+                )
             )
+    except Exception:
+        # Both keys end at their TTL, so the setup stands without the reset.
+        logger.warning(
+            "setup: the failure counter of ip=%s was not reset; it ends at its lifetime", client_ip, exc_info=True
         )

@@ -1,8 +1,8 @@
 """Principal lifecycle: a principal's create, the deployment's own seed, disable and re-enable, and removal.
 
 Each change runs under the advisory-locked principal guard. A step owed after the commit of a
-create, a role given, a disable or a removal that fails raises its completion-owed error. The
-accounts providers reach these through :class:`SkeletonAccountsAdminServices`.
+create, a role given, a disable, a re-enable or a removal that fails raises its completion-owed error.
+The accounts providers reach these through :class:`SkeletonAccountsAdminServices`.
 """
 
 from __future__ import annotations

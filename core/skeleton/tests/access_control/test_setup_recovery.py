@@ -166,6 +166,29 @@ async def test_recover_remints_the_sole_orphan_owner_key(
     assert _fail_key() not in setup_redis._strings
 
 
+async def test_recover_whose_counter_reset_fails_still_returns_the_key(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_owner(pg)
+    _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
+    delete = setup_redis.delete
+
+    async def delete_unless_the_counter(*keys: str) -> int:
+        if _fail_key() in keys:
+            raise ConnectionError("redis down")
+        return await delete(*keys)
+
+    monkeypatch.setattr(setup_redis, "delete", delete_unless_the_counter)
+    result = await recover_owner_key(SETUP_TOKEN, key_user_id=None, key_description="recovered")
+
+    assert result["api_key"] == "sk-owner-key"
+    assert provider.identities == {"owner-key": "recovered"}
+
+
 async def test_recover_lists_both_when_several_owner_keys(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
 ) -> None:

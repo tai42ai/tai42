@@ -12,6 +12,7 @@ compensates a failure past the owner-create) and the gate lifecycle.
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 from pydantic import BaseModel, SecretStr
@@ -38,6 +39,7 @@ from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations import setup as setup_ops
 from tai42_skeleton.operations.setup import setup_deployment
@@ -151,6 +153,26 @@ def role_spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
     monkeypatch.setattr(roles_module, "apply_role", _apply)
     return calls
+
+
+class _FailingBumps:
+    """``bump_policy_version`` refused by a store that is down for the next ``left`` calls."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.left = 0
+        self._bump = policy_version.bump_policy_version
+        monkeypatch.setattr(policy_version, "bump_policy_version", self._call)
+
+    async def _call(self) -> None:
+        if self.left:
+            self.left -= 1
+            raise ConnectionError("redis down")
+        await self._bump()
+
+
+@pytest.fixture
+def failing_bumps(monkeypatch: pytest.MonkeyPatch) -> _FailingBumps:
+    return _FailingBumps(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -481,6 +503,159 @@ async def test_setup_whose_bump_fails_after_the_role_is_written_tears_the_owner_
     assert held_at_the_bump[0] is True
     assert pg.principal("owner") is None
     assert pg.policy("owner") is None
+
+
+@pytest.mark.parametrize("failures", [1, 2, 3, sys.maxsize])
+async def test_setup_whose_bump_fails_from_the_mint_on_is_undone_and_the_same_setup_again_succeeds(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    role_spy,
+    failing_bumps: _FailingBumps,
+    failures: int,
+) -> None:
+    async def initialize() -> dict:
+        return await setup_deployment(
+            setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", key_user_id="owner-key"
+        )
+
+    failing_bumps.left = failures
+    with pytest.raises(ConnectionError, match=r"^redis down$"):
+        await initialize()
+    assert pg.principal("owner") is None
+    assert pg.policy("owner") is None
+    assert pg.policy("owner-key") is None
+
+    failing_bumps.left = 0
+    result = await initialize()
+    assert result["api_key"] == "sk-owner-key"
+    assert pg.policy_body("owner-key")["policy_data"][KEY_FINGERPRINT_CLAIM] == result["key_fingerprint"]
+
+
+async def test_setup_clears_the_key_an_undo_could_not_revoke_and_mints_it_for_its_own_owner(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    role_spy,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def down() -> None:
+        raise ConnectionError("redis down")
+
+    async def bump_as_the_store_goes_down() -> None:
+        monkeypatch.setattr(provider, "list_identities", down)
+        await down()
+
+    with monkeypatch.context() as outage:
+        outage.setattr(policy_version, "bump_policy_version", bump_as_the_store_goes_down)
+        with pytest.raises(ConnectionError, match=r"^redis down$"):
+            await setup_deployment(
+                setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", key_user_id="owner-key"
+            )
+    assert pg.principal("owner") is None
+    assert pg.policy_body("owner-key")["policy_data"][OWNER_USER_ID_CLAIM] == "owner"
+
+    monkeypatch.setattr(provider, "list_identities", SpyApiKeyProvider.list_identities.__get__(provider))
+    result = await setup_deployment(
+        setup_token=SETUP_TOKEN, owner_user_id="owner-2", owner_display_name="Owner", key_user_id="owner-key"
+    )
+    assert result["api_key"] == "sk-owner-key"
+    body = pg.policy_body("owner-key")
+    assert body["policy_data"][OWNER_USER_ID_CLAIM] == "owner-2"
+    assert body["policy_data"][KEY_FINGERPRINT_CLAIM] == result["key_fingerprint"]
+    assert provider.provision_owners["owner-key"] == "owner-2"
+
+
+async def test_setup_naming_a_key_of_the_deployment_s_own_principal_is_refused_and_the_key_stands(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+) -> None:
+    pg.add_policy(
+        "ops-key",
+        scopes=["*"],
+        policy_data={KEY_FINGERPRINT_CLAIM: "fp-1", OWNER_USER_ID_CLAIM: DEPLOYMENT_PRINCIPAL},
+    )
+    provider.identities["ops-key"] = "the deployment's own"
+
+    with pytest.raises(ValueError, match="'ops-key' is already in use"):
+        await setup_deployment(
+            setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", key_user_id="ops-key"
+        )
+    assert pg.policy_body("ops-key")["policy_data"][KEY_FINGERPRINT_CLAIM] == "fp-1"
+    assert provider.identities == {"ops-key": "the deployment's own"}
+    assert pg.principal("owner") is None
+
+
+async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and_leaves_no_owner(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    role_spy,
+    failing_bumps: _FailingBumps,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _RefusingAsTheStoreGoesDown(_RaisingLoginAttaching):
+        async def attach_login(self, user_id: str, *, credential: LoginCredential) -> LoginAttachment:
+            failing_bumps.left = sys.maxsize
+            return await super().attach_login(user_id, credential=credential)
+
+    refusing = _RefusingAsTheStoreGoesDown(LoginAttachError("password must be at least 8 characters"))
+    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: refusing)
+    with pytest.raises(BadRequestError, match="password must be at least"):
+        await setup_deployment(
+            setup_token=SETUP_TOKEN,
+            owner_user_id="owner",
+            owner_display_name="Owner",
+            key_user_id="owner-key",
+            login=PasswordCredential(email="owner@example.com", password="short"),
+        )
+    assert pg.principal("owner") is None
+    assert pg.policy("owner") is None
+
+    failing_bumps.left = 0
+    attaching = _FakeLoginAttaching(LoginAttachment(attached=True))
+    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: attaching)
+    result = await setup_deployment(
+        setup_token=SETUP_TOKEN,
+        owner_user_id="owner",
+        owner_display_name="Owner",
+        key_user_id="owner-key",
+        login=PasswordCredential(email="owner@example.com", password="s3cret-enough"),
+    )
+    assert result["api_key"] == "sk-owner-key"
+    assert result["login_attached"] is True
+
+
+@pytest.mark.parametrize("failing", ["setup_lock_key", "setup_throttle_fail_prefix"])
+async def test_setup_whose_gate_cannot_be_cleaned_up_returns_the_key_and_warns(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    role_spy,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failing: str,
+) -> None:
+    refused = getattr(access_control_settings(), failing)
+    delete = setup_redis.delete
+
+    async def delete_unless_refused(*keys: str) -> int:
+        if any(key.startswith(refused) for key in keys):
+            raise ConnectionError("redis down")
+        return await delete(*keys)
+
+    monkeypatch.setattr(setup_redis, "delete", delete_unless_refused)
+    result = await setup_deployment(
+        setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", key_user_id="owner-key"
+    )
+    assert result["api_key"] == "sk-owner-key"
+    assert pg.principal("owner") is not None
+    (warned,) = [record for record in caplog.records if record.name == setup_gate_mod.logger.name]
+    assert warned.levelno == logging.WARNING
+    assert "it ends at its lifetime" in warned.getMessage()
 
 
 async def test_setup_lock_is_mutually_exclusive(setup_redis: FakeRedis) -> None:

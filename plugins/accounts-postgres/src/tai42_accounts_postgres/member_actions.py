@@ -165,10 +165,10 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     """Create a human principal with a NULL-password login and a one-time invite.
 
     Create the principal (its row and role) through the injected admin services, create its
-    password-less login row, then mint the invite. A failure after the principal exists, a create
-    that owes its completion among them, compensates — any invite and the login row are dropped and
-    the principal removed — so an invite stays re-runnable and never leaves a policy-less or
-    login-less account.
+    password-less login row, then mint the invite. A create that owes its completion, and any failure
+    of the login row or the mint, compensates — any invite and the login row are dropped and the
+    principal removed — so an invite stays re-runnable and leaves no login-less account. An undo that
+    fails raises, what it did not reach standing.
     """
     email = service.normalize_email(payload.email)
     admin = settings.admin
@@ -201,12 +201,10 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
 
     try:
         await service.users_store().create_login(user_id, email, password_hash=None)
+        raw_invite = await service.mint_invite(user_id)
     except EmailTakenError as exc:
         await _cleanup()
         raise MemberActionConflictError("email already registered") from exc
-
-    try:
-        raw_invite = await service.mint_invite(user_id)
     except Exception:
         await _cleanup()
         raise
@@ -237,8 +235,9 @@ async def _update_member(
 ) -> NoResult:
     """Change a member's role and/or disabled state.
 
-    The current role is the one the member's principal holds. A role change goes through the
-    admin services, which refuse the last enabled admin (a conflict). A request naming
+    A role change goes through the admin services, which refuse the last enabled admin (a conflict).
+    A role named is written every time, the one the principal holds too, so the same change sent again
+    finishes what an earlier one still owed. A request naming
     ``disabled`` disables or enables through the platform's seam every time, with this plugin's
     credential steps as the seam's credential write, run under the platform's guard with the
     principal's change: a disable deletes the member's sessions and marks its row, an enable
@@ -256,7 +255,8 @@ async def _update_member(
         raise MemberActionNotFoundError("user not found")
     admin = settings.admin
 
-    if payload.role is not None and payload.role != await _current_role(admin, target):
+    if payload.role is not None:
+        await _require_principal(admin, target)
         await _change_role(admin, target, payload.role, disabled_too=payload.disabled is not None)
 
     if payload.disabled is not None:
@@ -296,12 +296,10 @@ async def _credential_disabled(user_id: str) -> None:
     await service.users_store().set_disabled(user_id, True)
 
 
-async def _current_role(admin: AccountsAdminServices, user_id: str) -> str | None:
-    """The role ``user_id``'s principal holds, or raise when the user has no principal."""
-    roles = await admin.principal_roles([user_id])
-    if user_id not in roles:
+async def _require_principal(admin: AccountsAdminServices, user_id: str) -> None:
+    """Raise when ``user_id`` has no principal: a role is never written for a login without one."""
+    if user_id not in await admin.principal_roles([user_id]):
         raise RuntimeError(f"accounts user {user_id!r} has no access-control principal")
-    return roles[user_id]
 
 
 async def _remove_user(settings: AccountsProviderSettings, target: str | None) -> NoResult:

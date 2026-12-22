@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from secrets import token_urlsafe
 
-from tai42_contract.access_control import UNIVERSAL_SCOPE
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
 from tai42_contract.accounts import LoginAttachingProvider
 from tai42_contract.accounts.errors import LoginAttachError, LoginConflictError
 from tai42_contract.accounts.models import LoginAttachment, LoginCredential
@@ -36,7 +36,7 @@ from tai42_skeleton.access_control.setup_gate import (
     verify_setup_token,
 )
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import ReservedPrincipalIdError
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, ReservedPrincipalIdError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -63,22 +63,37 @@ def _active_login_attaching_provider() -> LoginAttachingProvider | None:
     )
 
 
-async def _compensate(owner_user_id: str, key_user_id: str, *, key_minted: bool) -> None:
+async def _clear_first_key(key_user_id: str) -> None:
+    """Revoke what a failed setup left of the key ``key_user_id``; a key of the deployment's own principal is kept.
+
+    While a setup runs, the only principals are the deployment's own and the owner it creates, so a key
+    naming any other owner, or an identity record with no policy, is a failed setup's. With nothing left,
+    nothing is done.
+    """
+    body = await access_control_store().get_policy_body(key_user_id)
+    if body is not None and body["policy_data"].get(OWNER_USER_ID_CLAIM) == DEPLOYMENT_PRINCIPAL:
+        return
+    await api_key_lifecycle.revoke_api_key(key_user_id)
+
+
+async def _compensate(owner_user_id: str, key_user_id: str) -> None:
     """Best-effort teardown after a setup step failed past the owner-principal create.
 
-    Deletes the freshly-minted key (if any), the owner's policy row, and the owner's
-    principal row so setup stays retriable. A teardown fault is logged loudly (the original
-    failure is re-raised by the caller); it never masks the initializing error.
+    Deletes the owner's policy row and principal row first, so a fault of a later step never leaves a
+    deployment that reads as initialized, then clears the first key (:func:`_clear_first_key`): one a
+    fault leaves here is cleared by the next setup naming it. A teardown fault is logged loudly (the
+    original failure is re-raised by the caller); it never masks the initializing error.
     """
     store = access_control_store()
     try:
-        if key_minted:
-            await api_key_lifecycle.revoke_api_key(key_user_id)
         await store.delete_policy(owner_user_id)
         await store.delete_principal(owner_user_id)
+        await _clear_first_key(key_user_id)
         await policy_version.bump_policy_version()
     except Exception:
-        logger.exception("setup: compensation could not fully tear down owner %s", owner_user_id)
+        logger.exception(
+            "setup: compensation could not fully tear down owner %s and its key %s", owner_user_id, key_user_id
+        )
 
 
 @operation(
@@ -112,7 +127,8 @@ async def setup_deployment(
     admin role, its first key (owned by the owner) is minted and returned ONCE, and — when a
     configured accounts provider can attach a login and the request carries one — the owner's
     login is attached (a password set now, or an invite whose one-time link is returned). A failure
-    past the owner create is compensated so setup stays retriable; a correctable login
+    past the owner create is compensated, and what an earlier failed setup left of the key is cleared
+    before the mint, so setup stays retriable; a correctable login
     credential is compensated then mapped to the caller (a too-short password → 400, a
     login/email collision → 409) rather than surfaced as a 500.
     """
@@ -138,26 +154,25 @@ async def setup_deployment(
             if owner is None:
                 # An added principal exists — the deployment is initialized. Generic text, no oracle.
                 raise ConflictError("Already initialized")
-            key_minted = False
             try:
                 await roles.apply_role(owner_id, RESERVED_ADMIN_ROLE)
+                await _clear_first_key(key_id)
                 raw_key, _body, key_fingerprint = await api_key_lifecycle.add_user_api_key(
                     key_id, key_description, [UNIVERSAL_SCOPE], owner_user_id=owner_id
                 )
-                key_minted = True
                 attachment = await _attach_owner_login(owner_id, login)
             except LoginConflictError as exc:
                 # A login/email collision the operator can resolve: compensate so setup
                 # stays retriable, then answer 409 (not a raw 500).
-                await _compensate(owner_id, key_id, key_minted=key_minted)
+                await _compensate(owner_id, key_id)
                 raise ConflictError(str(exc)) from exc
             except LoginAttachError as exc:
                 # A correctable-input login failure (a too-short password): compensate,
                 # then answer 400 so the caller can retry with a valid credential.
-                await _compensate(owner_id, key_id, key_minted=key_minted)
+                await _compensate(owner_id, key_id)
                 raise BadRequestError(str(exc)) from exc
             except Exception:
-                await _compensate(owner_id, key_id, key_minted=key_minted)
+                await _compensate(owner_id, key_id)
                 raise
     except SetupContendedError as exc:
         raise ConflictError("Already initialized") from exc

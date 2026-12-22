@@ -156,6 +156,20 @@ async def test_invite_user_invite_mint_failure_compensates(wire, monkeypatch):
     assert wire.users.rows == {}
 
 
+async def test_invite_user_login_row_failure_compensates(wire, monkeypatch):
+    async def down(*args, **kwargs):
+        raise ConnectionError("pg down")
+
+    monkeypatch.setattr(wire.users, "create_login", down)
+    with pytest.raises(ConnectionError, match=r"^pg down$"):
+        await _provider(wire).invoke_member_action(
+            INVITE_USER, target=None, payload=InviteUserInput(email="new@x.y", role="viewer")
+        )
+    assert wire.admin.roles == {}
+    assert wire.users.rows == {}
+    assert wire.invites.rows == {}
+
+
 async def test_invite_user_whose_create_owes_its_completion_is_undone_and_is_no_owed_answer(wire, monkeypatch, caplog):
     monkeypatch.setattr(service, "new_user_id", lambda: "usr-new")
     wire.admin.owing.add("usr-new")
@@ -221,10 +235,10 @@ async def test_update_member_role_applies_template(wire):
     assert wire.admin.roles["usr-2"] == "admin"
 
 
-async def test_update_member_same_role_writes_nothing(wire):
+async def test_update_member_same_role_is_written_again(wire):
     _add_user(wire, "usr-2", role="viewer")
     await _provider(wire).invoke_member_action(UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(role="viewer"))
-    assert not any(call[0] == "apply_role" for call in wire.admin.calls)
+    assert [call for call in wire.admin.calls if call[0] == "apply_role"] == [("apply_role", "usr-2", "viewer")]
 
 
 async def test_update_member_role_change_from_no_role(wire):
@@ -357,6 +371,23 @@ async def test_update_member_role_owing_its_completion_raises_the_platform_s_err
         )
     assert str(raised.value) == ("principal usr-2 was given the role editor; its end is not yet complete: vendor down")
     assert wire.admin.roles["usr-2"] == "editor"
+
+
+async def test_update_member_owed_role_change_sent_again_is_owed_until_the_platform_is_back(wire):
+    _add_user(wire, "usr-2", role="viewer")
+    wire.admin.owing.add("usr-2")
+
+    async def change():
+        return await _provider(wire).invoke_member_action(
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(role="editor")
+        )
+
+    for _ in range(2):
+        with pytest.raises(CompletionOwedError, match=r"^principal usr-2 was given the role editor; "):
+            await change()
+    wire.admin.owing.clear()
+    assert isinstance(await change(), NoResult)
+    assert [call for call in wire.admin.calls if call[0] == "apply_role"] == [("apply_role", "usr-2", "editor")] * 3
 
 
 async def test_update_member_role_owing_its_completion_leaves_the_disabled_state_and_says_so(wire):
