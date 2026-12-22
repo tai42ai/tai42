@@ -176,7 +176,10 @@ class ApiKeyIdentityProvider(IdentityProvider):
     async def update_description(self, user_id: str, description: str) -> bool:
         """Rewrite the ``description`` field of the stored identity record — its single home.
 
-        Return ``False`` if the user is unknown.
+        Return ``False``, with nothing written, if the user has no identity record. Finding the
+        record and writing it MUST be one atomic step against the provider's own storage: a
+        record deleted meanwhile answers ``False``, and a description never creates a record.
+        Repeating the call with the same description is harmless.
         """
         ...
 
