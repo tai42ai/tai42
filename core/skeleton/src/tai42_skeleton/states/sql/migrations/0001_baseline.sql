@@ -22,12 +22,12 @@ CREATE SEQUENCE IF NOT EXISTS state_catalog_versions AS BIGINT;
 -- forever unless the global default is set). `version` is drawn from
 -- `state_catalog_versions` on every write to the row (an attachment write or an attached
 -- template's replace included). Both schemas are JSON: they read back with their members in the
--- order they were written.
+-- order they were written. Their checks refuse a NUL character or a lone surrogate.
 CREATE TABLE IF NOT EXISTS state_declarations (
     name                 TEXT PRIMARY KEY,
     description          TEXT        NOT NULL DEFAULT '',
-    schema               JSON        NOT NULL DEFAULT '{}',
-    effective_schema     JSON        NOT NULL DEFAULT '{}',
+    schema               JSON        NOT NULL DEFAULT '{}' CHECK ((schema::jsonb) IS NOT NULL),
+    effective_schema     JSON        NOT NULL DEFAULT '{}' CHECK ((effective_schema::jsonb) IS NOT NULL),
     subject_kinds        JSONB       NOT NULL DEFAULT '[]'::jsonb,
     default_subject_kind TEXT        NOT NULL DEFAULT '',
     retention_days       INTEGER,
@@ -40,10 +40,11 @@ CREATE TABLE IF NOT EXISTS state_declarations (
 -- canonical-body hash on a shipped default (NULL for an operator upload); it is the
 -- only field that tells an unedited shipped template from an operator-owned one.
 -- `version` is drawn from `state_catalog_versions` on every write to the row. `body` is JSON: it
--- reads back with its members in the order they were written.
+-- reads back with its members in the order they were written. Its check refuses a NUL character or a
+-- lone surrogate.
 CREATE TABLE IF NOT EXISTS state_templates (
     name         TEXT PRIMARY KEY,
-    body         JSON        NOT NULL DEFAULT '{}',
+    body         JSON        NOT NULL DEFAULT '{}' CHECK ((body::jsonb) IS NOT NULL),
     shipped_hash TEXT,
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     version      BIGINT      NOT NULL DEFAULT nextval('state_catalog_versions')
@@ -53,12 +54,13 @@ CREATE TABLE IF NOT EXISTS state_templates (
 -- and the attach-time `declarations` values. The effective schema on the state is
 -- recomposed from every attachment in the same transaction as an attach write. `parameters` and
 -- `declarations` are JSON: they read back with their members in the order they were written.
+-- Their checks refuse a NUL character or a lone surrogate.
 CREATE TABLE IF NOT EXISTS state_attachments (
     state        TEXT        NOT NULL,
     template     TEXT        NOT NULL,
     path         JSONB       NOT NULL DEFAULT '[]'::jsonb,
-    parameters   JSON        NOT NULL DEFAULT '{}',
-    declarations JSON        NOT NULL DEFAULT '{}',
+    parameters   JSON        NOT NULL DEFAULT '{}' CHECK ((parameters::jsonb) IS NOT NULL),
+    declarations JSON        NOT NULL DEFAULT '{}' CHECK ((declarations::jsonb) IS NOT NULL),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (state, template)
 );
@@ -69,6 +71,8 @@ CREATE INDEX IF NOT EXISTS state_attachments_template_idx ON state_attachments (
 -- commit-ordered clock, returned as `seq` — the channel ordering key). The subject
 -- is the four columns; equality (and identity across every store method) is all
 -- four under `state`. `data` is JSON: it reads back with its members in the order they were written.
+-- It has no check: its index parses `data` as JSONB whenever it is written, which refuses a NUL character or a lone
+-- surrogate.
 CREATE TABLE IF NOT EXISTS state_records (
     state        TEXT             NOT NULL,
     target_kind  TEXT             NOT NULL,
@@ -155,7 +159,7 @@ CREATE INDEX IF NOT EXISTS state_writes_subject_idx
 -- when it holds no write). A 'parked' row holds what a turn that parked held: it is ordered and waited on by
 -- nothing until the resumed turn's commit, or its reply's send, re-arms it as an 'awaiting_outcome' row.
 -- `records`, `subjects` and `calls` are JSON: they read back with their members in the order they were written.
--- Their checks refuse at the save what a JSONB value cannot hold (a NUL character).
+-- Their checks refuse at the save what a JSONB value cannot hold: a NUL character or a lone surrogate.
 CREATE TABLE IF NOT EXISTS state_outbox (
     id                 BIGSERIAL   PRIMARY KEY,
     status             TEXT        NOT NULL,             -- 'awaiting_outcome' | 'parked' | 'pending' | 'calls' | 'running' | 'failed'

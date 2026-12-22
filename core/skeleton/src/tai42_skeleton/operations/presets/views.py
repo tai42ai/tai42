@@ -102,14 +102,14 @@ def _new_record_view(
     }
 
 
-async def _wire_snapshot(name: str) -> dict[str, Any] | None:
-    """The serialized wire tool for ``name`` (``to_mcp_tool().model_dump()``), or ``None`` if unbound.
+async def _wire_snapshot(name: str) -> str | None:
+    """The JSON text of the wire tool for ``name``, or ``None`` if unbound.
 
-    The client-visible listing state the emit guard diffs across a reload.
+    The client-visible listing state the emit guard diffs across a reload, the order of its members included.
     """
     tools = await instance.app.tools.get_tools()
     tool = tools.get(name)
-    return None if tool is None else tool.to_mcp_tool().model_dump()
+    return None if tool is None else tool.to_mcp_tool().model_dump_json()
 
 
 def _create_response(

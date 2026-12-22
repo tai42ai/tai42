@@ -1,4 +1,5 @@
-"""A kept listing on real Postgres: a tool's input schema reads back in the order the server listed it.
+"""A kept listing on real Postgres: a tool's input schema reads back in the order the server listed it, and a listing
+whose text is refused replaces nothing.
 
 It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
 Postgres. Selected without them, it fails.
@@ -18,6 +19,7 @@ from tai42_skeleton.connectors.store.listing_store import forget_kept_listings, 
 from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg
+from .._refused_text import each_refused_text
 from .._written_order import FORM, written
 
 pytestmark = pytest.mark.integration
@@ -38,3 +40,14 @@ async def test_a_kept_tools_input_schema_reads_back_as_listed(title: str) -> Non
     kept = await read_kept_listing(title)
     assert kept is not None
     assert [written(tool.inputSchema) for tool in kept.tools] == [written(FORM)]
+
+
+@each_refused_text
+async def test_a_listing_whose_text_is_refused_leaves_the_one_kept_before(
+    title: str, text: str, refusal: type[Exception]
+) -> None:
+    await keep_listing(title, "connector", [mcp.types.Tool(name="ask", inputSchema=FORM)])
+    before = await read_kept_listing(title)
+    with pytest.raises(refusal):
+        await keep_listing(title, "connector", [mcp.types.Tool(name="ask", description=text, inputSchema=FORM)])
+    assert await read_kept_listing(title) == before

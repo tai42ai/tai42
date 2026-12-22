@@ -1,4 +1,5 @@
-"""Every document the state store hands back, on real Postgres: its members stand in the order they were written.
+"""Every document the state store hands back, on real Postgres: its members stand in the order they were written, and
+one whose text is refused is not stored.
 
 It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
 Postgres. Selected without them, the tests fail.
@@ -11,7 +12,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
-from psycopg.errors import UntranslatableCharacter
 from tai42_contract.states.models import CompletedOrigin, StateSubject
 from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
@@ -23,6 +23,7 @@ from tai42_skeleton.states.store.migrations import RecordMigration
 from tai42_skeleton.states.store.writes import ProjectedWrite
 
 from .._env_gated_tiers import require_real_pg
+from .._refused_text import each_refused_text
 from .._written_order import DOCUMENT, FORM, written
 from .guarded_writes import guarded, redeclare
 
@@ -95,6 +96,82 @@ async def test_an_attachments_values_read_back_as_written(declared: tuple[Postgr
     assert await held() == [written(FORM), written(FORM)]
     await guarded(store, store.update_attachment_declarations, state, template, DOCUMENT, effective_schema=_OPEN)
     assert await held() == [written(FORM), written(DOCUMENT)]
+
+
+@each_refused_text
+async def test_a_declaration_whose_text_is_refused_is_not_stored(
+    declared: tuple[PostgresStatesStore, str], text: str, refusal: type[Exception]
+) -> None:
+    store, state = declared
+    refused = {**FORM, "title": text}
+    before = await store.get_declaration(state)
+    for schema, effective in ((refused, FORM), (FORM, refused)):
+        with pytest.raises(refusal):
+            await store.upsert_declaration(
+                f"{state}_new", "", schema, ["thread"], "thread", None, effective_schema=effective
+            )
+        with pytest.raises(refusal):
+            await redeclare(store, state, schema, effective_schema=effective)
+    assert await store.get_declaration(f"{state}_new") is None
+    assert await store.get_declaration(state) == before
+
+
+@each_refused_text
+async def test_a_template_whose_text_is_refused_is_not_stored(
+    declared: tuple[PostgresStatesStore, str], text: str, refusal: type[Exception]
+) -> None:
+    store, state = declared
+    body = {"name": f"{state}_t", "kind": "state-template", "schema": FORM}
+    with pytest.raises(refusal):
+        await store.upsert_template(f"{state}_t", {**body, "description": text}, None)
+    assert await store.get_template(f"{state}_t") is None
+
+    await store.upsert_template(f"{state}_t", body, None)
+    before = await store.get_template(f"{state}_t")
+    with pytest.raises(refusal):
+        await store.upsert_template(f"{state}_t", {**body, "description": text}, None)
+    assert await store.get_template(f"{state}_t") == before
+
+
+@each_refused_text
+async def test_an_attachment_whose_text_is_refused_is_not_stored(
+    declared: tuple[PostgresStatesStore, str], text: str, refusal: type[Exception]
+) -> None:
+    store, state = declared
+    template, refused = f"{state}_t", {"note": text}
+
+    async def held() -> tuple[Any, Any]:
+        return await store.get_attachment(state, template), await store.get_declaration(state)
+
+    async def attach(parameters: dict[str, Any], declarations: dict[str, Any], effective: dict[str, Any]) -> None:
+        await guarded(
+            store,
+            store.upsert_attachment,
+            state,
+            template,
+            ["a"],
+            parameters,
+            declarations,
+            effective_schema=effective,
+        )
+
+    async def refuse_each() -> None:
+        before = await held()
+        for values in ((refused, FORM, _OPEN), (DOCUMENT, refused, _OPEN), (DOCUMENT, FORM, refused)):
+            with pytest.raises(refusal):
+                await attach(*values)
+        assert await held() == before
+
+    await refuse_each()
+    assert await store.get_attachment(state, template) is None
+    await attach(DOCUMENT, FORM, _OPEN)
+    await refuse_each()
+
+    before = await held()
+    for update in (store.update_attachment_parameters, store.update_attachment_declarations):
+        with pytest.raises(refusal):
+            await guarded(store, update, state, template, refused, effective_schema=FORM)
+    assert await held() == before
 
 
 async def _replace(
@@ -189,10 +266,11 @@ async def test_a_record_reads_back_as_written(declared: tuple[PostgresStatesStor
     assert written(data) == written(DOCUMENT)
 
 
+@each_refused_text
 @pytest.mark.parametrize("write", _WRITES)
-async def test_a_record_holding_a_nul_character_is_refused(
-    declared: tuple[PostgresStatesStore, str], write: _Write
+async def test_a_record_whose_text_is_refused_raises(
+    declared: tuple[PostgresStatesStore, str], write: _Write, text: str, refusal: type[Exception]
 ) -> None:
     store, state = declared
-    with pytest.raises(UntranslatableCharacter):
-        await write(store, state, {"schema": FORM, "note": "cut\x00off"})
+    with pytest.raises(refusal):
+        await write(store, state, {"schema": FORM, "note": text})

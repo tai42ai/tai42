@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-# ``jsonb`` orders members by length, then bytewise: every object here is written in another order.
+# ``jsonb`` orders members by length, then bytewise: the form, its ``properties`` and ``DOCUMENT`` are written in
+# another order.
 FORM: dict[str, Any] = {
     "type": "object",
     "properties": {

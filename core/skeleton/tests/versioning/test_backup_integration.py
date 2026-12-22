@@ -11,6 +11,7 @@ Postgres. Selected without them, it fails."""
 
 from __future__ import annotations
 
+import copy
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -27,6 +28,7 @@ from tai42_skeleton.versioning.backup import export_versioned_documents, import_
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
+from .._refused_text import each_refused_text
 from .._written_order import DOCUMENT, FORM, written
 
 pytestmark = pytest.mark.integration
@@ -120,6 +122,31 @@ async def test_a_body_reads_back_as_written_from_the_store_and_through_the_backu
     await _wipe(kind1, kind2)
     await import_versioned_documents(payload)
     assert await bodies() == as_written
+
+
+@each_refused_text
+async def test_a_body_whose_text_is_refused_stores_nothing(
+    real_store: tuple[PostgresVersionedStore, str, str], text: str, refusal: type[Exception]
+) -> None:
+    store, kind1, kind2 = real_store
+    await store.create(kind1, "a", DOCUMENT)
+
+    async def read() -> list[Any]:
+        payload = _scope(await export_versioned_documents(), kind1, kind2)
+        return [await store.list(kind1), await store.list(kind2), await store.list_versions(kind1, "a"), payload]
+
+    before = await read()
+    for body in ({"note": text}, {text: "note"}):
+        with pytest.raises(refusal):
+            await store.create(kind2, "b", body)
+        with pytest.raises(refusal):
+            await store.save_version(kind1, "a", body)
+        changed = copy.deepcopy(before[-1])
+        changed["documents"][0]["name"] = "renamed"
+        changed["versions"][0]["body"] = body
+        with pytest.raises(refusal):
+            await import_versioned_documents(changed, mode="overwrite")
+    assert await read() == before
 
 
 async def _row_is_active(kind: str, name: str) -> bool:

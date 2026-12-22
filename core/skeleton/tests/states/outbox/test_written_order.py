@@ -1,4 +1,5 @@
-"""A pending save on real Postgres: its writes and calls read back as they were staged, and a NUL is refused."""
+"""A pending save on real Postgres: its writes and calls read back as they were staged, and refused text is refused
+at the save."""
 
 from __future__ import annotations
 
@@ -6,12 +7,12 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from psycopg.errors import UntranslatableCharacter
 
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.outbox.models import OutboxRow
 
+from ..._refused_text import each_refused_text
 from ..._written_order import DOCUMENT, FORM, written
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
 from .conftest import OutboxBed, execute, mark_write, new_turn, on_turn
@@ -77,11 +78,17 @@ async def test_a_write_and_a_call_held_for_a_reply_read_back_as_written_before_a
     assert await held() == [written(DOCUMENT), written(DOCUMENT)]
 
 
-async def test_a_staged_record_holding_a_nul_character_is_refused_at_the_save(bed: OutboxBed) -> None:
-    with pytest.raises(UntranslatableCharacter):
-        await bed.enqueue(bed.write(bed.subject(), [_set("note", "cut\x00off")]))
+@each_refused_text
+async def test_a_staged_record_whose_text_is_refused_raises_at_the_save(
+    bed: OutboxBed, text: str, refusal: type[Exception]
+) -> None:
+    with pytest.raises(refusal):
+        await bed.enqueue(bed.write(bed.subject(), [_set("note", text)]))
 
 
-async def test_a_deferred_call_holding_a_nul_character_is_refused_at_the_save(bed: OutboxBed, probe: ProbeKind) -> None:
-    with pytest.raises(UntranslatableCharacter):
-        await bed.enqueue(calls=(("echo", {"note": "cut\x00off"}),))
+@each_refused_text
+async def test_a_deferred_call_whose_text_is_refused_raises_at_the_save(
+    bed: OutboxBed, probe: ProbeKind, text: str, refusal: type[Exception]
+) -> None:
+    with pytest.raises(refusal):
+        await bed.enqueue(calls=(("echo", {"note": text}),))

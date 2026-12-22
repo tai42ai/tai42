@@ -139,11 +139,11 @@ ON CONFLICT (id) DO NOTHING;
 -- such listing, deleted with the item's entries at the uninstall. Every worker
 -- binds the entry's tools from it with no request to the server
 -- (connectors.store.listing_store). `tools` is JSON: it reads back with its members in the
--- order the server listed them.
+-- order the server listed them. Its check refuses a NUL character or a lone surrogate.
 CREATE TABLE IF NOT EXISTS managed_entry_listings (
     title         TEXT         NOT NULL,
     connector_id  TEXT         NOT NULL,
-    tools         JSON         NOT NULL,
+    tools         JSON         NOT NULL CHECK ((tools::jsonb) IS NOT NULL),
     listed_at     TIMESTAMPTZ  NOT NULL,
     PRIMARY KEY (title)
 );
@@ -188,7 +188,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS versioned_documents_active_name_unique
 -- versioned_document_versions — immutable, append-only version rows. A version
 -- is written once and never changes (`version`, `body`, `tags`, `created_at`).
 -- `body` is the opaque JSON the store never inspects: it reads back as it was
--- written, the order of an object's members included. `tags` is the generic
+-- written, the order of an object's members included. Its check refuses a NUL
+-- character or a lone surrogate. `tags` is the generic
 -- per-version grouping label (kind-agnostic, no product meaning). The FK
 -- `ON DELETE CASCADE` removes a document's whole version set with it on a hard
 -- delete of the active row. `UNIQUE (document_id, version)` keeps the append
@@ -199,7 +200,7 @@ CREATE TABLE IF NOT EXISTS versioned_document_versions (
     id          BIGSERIAL    NOT NULL,
     document_id BIGINT       NOT NULL REFERENCES versioned_documents (id) ON DELETE CASCADE,
     version     INTEGER      NOT NULL,
-    body        JSON         NOT NULL,
+    body        JSON         NOT NULL CHECK ((body::jsonb) IS NOT NULL),
     tags        TEXT[]       NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     PRIMARY KEY (id),
