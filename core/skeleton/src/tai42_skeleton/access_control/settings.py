@@ -379,10 +379,13 @@ class AccessControlSettings(TaiBaseSettings):
                     f"path_patterns template {template!r} is not canonical (it canonicalizes to {canonical!r}) "
                     "— supply the canonical form"
                 )
-        if self.path_patterns:
-            self._compiled_patterns = [
-                (re.compile(pattern), template) for pattern, template in self.path_patterns.items()
-            ]
+        compiled_patterns: list[tuple[Pattern, str]] = []
+        for pattern, template in self.path_patterns.items():
+            try:
+                compiled_patterns.append((re.compile(pattern), template))
+            except re.error as exc:
+                raise ValueError(f"path_patterns key {pattern!r} is not a valid regex: {exc}") from exc
+        self._compiled_patterns = compiled_patterns
 
     def _compile_always_public_route_patterns(self) -> None:
         # Compile the always-public route patterns; an invalid regex fails loudly. The

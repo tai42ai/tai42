@@ -92,6 +92,8 @@ class SettingsClassInfo(BaseModel):
     env_prefix_owned: bool
     # The group's env-reader description, made at the extraction; never part of the plain data.
     _env_reader: "EnvReader | None" = PrivateAttr(default=None)
+    # The class itself, set at the extraction; never part of the plain data.
+    _settings_class: type[BaseSettings] | None = PrivateAttr(default=None)
 
 
 # Keyed by qualified name (``module.__qualname__``) so a module re-import
@@ -502,6 +504,7 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
 
     types_by_name = {field.name: field.type for field in fields if field.nested_group is None}
     info._env_reader = _describe(cls, lambda name, _field_info: types_by_name[name])
+    info._settings_class = cls
     return info
 
 
@@ -510,6 +513,13 @@ def _env_reader_of(info: SettingsClassInfo) -> "EnvReader":
     if info._env_reader is None:
         raise RuntimeError(f"settings group {info.qualname} carries no env-reader description")
     return info._env_reader
+
+
+def _settings_class_of(info: SettingsClassInfo) -> type[BaseSettings]:
+    """The class of a registered group; raises for an info no extraction made."""
+    if info._settings_class is None:
+        raise RuntimeError(f"settings group {info.qualname} carries no settings class")
+    return info._settings_class
 
 
 def _register(cls: type[BaseSettings]) -> None:

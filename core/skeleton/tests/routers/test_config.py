@@ -545,6 +545,17 @@ async def test_write_env_unknown_owned_setting_400(install):
     assert ctx.manager.written == []
 
 
+async def test_write_env_a_value_its_setting_refuses_400(install):
+    ctx = install({})
+    resp = await router.write_env(_body_req(b'{"env": {"ACCESS_CONTROL_CACHE_SIZE": "x"}}'))
+    assert resp.status_code == 400
+    assert response_error(resp) == (
+        "ACCESS_CONTROL_CACHE_SIZE: Input should be a valid integer, unable to parse string as an integer"
+    )
+    assert ctx.manager.written == []
+    assert ctx.admin.reloads == 0
+
+
 # -- GET /api/config/mode ----------------------------------------------------
 
 

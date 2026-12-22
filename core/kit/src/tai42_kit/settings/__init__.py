@@ -77,6 +77,7 @@ from tai42_kit.settings.require import (
     require,
     require_secret,
 )
+from tai42_kit.settings.value_refusals import SettingValueRefusal, settings_value_refusals
 
 __all__ = [
     "DEFAULT_ENV_FILE",
@@ -91,6 +92,7 @@ __all__ = [
     "NotConfiguredError",
     "ReloadClass",
     "RespawnClassBindings",
+    "SettingValueRefusal",
     "SettingsClassInfo",
     "SettingsFieldInfo",
     "SettingsFieldRef",
@@ -131,6 +133,7 @@ __all__ = [
     "settings_cache",
     "settings_field_env_value",
     "settings_fields_set_by",
+    "settings_value_refusals",
     "sweep_stale_settings",
     "unbind_respawn_class_env",
     "unknown_owned_env_keys",

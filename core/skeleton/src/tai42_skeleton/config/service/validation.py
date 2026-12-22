@@ -2,10 +2,10 @@
 
 Covers the pydantic ``Manifest`` schema, the boundary refusals (X-band, unknown owned-prefix
 settings, key material, a key the deployment sets, an unrecyclable change, dangling ``!ENV``,
-incomplete admin pair, a setting naming a stored file not shared with everyone, a loaded
-kind's sign-in fall-back value that is no credential of its item's connector, an installed
-kind's connections setting value its entries' schema refuses), the backend-needs-bus
-and backend-needs-hooks-store invariants in both directions, the workers-need-shared-stores
+incomplete admin pair, a value its registered setting refuses, a setting naming a stored file
+not shared with everyone, a loaded kind's sign-in fall-back value that is no credential of its
+item's connector, an installed kind's connections setting value its entries' schema refuses),
+the backend-needs-bus and backend-needs-hooks-store invariants in both directions, the workers-need-shared-stores
 invariants (a multi-worker server keeps its sub-MCP registration store and hooks registry
 shared), and the apply-window invariant (a bus-enabled config's fleet apply window covers the
 retire's drain floor) against the post-change env.
@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 from tai42_kit.model_refusals import refusals_text
+from tai42_kit.settings import settings_value_refusals
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -374,10 +375,11 @@ class _ValidationMixin(_ConfigServiceBase):
 
         ``document`` is the manifest the write leaves: the mutated manifest of a combined
         env-write + manifest-mutate, the persisted manifest of an env change. Refuses what
-        :func:`_refuse_stored_env_write` refuses, a half-set admin pair, and a change no recycle can
-        carry, resolves ``document``'s ``!ENV`` markers against the post-change effective env (so a
-        marker the mutator just wrote resolves against the value the env write supplies, a marker
-        that materializes a backend participates, and a dropped reference is caught as dangling),
+        :func:`_refuse_stored_env_write` refuses, a half-set admin pair, what
+        :meth:`_refuse_unreadable_settings` refuses, and a change no recycle can carry, resolves
+        ``document``'s ``!ENV`` markers against the post-change effective env (so a marker
+        the mutator just wrote resolves against the value the env write supplies, a marker that
+        materializes a backend participates, and a dropped reference is caught as dangling),
         validates the resolved projection, refuses a sign-in fall-back value no credential of its
         item's connector among the plugins ``document`` loads, and evaluates the backend-needs-bus
         and backend-needs-hooks-store invariants against the post-change bus and hooks-store
@@ -390,6 +392,7 @@ class _ValidationMixin(_ConfigServiceBase):
         _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
+        self._refuse_unreadable_settings(effective, ownership)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             refuse_dangling_env_markers(document, effective)
@@ -407,6 +410,24 @@ class _ValidationMixin(_ConfigServiceBase):
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
         # Last, so a change the bus invariants refuse is named by their rule.
         _refuse_unrecyclable_merge(stored, changes, ownership)
+
+    def _refuse_unreadable_settings(self, effective: dict[str, str], ownership: DeploymentOwnership) -> None:
+        """Refuse a write whose ``effective`` env holds a value a registered settings group refuses.
+
+        Change-aware: what the groups refuse of the env the stored env converges to now is not
+        refused again, so a stored bad value blocks no write of another key. A required setting the
+        write leaves unset is not refused: its feature is not configured. Raises ``ValueError``,
+        one line per refusal (:func:`~tai42_kit.settings.settings_value_refusals`). The groups are
+        those this process holds registered: a plugin not loaded yet has none.
+        """
+        stored_env_file = self._stored_env_file()
+        with _environ(effective, stored_env_file=stored_env_file):
+            refused = settings_value_refusals()
+        if refused:
+            with _environ(self.effective_env({}, ownership), stored_env_file=stored_env_file):
+                refused -= settings_value_refusals()
+        if refused:
+            raise ValueError("\n".join(sorted({refusal.text for refusal in refused})))
 
     async def _hold_named_stored_files(
         self, span: WriteSpan, after: Mapping[str, str], ownership: DeploymentOwnership
@@ -465,10 +486,10 @@ class _ValidationMixin(_ConfigServiceBase):
 
         Refuses what :func:`_refuse_stored_env_write` refuses of the profile's DECLARED payload
         (NEVER the post-carry effective env — the applier legitimately CARRIES the whole X band
-        across ``replace_env``), a half-set admin pair, and a change that leaves a manifest
-        ``!ENV`` marker dangling against the replace-effective env, refuses a sign-in fall-back
-        value no credential of its item's connector among the plugins the persisted manifest loads,
-        and evaluates the backend-needs-bus,
+        across ``replace_env``), a half-set admin pair, what :meth:`_refuse_unreadable_settings`
+        refuses, and a change that leaves a manifest ``!ENV`` marker dangling against the
+        replace-effective env, refuses a sign-in fall-back value no credential of its item's
+        connector among the plugins the persisted manifest loads, and evaluates the backend-needs-bus,
         backend-needs-hooks-store, workers-need-bus, workers-need-shared-stores and apply-window
         invariants against that same env. The persisted manifest's combos bind over the served
         tools of ``inputs``.
@@ -477,6 +498,7 @@ class _ValidationMixin(_ConfigServiceBase):
         _refuse_stored_env_write(profile_env, stored, profile_env, ownership, source="a profile")
         effective = self._effective_replace_env(profile_env, ownership)
         refuse_incomplete_admin_pair(effective)
+        self._refuse_unreadable_settings(effective, ownership)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()

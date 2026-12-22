@@ -100,6 +100,8 @@ def set_env(
     environment. A write whose resulting stored env would set one name under two
     spellings is refused, naming both: to rename a spelling, remove the old one in
     the same write.
+    A value the setting it sets refuses is refused, naming the key, or the settings
+    group where its settings are refused together.
 
     Values may come from command-line KEY=VALUE arguments, ``--env-file``, and
     ``--stdin`` combined; at least one assignment is required. The same key from

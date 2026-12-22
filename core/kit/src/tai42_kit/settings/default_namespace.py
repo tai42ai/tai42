@@ -13,7 +13,9 @@ are overridden, so it holds across the declared ``pydantic-settings>=2.15`` floo
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -25,6 +27,19 @@ from tai42_kit.settings.env_file import env_file_in_effect, read_env_file
 TAI_DEFAULT_ENV_PREFIX = "TAI_DEFAULT_"
 
 logger = logging.getLogger("tai42_kit.settings.default_namespace")
+
+# Whether a settings construction in the current context logs the fields the default namespace won.
+_WINS_LOGGED: ContextVar[bool] = ContextVar("tai42_default_namespace_wins_logged", default=True)
+
+
+@contextmanager
+def default_wins_unlogged() -> Iterator[None]:
+    """Log no default-namespace win inside the block: its settings are read to be judged, not to be used."""
+    token = _WINS_LOGGED.set(False)
+    try:
+        yield
+    finally:
+        _WINS_LOGGED.reset(token)
 
 
 class _DefaultNamespaceSource(PydanticBaseSettingsSource):
@@ -156,7 +171,8 @@ class _DefaultNamespaceLogSource(PydanticBaseSettingsSource):
 
     A field is WON when a default source supplied it and no higher-priority source
     did. Emits exactly one INFO line per store when the set is non-empty — field
-    names only, never values — and contributes nothing to the resolved settings.
+    names only, never values; none inside :func:`default_wins_unlogged` — and
+    contributes nothing to the resolved settings.
     """
 
     def __init__(
@@ -178,7 +194,7 @@ class _DefaultNamespaceLogSource(PydanticBaseSettingsSource):
         higher = frozenset[str]().union(*self._recorded[: self._default_start])
         default_emitted = frozenset[str]().union(*self._recorded[self._default_start :])
         won = (default_emitted & frozenset(self._tai_default_fields)) - higher
-        if won:
+        if won and _WINS_LOGGED.get():
             env_prefix = self.config.get("env_prefix", "")
             label = env_prefix or self.settings_cls.__name__
             logger.info("%s: %s ← TAI_DEFAULT_*", label, ", ".join(sorted(won)))

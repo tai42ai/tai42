@@ -148,8 +148,8 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
     Returns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.
     A reserved ``@``-prefixed name is a loud 400. The profile's DECLARED env is run through the shared
     boundary validator (``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a
-    key the deployment sets to a value other than its stored one, or leaving a manifest ``!ENV`` marker
-    dangling is refused at save time, naming the key.
+    key the deployment sets to a value other than its stored one, giving a setting a value it refuses, or
+    leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key.
     """
     if name.startswith(RESERVED_PROFILE_PREFIX):
         raise BadRequestError(
@@ -158,9 +158,9 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
         )
     require_versioned_store()
     body = SettingsProfileBody(description=description, env=env, secret_keys=secret_keys)
-    # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets,
-    # or leaves a dangling !ENV marker BEFORE it is persisted — the same replace-semantics validation the apply pipeline
-    # runs, so an unappliable profile is never committed.
+    # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets, gives a
+    # setting a value it refuses, or leaves a dangling !ENV marker BEFORE it is persisted — the same
+    # replace-semantics validation the apply pipeline runs, so an unappliable profile is never committed.
     with translate_config_invariants(BadRequestError):
         try:
             service = ConfigService.from_app()
