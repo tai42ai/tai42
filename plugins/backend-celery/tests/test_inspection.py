@@ -80,11 +80,48 @@ async def test_inspect_tools_return_empty_mappings_when_no_reply(tools, fake_ins
 
 async def test_inspect_tools_pass_replies_through_to_the_named_worker(tools, fake_inspect):
     fake, destinations = fake_inspect
-    fake._payload = {"celery@a": ["something"]}
+    fake._payload = {"celery@a": [{"id": "t1"}]}
     for name in ("backend_active_tasks", "backend_registered_tasks", "backend_worker_stats", "backend_worker_queues"):
-        assert await getattr(tools, name)(worker_name="celery@a") == {"celery@a": ["something"]}
-    assert await tools.backend_reserved_tasks() == {"celery@a": ["something"]}
+        assert await getattr(tools, name)(worker_name="celery@a") == {"celery@a": [{"id": "t1"}]}
+    assert await tools.backend_reserved_tasks() == {"celery@a": [{"id": "t1"}]}
     assert destinations == [["celery@a"]] * 4 + [None]
+
+
+_WORKER_VIEWS = (
+    "backend_ping_worker",
+    "backend_list_active_workers",
+    "backend_active_tasks",
+    "backend_reserved_tasks",
+    "backend_registered_tasks",
+    "backend_worker_stats",
+    "backend_worker_queues",
+)
+
+
+@pytest.mark.parametrize("name", _WORKER_VIEWS)
+@pytest.mark.parametrize("arrival", [("celery@b", "celery@c", "celery@a"), ("celery@c", "celery@a", "celery@b")])
+async def test_the_workers_are_ordered_by_name_whatever_the_order_they_answer_in(tools, fake_inspect, name, arrival):
+    fake_inspect[0]._payload = {worker: [] for worker in arrival}
+    assert list(await getattr(tools, name)()) == ["celery@a", "celery@b", "celery@c"]
+
+
+@pytest.mark.parametrize("name", ["backend_active_tasks", "backend_reserved_tasks"])
+async def test_a_worker_s_running_and_prefetched_tasks_are_ordered_by_id(tools, fake_inspect, name):
+    fake_inspect[0]._payload = {"celery@a": [{"id": "t2"}, {"id": "t3"}, {"id": "t1"}]}
+    assert await getattr(tools, name)() == {"celery@a": [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}]}
+
+
+@pytest.mark.parametrize("name", ["backend_active_tasks", "backend_reserved_tasks"])
+async def test_a_worker_that_failed_to_list_its_tasks_replies_its_error(tools, fake_inspect, name):
+    replies = {"celery@a": {"error": "RuntimeError('no')"}, "celery@b": [{"id": "t1"}]}
+    fake_inspect[0]._payload = replies
+    assert await getattr(tools, name)() == replies
+
+
+@pytest.mark.parametrize("name", ["backend_registered_tasks", "backend_worker_queues"])
+async def test_a_worker_s_registered_tasks_and_queues_keep_its_own_order(tools, fake_inspect, name):
+    fake_inspect[0]._payload = {"celery@a": ["second", "first"]}
+    assert await getattr(tools, name)() == {"celery@a": ["second", "first"]}
 
 
 def _held(task_id: str, eta: str | None) -> dict[str, Any]:
@@ -103,6 +140,14 @@ async def test_scheduled_tasks_key_each_held_task_by_its_id_with_its_due_time(to
         "t2": ScheduledTask(next_run_at_ts=1_700_000_000.0),
     }
     assert destinations == [None]
+
+
+async def test_scheduled_tasks_go_by_worker_name_then_the_worker_s_own_due_order(tools, fake_inspect):
+    fake_inspect[0]._payload = {
+        "celery@b": [_held("t1", "2023-11-14T22:13:20+00:00")],
+        "celery@a": [_held("t3", "2023-11-14T22:13:20+00:00"), _held("t2", "2023-11-14T23:13:20+00:00")],
+    }
+    assert list(await tools.backend_scheduled_tasks()) == ["t3", "t2", "t1"]
 
 
 async def test_a_held_task_with_no_eta_is_refused(tools, fake_inspect):
