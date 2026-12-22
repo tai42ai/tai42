@@ -699,7 +699,9 @@ async def test_the_operator_door_lists_and_discards_a_row_awaiting_its_outcome(
     assert discarded is not None
     assert discarded.id == row_id
     assert await _rows(turn) == []
-    assert notified == [f"Pending state save {row_id} was discarded; its writes and calls will never be applied."]
+    assert notified == [
+        f"Pending state save {row_id} was discarded: what it had not applied is dropped, records already applied stay."
+    ]
 
 
 async def test_a_released_row_is_not_discarded(marks: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> None:

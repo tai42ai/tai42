@@ -156,7 +156,7 @@ async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - t
 async def discard_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
     """Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.
 
-    The dropped save is never applied.
+    What it has not applied is dropped; records already applied stay.
     """
     from tai42_skeleton.access_control.user import request_identity
 

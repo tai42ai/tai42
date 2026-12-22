@@ -494,7 +494,9 @@ async def test_the_erase_drain_names_a_save_still_awaiting_its_outcome_past_the_
     await hold_on_outcome(marks, turn, mark_write(marks))
     [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
     lines = await marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")])
-    assert lines == [f"pending state save {row} under target tool/relay is still awaiting its reply's outcome"]
+    assert lines == [
+        f"pending state save {row} holds up work under target tool/relay until its reply's outcome is known"
+    ]
 
 
 # -- the erase drain (the conversation reset's forget) ---------------------------------------------
@@ -515,7 +517,7 @@ async def test_the_erase_drain_names_a_failed_save_under_the_target(bed: OutboxB
     await bed.fail(row)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
-        f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {row} holds up work under target tool/{name}; an operator must retry or discard it"
     ]
 
 
@@ -528,9 +530,27 @@ async def test_the_erase_drain_names_the_failed_save_a_pending_one_is_held_behin
     await bed.fail(older)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     line = (
-        f"failed pending state save {older} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {older} holds up work under target tool/{name}; "
+        "an operator must retry or discard it"
     )
     assert lines == [line]
+    assert await bed.status(newer) == "pending"
+
+
+async def test_the_erase_drain_names_a_failed_save_that_writes_only_under_another_target(bed: OutboxBed) -> None:
+    name = f"T{bed.state}"
+    elsewhere = bed.subject("elsewhere", target_kind="tool", target_name=f"O{bed.state}")
+    here = bed.subject("t-1", target_kind="tool", target_name=name)
+    older, newer = await bed.enqueue_together(
+        [bed.write(elsewhere, [_set("n", 1)])],
+        [bed.write(elsewhere, [_set("n", 2)]), bed.write(here, [_set("n", 3)])],
+    )
+    await bed.fail(older)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
+    assert lines == [
+        f"failed pending state save {older} holds up work under target tool/{name}; "
+        "an operator must retry or discard it"
+    ]
     assert await bed.status(newer) == "pending"
 
 
@@ -550,7 +570,7 @@ async def test_the_erase_drain_names_a_pending_save_its_apply_fails(bed: OutboxB
         row = int((await unit.commit()).outbox_id or 0)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
-        f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {row} holds up work under target tool/{name}; an operator must retry or discard it"
     ]
     assert await bed.status(row) == "failed"
 

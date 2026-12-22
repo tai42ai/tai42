@@ -49396,7 +49396,7 @@
     },
     "/api/state-pending-saves/{id}": {
       "delete": {
-        "description": "Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.\n\nThe dropped save is never applied.",
+        "description": "Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.\n\nWhat it has not applied is dropped; records already applied stay.",
         "operationId": "delete_api_state_pending_saves_id",
         "parameters": [
           {
