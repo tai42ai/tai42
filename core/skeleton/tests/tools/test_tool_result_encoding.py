@@ -9,9 +9,12 @@ through the seam refuses loudly instead of reaching its encode.
 """
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
+from typing import Any, Self
 
 import orjson
 import pytest
@@ -19,6 +22,7 @@ from pydantic import BaseModel
 from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
+from tests.tools._answer_cases import Spelled
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -42,6 +46,76 @@ class _SurrogateKeyModel(BaseModel):
     """A model whose ``data`` field is a dict keyed by a surrogate — un-encodable, not deep-walked."""
 
     data: dict
+
+
+class _Coordinate(bytes, Enum):
+    """An enum of bytes whose member has a number as its value."""
+
+    P = (b"\x01", 1)
+
+    def __new__(cls, content: bytes, value: int) -> Self:
+        member = bytes.__new__(cls, content)
+        member._value_ = value
+        return member
+
+
+class _LabelledDict(dict, Enum):
+    """A dict whose member has a text as its value."""
+
+    P = ({"k": 1}, "lab")
+
+    def __new__(cls, content: dict[str, int], value: str) -> Self:
+        member = dict.__new__(cls)
+        member._value_ = value
+        return member
+
+    def __init__(self, content: dict[str, int], value: str) -> None:
+        self.update(content)
+
+
+class _LabelledList(list, Enum):
+    """A list whose member has a text as its value."""
+
+    P = ([1, 2], "lab")
+
+    def __new__(cls, content: list[int], value: str) -> Self:
+        member = list.__new__(cls)
+        member._value_ = value
+        return member
+
+    def __init__(self, content: list[int], value: str) -> None:
+        self.extend(content)
+
+
+class _LabelledTuple(tuple, Enum):
+    """A tuple whose member has a text as its value."""
+
+    P = ((1, 2), "lab")
+
+    def __new__(cls, *given: Any) -> Self:
+        # ``Enum`` hands a tuple's member all it was given as one argument.
+        [(content, value)] = given
+        member = tuple.__new__(cls, content)
+        member._value_ = value
+        return member
+
+
+class _LabelledSet(frozenset, Enum):
+    """A frozenset whose member has a text as its value."""
+
+    P = (frozenset({1}), "lab")
+
+    def __new__(cls, content: frozenset[int], value: str) -> Self:
+        member = frozenset.__new__(cls, content)
+        member._value_ = value
+        return member
+
+
+class _Spelling(Enum):
+    """An enum of bytes, mixed with no type."""
+
+    TEXT = b"hi"
+    NO_TEXT = b"\xff"
 
 
 # -- find_lone_surrogate (the pure detector) --------------------------------
@@ -117,13 +191,56 @@ def test_a_refused_key_is_named_by_itself_after_a_good_sibling() -> None:
         (RunEnd(run_delivery_id="rd-1", result={"a": [object()]}), "$.result.a[0]"),
         ({"a": [b"x", orjson.Fragment(b"1")]}, "$.a[1]"),
         ([1, orjson.Fragment(b"1")], "$[1]"),
+        ({"a": {frozenset({1}): 1}}, "$.a.frozenset({1})"),
+        ({"a": [_Spelling.NO_TEXT]}, "$.a[0]"),
     ],
-    ids=["inside-a-secret", "below-a-run-end", "raw-json-beside-bytes", "raw-json-alone"],
+    ids=[
+        "inside-a-secret",
+        "below-a-run-end",
+        "raw-json-beside-bytes",
+        "raw-json-alone",
+        "a-key-no-encoder-writes",
+        "an-enum-of-no-text",
+    ],
 )
 def test_an_unknown_leaf_is_refused_at_its_place(value: object, path: str) -> None:
     with pytest.raises(UnencodableLeafError) as refused:
         serialize_tool_result(value)
     assert refused.value.path == path
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        (_Coordinate.P, 1),
+        (_LabelledDict.P, "lab"),
+        (_LabelledList.P, "lab"),
+        (_LabelledTuple.P, "lab"),
+        (_LabelledSet.P, "lab"),
+        (Spelled.HI, "hi"),
+        (_Spelling.TEXT, "hi"),
+    ],
+    ids=["bytes", "dict", "list", "tuple", "frozenset", "bytes-as-its-value", "no-mixin"],
+)
+def test_an_enum_member_is_its_value_alone_and_beside_a_walked_one(member: Enum, value: object) -> None:
+    assert serialize_tool_result(member) == value
+    assert serialize_tool_result([member, datetime(2026, 1, 2, tzinfo=UTC)]) == [value, "2026-01-02T00:00:00Z"]
+
+
+def test_an_enum_member_as_a_key_is_its_value() -> None:
+    assert serialize_tool_result({_Coordinate.P: 1}) == {"1": 1}
+
+
+@pytest.mark.parametrize("holding", [deque, lambda items: (item for item in items)], ids=["deque", "generator"])
+def test_bytes_in_an_inner_deque_or_generator_are_base64(holding: Callable[[list[bytes]], object]) -> None:
+    assert serialize_tool_result({"a": holding([b"hi", b"\xff"])}) == {"a": ["aGk=", "/w=="]}
+
+
+def test_an_empty_list_is_answered_one_level_past_a_list_that_holds_a_value() -> None:
+    assert serialize_tool_result(_nested(254, [])) == _nested(254, [])
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result(_nested(254, [1]))
+    assert refused.value.path == "$" + "[0]" * 254
 
 
 # -- what the reduction runs ------------------------------------------------

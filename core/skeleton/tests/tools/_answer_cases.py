@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, NamedTuple
 
 import httpx
@@ -68,6 +69,12 @@ class Named(BaseModel):
     model_config = ConfigDict(serialize_by_alias=False, validate_by_name=True)
 
     count: int = Field(alias="theCount")
+
+
+class Spelled(bytes, Enum):
+    """An enum of text bytes."""
+
+    HI = b"hi"
 
 
 async def _counting() -> AsyncIterator[int]:

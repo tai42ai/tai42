@@ -4,8 +4,11 @@ Keeps ``SecretValue`` wrapped.
 """
 
 import base64
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from enum import Enum
+from types import GeneratorType
 from typing import Any
 
 import orjson
@@ -214,15 +217,15 @@ def _base64(raw: bytes | bytearray) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-# The encoder's own depth bound: the 255th container of a value is refused.
+# The walk's depth bound, the encoder's own for a container that holds anything: the 255th container is refused.
 _MAX_DEPTH = 255
 
 # The types whose value is its own JSON.
 _JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 
-# What orjson encodes by itself under these is what the walk hands on unchanged or to the encoder: no bytes, no secret,
-# no media object, no model, no lone surrogate, no container past the depth bound.
+# What orjson encodes by itself under these, the encoder writes as the walk would: no bytes, no secret, no media object,
+# no model, no lone surrogate, and past the depth bound no container but an empty list or tuple.
 _PLAIN_JSON = orjson.OPT_PASSTHROUGH_SUBCLASS | orjson.OPT_PASSTHROUGH_DATACLASS | orjson.OPT_PASSTHROUGH_DATETIME
 
 
@@ -230,11 +233,11 @@ def _json_key(key: Any, *, by_alias: bool) -> str:
     """A mapping's ``key`` as the JSON object's; a text is kept as it is, a lone surrogate in it included."""
     if type(key) is str:
         return key
-    if isinstance(key, bytes):
+    if isinstance(key, bytes) and not isinstance(key, Enum):
         return _base64(key)
     try:
         return next(iter(_jsonable({key: None}, by_alias=by_alias)))
-    except (PydanticSerializationError, UnicodeError) as exc:
+    except (PydanticSerializationError, TypeError, UnicodeError) as exc:
         raise UnencodableLeafError(_child_path("", key)) from exc
 
 
@@ -243,15 +246,16 @@ def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
 
     A value one C encode proves plain JSON goes to the encoder whole; any other is walked. The shared in-process
     seam keeps the wrapper so each door decides: the sync run-tool door reveals it, the tool-run recorder masks
-    it. The walk descends a dict, a list, a tuple and a set, and writes bytes itself, since the encoder writes
-    them as text. A lone surrogate in a key or a value of what it descends is PRESERVED rather than dropped or
-    escaped — so the shared detector at the seam names it and each door refuses loudly. Any other leaf — a
-    pydantic model or dataclass, written whole by the encoder in its own JSON — that the encoder cannot render
-    (a lone surrogate in a dict key it owns, bytes that are no text, another unserializable member) raises
-    :class:`UnencodableLeafError` carrying that leaf's path from ``path`` (WITHOUT deep-reducing the leaf), so
-    the reduction point names it as the tool's un-encodable output rather than the walk failing anonymously into
-    a 500. A container that holds itself, and one at the encoder's own depth bound, raise it too, at their path.
-    A model's fields are named by its aliases where ``by_alias``.
+    it. The walk descends a dict, a list, a tuple, a set, a deque and a generator, and writes bytes itself, since
+    the encoder writes them as text. A lone surrogate in a key or a value of what it descends is PRESERVED rather
+    than dropped or escaped — so the shared detector at the seam names it and each door refuses loudly. Any other
+    leaf — an enum member, a pydantic model or a dataclass among them, written whole by the encoder in its own
+    JSON — that the encoder cannot render (a lone surrogate in a dict key it owns, bytes that are no text, another
+    unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path from ``path`` (WITHOUT
+    deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output rather than the walk
+    failing anonymously into a 500. A container that holds itself, and one past the depth bound, raise it too, at
+    their path; an empty list or tuple there is answered where the value is proven plain. A model's fields are
+    named by its aliases where ``by_alias``.
     """
     try:
         orjson.dumps(value, option=_PLAIN_JSON)
@@ -267,7 +271,7 @@ def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
 
 
 def _walk_container(value: Any, by_alias: bool, on_path: set[int]) -> Any:
-    """``value``, a dict, list, tuple or set, with each of its items walked."""
+    """``value``, a container :func:`_walk` descends, with each of its items walked."""
     if isinstance(value, dict):
         walked = {}
         for key, item in value.items():
@@ -295,7 +299,9 @@ def _walk(value: Any, by_alias: bool, on_path: set[int]) -> Any:
     if isinstance(value, SecretValue):
         # The wrapper says who may read the content, not what its JSON is; it is no level of the value.
         return SecretValue(_walk(value.reveal(), by_alias, on_path))
-    if isinstance(value, (dict, list, tuple, set, frozenset)):
+    if isinstance(value, Enum):
+        return _leaf(value, by_alias, len(on_path))
+    if isinstance(value, (dict, list, tuple, set, frozenset, deque, GeneratorType)):
         if id(value) in on_path or len(on_path) + 1 >= _MAX_DEPTH:
             raise UnencodableLeafError
         on_path.add(id(value))
@@ -305,8 +311,14 @@ def _walk(value: Any, by_alias: bool, on_path: set[int]) -> Any:
             on_path.discard(id(value))
     if isinstance(value, (bytes, bytearray)):
         return _base64(value)
-    # The encoder counts its depth bound from what it is handed: the leaf goes to it as deep as it sits.
-    depth = len(on_path)
+    return _leaf(value, by_alias, len(on_path))
+
+
+def _leaf(value: Any, by_alias: bool, depth: int) -> Any:
+    """``value`` written whole by the encoder.
+
+    The encoder counts its depth bound from what it is handed: ``value`` goes to it as deep as it sits.
+    """
     for _ in range(depth):
         value = [value]
     try:
@@ -325,7 +337,8 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
     JSON at its place: ``Image`` / ``Audio`` the media wire dict ``{"type": "image"|"audio", "data": <b64>,
     "mimeType": <mime>}``; a ``File`` an ``EmbeddedResource`` (``{"type": "resource", ...}``) — JSON-native,
     but NOT the media wire shape, so the direct-run UI renders it as JSON rather than as media. Bytes are
-    their base64. Any other result serializes via ``to_jsonable_python``.
+    their base64, those of an enum member, a model or a dataclass as its own JSON writes them. Any other
+    result serializes via ``to_jsonable_python``.
 
     A returned ``ToolResult`` reduces as a transformed run's does (:func:`_tool_result_value`).
 

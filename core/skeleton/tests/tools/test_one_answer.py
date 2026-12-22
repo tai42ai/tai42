@@ -359,6 +359,17 @@ def test_a_models_bytes_are_written_as_the_schema_it_advertises_says(way: str, a
     _served(body)
 
 
+def test_an_enum_of_bytes_answers_the_value_its_schema_lists_at_every_door() -> None:
+    async def body() -> None:
+        assert await app.tools.run_tool("spelled_probe", {}) == "hi"
+        assert await (await client_tool_handle("spelled_probe")).invoke({}) == "hi"
+        async with Client(app._fast_mcp) as client:
+            wired = await client.call_tool("spelled_probe", {}, raise_on_error=False)
+        assert (wired.is_error, wired.structured_content) == (False, {"result": "hi"})
+
+    _served(body)
+
+
 @pytest.mark.parametrize("way", _WAYS)
 def test_refused_arguments_are_told_once_and_are_no_failure_of_the_body(
     way: str, caplog: pytest.LogCaptureFixture
