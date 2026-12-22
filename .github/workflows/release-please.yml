@@ -84,10 +84,11 @@ jobs:
           echo "pr_branch=$(jq -r '.prs[0].headBranchName // empty' "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
 
   # release-please bumps [project].version in the released members' pyproject.toml
-  # but neither the first-party ranges and contract pins those versions move nor
-  # the root uv.lock, whose workspace entries still record the old versions. Write
-  # the ranges with range_sync.py, then refresh the one root lock on the release
-  # branch, so the release PR carries the tree its tags publish. Workspace
+  # but neither the first-party ranges and contract pins those versions move, nor
+  # the root uv.lock, whose workspace entries still record the old versions, nor
+  # the served schemas, which state the version they were built from. Write the
+  # ranges with range_sync.py, refresh the one root lock, then emit the schemas on
+  # the release branch, so the release PR carries the tree its tags publish. Workspace
   # siblings resolve in-tree, so there is nothing to wait for on the index — no
   # ordering wait. Push with the PAT so CI re-fires on the release PR.
   sync-lock:
@@ -147,6 +148,15 @@ jobs:
         run: uv run --no-project --python 3.13 python scripts/range_sync.py
       - name: Refresh uv.lock
         run: uv lock
+      # Each schema is written whole by its own emitter: release-please's JSON
+      # updater passes every number through a JavaScript double, which rounds an
+      # integer above 2^53.
+      - name: Write the served schemas at the release version
+        run: |
+          set -euo pipefail
+          uv sync --locked --package tai42-skeleton
+          uv run --no-sync tai42-contract-schemas --out core/contract/src/tai42_contract/schemas/contract-schema.json
+          uv run --no-sync tai openapi --out core/skeleton/src/tai42_skeleton/schemas/openapi.json
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.detect.outputs.rebuild == 'true'
         with:
@@ -164,15 +174,15 @@ jobs:
           for dir in $DIRS; do
             (cd "$dir" && pnpm install --frozen-lockfile && pnpm run build)
           done
-      - name: Commit ranges, lockfile and bundle
+      - name: Commit ranges, lockfile, schemas and bundle
         env:
           BRANCH: ${{ needs.release-please.outputs.pr_branch }}
           REBUILD: ${{ steps.detect.outputs.rebuild }}
         run: |
           set -euo pipefail
-          # Stage the written ranges and pins (core, plugins, e2e), any rebuilt
-          # frontend bundle (under plugins/) and the refreshed lock, so they land
-          # as one commit on the release PR.
+          # Stage the written ranges and pins (core, plugins, e2e), the served
+          # schemas (under core/), any rebuilt frontend bundle (under plugins/) and
+          # the refreshed lock, so they land as one commit on the release PR.
           git add -- core plugins e2e uv.lock
           if git diff --cached --quiet; then
             echo "Release artifacts already in sync; nothing to commit."
@@ -181,8 +191,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ "$REBUILD" = "true" ]; then
-            git commit -m "chore: sync ranges, uv.lock and frontend bundles for release"
+            git commit -m "chore: sync ranges, uv.lock, schemas and frontend bundles for release"
           else
-            git commit -m "chore: sync ranges and uv.lock for release"
+            git commit -m "chore: sync ranges, uv.lock and schemas for release"
           fi
           git push origin "HEAD:$BRANCH"

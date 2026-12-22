@@ -668,10 +668,10 @@ def build_openapi_spec() -> dict[str, Any]:
 
 
 def openapi_json(spec: dict[str, Any]) -> str:
-    r"""The canonical on-disk form of a spec — sorted keys, two-space indent, non-ASCII un-escaped, trailing newline.
+    """The canonical on-disk form of a spec — sorted keys, two-space indent, non-ASCII un-escaped, trailing newline.
 
-    Raw UTF-8 rather than ``\\uXXXX`` escapes keeps the committed bytes identical to what the release
-    tooling's JSON version rewrite writes, so cutting a release touches only the ``info.version`` line.
+    The form is a pure function of the spec, so a release, which emits the artifact again at its new
+    version, touches only the ``info.version`` line.
     """
     return json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
