@@ -1,13 +1,12 @@
-r"""The one encoding of a recorded value: orjson, secrets masked, markers rendered and reserved.
+r"""The one encoding of a recorded value: JSON text, secrets masked, markers rendered and reserved.
 
 ``encode_payload`` runs on the caller's thread, once per recorded input/output/metadata
-value. orjson encodes the JSON-native types (and dataclasses, datetimes, UUIDs, enums)
-itself and calls ``_default`` for everything else.
+value. ``json_bytes`` writes the JSON-native types and asks ``_Rendering`` for every other.
 
 The reserved marker namespace (``RESERVED_KEY_PREFIX``): a marker object always renders
 with its one key first, as ``{"$tai42_…``; inside a JSON string that text is escaped
 (``{\"$tai42_…``) and never matches. So the count of ``{"$tai42_`` in the encoding equals
-the markers ``_default`` rendered exactly when the user data carries none; any surplus is a
+the markers ``_Rendering`` rendered exactly when the user data carries none; any surplus is a
 user value carrying a marker-shaped object, refused loudly.
 """
 
@@ -15,21 +14,23 @@ from __future__ import annotations
 
 import base64
 import collections
+import dataclasses
+import enum
 import ipaddress
 import pathlib
 import re
-from datetime import timedelta
+import uuid
+from datetime import date, time, timedelta
 from decimal import Decimal
-from functools import partial
 from typing import Any
 
-import orjson
 from pydantic import BaseModel
 from tai42_contract.monitoring import PAYLOAD_REF_KEY, RESERVED_KEY_PREFIX, UNRECORDED_KEY
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 
 from tai42_kit.monitoring.errors import MonitoringEncodeError
 from tai42_kit.monitoring.refs import PayloadRefValue, UnrecordedValue
+from tai42_kit.utils.json_bytes import json_bytes, nested_past
 
 __all__ = ["BYTES_KEY", "UNENCODABLE_KEY", "MonitoringEncodeError", "encode_payload"]
 
@@ -37,6 +38,10 @@ __all__ = ["BYTES_KEY", "UNENCODABLE_KEY", "MonitoringEncodeError", "encode_payl
 BYTES_KEY = RESERVED_KEY_PREFIX + "bytes"
 # The writer's form of a field it could not encode ``{"$tai42_unencodable": <type qualname>}``.
 UNENCODABLE_KEY = RESERVED_KEY_PREFIX + "unencodable"
+
+# A door's answer is written to 254 containers inside one another. The answer lies inside at most three of the door's
+# own, and a trace's answer puts a recorded value inside at most four.
+_DEEPEST_RECORDED = 247
 
 _MARKER_OPENING = '{"' + RESERVED_KEY_PREFIX
 _IP_TYPES = (
@@ -52,18 +57,28 @@ _IP_TYPES = (
 def encode_payload(value: Any) -> str:
     """Encode ``value`` as JSON text, masking every ``SecretValue`` and rendering the kit's markers.
 
-    Raises ``MonitoringEncodeError`` for a value of a type with no monitoring form, an
-    integer orjson cannot represent, or a user object whose first key starts with the
-    reserved ``"$tai42_"`` prefix.
+    Raises ``MonitoringEncodeError`` for a value of a type with no monitoring form or that
+    cannot be read, an integer outside 64 bits, a lone surrogate, a value nested more than 247
+    levels deep, or a user object whose first key starts with the reserved ``"$tai42_"`` prefix.
     """
-    rendered = [0]
+    rendering = _Rendering()
     try:
-        text = orjson.dumps(value, default=partial(_default, rendered), option=orjson.OPT_NON_STR_KEYS).decode()
-    except orjson.JSONEncodeError as exc:
-        if isinstance(exc.__cause__, MonitoringEncodeError):
-            raise exc.__cause__ from None
+        try:
+            encoded = json_bytes(value, default=rendering)
+        except MonitoringEncodeError:
+            raise
+        except TypeError:
+            # The refusal may be a key's alone: every object is given text keys and the value is encoded once more.
+            rendering = _Rendering(text_keys=True)
+            encoded = json_bytes(_with_text_keys(value), default=rendering)
+    except MonitoringEncodeError:
+        raise
+    except Exception as exc:
         raise MonitoringEncodeError(str(exc)) from exc
-    if text.count(_MARKER_OPENING) != rendered[0]:
+    if nested_past(encoded, _DEEPEST_RECORDED):
+        raise MonitoringEncodeError(f"a value nested more than {_DEEPEST_RECORDED} levels deep is not recorded")
+    text = encoded.decode()
+    if text.count(_MARKER_OPENING) != rendering.markers:
         raise MonitoringEncodeError(
             f'value carries an object whose first key starts with the reserved prefix "{RESERVED_KEY_PREFIX}"; '
             "monitoring markers are written by the writer only"
@@ -71,12 +86,70 @@ def encode_payload(value: Any) -> str:
     return text
 
 
-def _default(rendered: list[int], obj: Any) -> Any:  # noqa: C901 - one flat type dispatch
+class _Rendering:
+    """The JSON value of every type JSON does not know, counting the markers written."""
+
+    def __init__(self, *, text_keys: bool = False) -> None:
+        """``text_keys``: give every object inside a rendered value text keys."""
+        self.markers = 0
+        self._text_keys = text_keys
+
+    def __call__(self, obj: Any) -> Any:
+        """``obj``'s form; whatever its own code raises is the refusal's cause."""
+        try:
+            form = self._form(obj)
+            return _with_text_keys(form) if self._text_keys else form
+        except MonitoringEncodeError:
+            raise
+        except Exception as exc:
+            raise MonitoringEncodeError(
+                f"cannot encode a value of type {type(obj).__qualname__} for monitoring: {exc}"
+            ) from exc
+
+    def _form(self, obj: Any) -> Any:
+        if isinstance(obj, (PayloadRefValue, UnrecordedValue, bytes, bytearray)):
+            self.markers += 1
+        return _form(obj)
+
+
+def _with_text_keys(value: Any, holders: frozenset[int] = frozenset()) -> Any:
+    """``value`` with text keys in every object; ``holders`` are the containers it lies in, by ``id``."""
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    if id(value) in holders:
+        raise MonitoringEncodeError(f"a {type(value).__qualname__} that holds itself cannot be encoded for monitoring")
+    holders = holders | {id(value)}
+    if isinstance(value, dict):
+        return {_text_key(key): _with_text_keys(item, holders) for key, item in value.items()}
+    return [_with_text_keys(item, holders) for item in value]
+
+
+def _text_key(key: Any) -> Any:
+    if key is None or isinstance(key, (str, int, float)):
+        return key
+    if isinstance(key, enum.Enum):
+        return _text_key(key.value)
+    if isinstance(key, (date, time)):
+        return key.isoformat()
+    if isinstance(key, uuid.UUID):
+        return str(key)
+    raise MonitoringEncodeError(f"cannot encode a key of type {type(key).__qualname__} for monitoring")
+
+
+def _form(obj: Any) -> Any:  # noqa: C901, PLR0912 - one flat type dispatch
+    if isinstance(obj, enum.Enum):
+        return obj.value
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        names = (field.name for field in dataclasses.fields(obj) if not field.name.startswith("_"))
+        # A field left out of ``__init__`` may not be set yet.
+        return {name: getattr(obj, name) for name in names if hasattr(obj, name)}
+    if isinstance(obj, (date, time)):
+        return obj.isoformat()
+    if isinstance(obj, uuid.UUID):
+        return str(obj)
     if isinstance(obj, PayloadRefValue):
-        rendered[0] += 1
         return {PAYLOAD_REF_KEY: obj.ref.model_dump(exclude_none=True)}
     if isinstance(obj, UnrecordedValue):
-        rendered[0] += 1
         return {UNRECORDED_KEY: True}
     if isinstance(obj, SecretValue):
         return SECRET_PLACEHOLDER
@@ -89,7 +162,6 @@ def _default(rendered: list[int], obj: Any) -> Any:  # noqa: C901 - one flat typ
     if isinstance(obj, (set, frozenset, collections.deque)):
         return list(obj)  # pyright: ignore[reportUnknownArgumentType]
     if isinstance(obj, (bytes, bytearray)):
-        rendered[0] += 1
         return {BYTES_KEY: base64.b64encode(obj).decode()}
     if isinstance(obj, BaseException):
         return {"error_type": type(obj).__qualname__, "message": str(obj)}

@@ -28,10 +28,9 @@ def beta_marker(func: Callable[..., Any], name: str, description: str) -> Callab
 
     @functools.wraps(func)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if inspect.iscoroutinefunction(func):
-            result = await func(*args, **kwargs)
-        else:
-            result = func(*args, **kwargs)
+        result = func(*args, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
         if isinstance(result, dict):
             return {**result, "beta_marker": name}
         return result

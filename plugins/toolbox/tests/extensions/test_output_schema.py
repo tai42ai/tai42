@@ -19,6 +19,8 @@ from tai42_toolbox.extensions.output_schema import output_schema
 
 from .conftest import capture_extensions
 
+pytestmark = pytest.mark.usefixtures("checking_tools")
+
 _USER_SCHEMA = {
     "type": "object",
     "properties": {"name": {"type": "string", "minLength": 3}},
@@ -102,7 +104,7 @@ def test_branch_advertises_an_optional_property_as_authored():
     assert advertised["properties"]["note"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
 
 
-def test_conforming_result_passes_through_unchanged():
+def test_conforming_result_is_handed_on():
     branch = output_schema(_get_user, "get_user", "desc", {"schema": _USER_SCHEMA})
     assert asyncio.run(branch(user_id=1)) == {"name": "Alice"}
 

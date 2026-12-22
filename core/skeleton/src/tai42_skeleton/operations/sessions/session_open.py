@@ -1,10 +1,13 @@
 """The open: a new session from a template the opener may use, counted against their open-sessions limit.
 
-The route reads the template through the one check, the kind's registration, the tier the opener's
-network reach and the deployment ceiling give, and the kind's state lifetime and engine hosts; then,
-under the person's lock, counts the open sessions and writes the record, the opener's disk class on it,
-with its ``open`` command in one transaction, and tries the hold. A record's fire key opens one the same way,
-its entry of the session map written in that transaction.
+The route reads the template through the one check, the kind's registration, the kind's state lifetime
+and engine hosts, the tier the opener's network reach and the deployment ceiling give, and the
+environment the opener's environment reach and the deployment's images allow; then, under the person's
+lock, counts the open sessions and writes the record, the opener's disk class on it, with its ``open``
+command in one transaction, and tries the hold. A record's fire key opens one the same way, its entry of
+the session map written in that transaction. A fork's record is opened through the same door.
+
+A version move meets the environment's refusal here too.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError, NotFoundError, operation
 from tai42_skeleton.operations.limits import (
     EffectiveLimits,
+    EnvironmentReach,
     effective_limits,
     person_count_lock,
     register_usage_count,
@@ -35,6 +39,7 @@ from tai42_skeleton.operations.sessions.session_views import caller, not_yours, 
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.calling_session_reach import template_refusal
+from tai42_skeleton.sessions.environment_reach import environment_refusal
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts, read_state_lifetime
 from tai42_skeleton.sessions.kind_registry import installed_kind
 from tai42_skeleton.sessions.network_tier import network_refusal, opened_network
@@ -72,6 +77,16 @@ def network_tier(template: AgentTemplate, reach: str) -> SandboxNetwork:
     if refusal is not None:
         raise BadRequestError(refusal)
     return network
+
+
+def refuse_environment_beyond_reach(template: AgentTemplate, reach: EnvironmentReach) -> None:
+    """Refuse ``template`` to a session where its environment is not allowed now.
+
+    Its kind, the opener's or the mover's ``reach`` and the deployment's images decide.
+    """
+    refusal = environment_refusal(template.kind, template.environment, reach)
+    if refusal is not None:
+        raise BadRequestError(refusal)
 
 
 async def refuse_beyond_calling_session(template: AgentTemplate) -> None:
@@ -181,6 +196,37 @@ async def insert_counted(
     return session_id
 
 
+async def opened_record(
+    agent: str,
+    agent_version: int | None,
+    keep_running: bool | None,
+    *,
+    forked_from: ForkedFrom | None = None,
+    claim: RecordKeyClaim | None = None,
+) -> str:
+    """Write the record of a session of the template ``agent`` the acting principal opens now; the session's id.
+
+    Under their settings as they are: the template through the one check, the kind's declarations, the tier, the
+    environment, then the counted insert with the lifetime, the idle bound and the disk class. Every new record, an
+    open's and a fork's, is written through here.
+    """
+    async with agent_sessions_lock(agent):
+        template = await opened_template(agent, agent_version)
+        lifetime = kind_declarations(template)
+        limits = await effective_limits(caller())
+        network = network_tier(template, limits.values.network_reach)
+        refuse_environment_beyond_reach(template, limits.values.environment_reach)
+        return await insert_counted(
+            limits=limits,
+            template=template,
+            keep_running=template.keep_running if keep_running is None else keep_running,
+            network=network,
+            state_lifetime=lifetime,
+            forked_from=forked_from,
+            claim=claim,
+        )
+
+
 async def _opened(
     agent: str, agent_version: int | None, keep_running: bool | None, claim: RecordKeyClaim | None = None
 ) -> str:
@@ -188,19 +234,7 @@ async def _opened(
 
     For a record's fire key (``claim``), the session the key's entry names where it serves the key.
     """
-    async with agent_sessions_lock(agent):
-        template = await opened_template(agent, agent_version)
-        lifetime = kind_declarations(template)
-        limits = await effective_limits(caller())
-        network = network_tier(template, limits.values.network_reach)
-        session_id = await insert_counted(
-            limits=limits,
-            template=template,
-            keep_running=template.keep_running if keep_running is None else keep_running,
-            network=network,
-            state_lifetime=lifetime,
-            claim=claim,
-        )
+    session_id = await opened_record(agent, agent_version, keep_running, claim=claim)
     await hold_and_serve(session_id)
     return session_id
 
@@ -250,7 +284,9 @@ __all__ = [
     "kind_declarations",
     "network_tier",
     "open_session",
+    "opened_record",
     "opened_template",
     "record_key_session_opened",
     "refuse_beyond_calling_session",
+    "refuse_environment_beyond_reach",
 ]

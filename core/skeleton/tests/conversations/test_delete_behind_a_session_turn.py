@@ -41,7 +41,7 @@ from .conftest import (
     hold_thread_turn,
     record_is,
 )
-from .delivery_harness import no_grace_timers
+from .delivery_harness import drain_spawned_deliveries, no_grace_timers
 from .linked_erase import (
     LINE,
     LINE_B,
@@ -167,8 +167,8 @@ async def _waiting_message(address: str) -> str:
     return message_id
 
 
-async def _listed_threads(world) -> list[str]:
-    """The threads of the route ``line``."""
+async def _threads_in_the_route_index(world) -> list[str]:
+    """The threads the stored index of the route ``line`` holds."""
     return await world.redis.zrange(world.settings.keyspace.route_threads_key(LINE.route_name), 0, -1)
 
 
@@ -261,7 +261,7 @@ async def _transcript(thread_id: str) -> list[dict[str, Any]]:
         return (await ops.get_conversation_thread(LINE.route_name, thread_id))["items"]
 
 
-async def _listed(world) -> list[tuple[str, int]]:
+async def _threads_the_owner_lists() -> list[tuple[str, int]]:
     """Each thread of ``line`` as the listing door reads it for the route's owner, with its record count."""
     with bound_caller_identity(LINE.owner):
         items = (await ops.list_conversation_threads(LINE.route_name))["items"]
@@ -298,14 +298,14 @@ def _late_reply(
 
 @pytest.mark.parametrize("text", [None, "half an answer"])
 @in_virtual_time
-async def test_the_line_a_stopped_turn_owes_sent_after_the_forced_delete_is_a_record_of_the_address_s_thread(
+async def test_a_stopped_turn_s_late_line_or_final_sent_after_the_forced_delete_is_a_record_of_its_address_s_thread(
     world, sessions, text
 ):
     await world.routes(LINE)
     message_id = await _waiting_message(_STRANGER)
     result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
     assert result["removed"] == 1
-    assert await _listed_threads(world) == []
+    assert await _threads_in_the_route_index(world) == []
     reply_to = _handed(sessions, message_id)
     assert reply_to["inbound_kind"] == "message"
 
@@ -314,20 +314,20 @@ async def test_the_line_a_stopped_turn_owes_sent_after_the_forced_delete_is_a_re
 
     assert sessions.line_sent == [reply.reply_id]
     assert await standing_records(world, [message_id, reply.reply_id]) == [reply.reply_id]
-    assert await _listed_threads(world) == [_THREAD]
-    assert await _listed(world) == [(_THREAD, 1)]
+    assert await _threads_in_the_route_index(world) == [_THREAD]
+    assert await _threads_the_owner_lists() == [(_THREAD, 1)]
     (late,) = await _transcript(_THREAD)
     assert (late["message_id"], late["turn_message_id"]) == (reply.reply_id, None if text is None else message_id)
     assert sessions.entries == {(LINE.route_name, _STRANGER): "s-1"}
     again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
     assert again["removed"] == 1
-    assert await _listed_threads(world) == []
+    assert await _threads_in_the_route_index(world) == []
     await _settle()
 
 
 @pytest.mark.parametrize("text", [None, "half an answer"])
 @in_virtual_time
-async def test_the_line_a_stopped_turn_owes_minted_before_the_teardown_is_minted_again_and_sent_once(
+async def test_a_stopped_turn_s_late_line_or_final_minted_before_the_teardown_is_minted_again_and_sent_once(
     world, sessions, monkeypatch, text
 ):
     await world.routes(LINE)
@@ -353,7 +353,7 @@ async def test_the_line_a_stopped_turn_owes_minted_before_the_teardown_is_minted
 
     assert sessions.line_sent == [reply.reply_id]
     assert await standing_records(world, [message_id, reply.reply_id]) == [reply.reply_id]
-    assert await _listed(world) == [(_THREAD, 1)]
+    assert await _threads_the_owner_lists() == [(_THREAD, 1)]
     (late,) = await _transcript(_THREAD)
     assert (late["message_id"], late["turn_message_id"]) == (reply.reply_id, None if text is None else message_id)
     assert sessions.entries == {(LINE.route_name, _STRANGER): "s-1"}
@@ -424,8 +424,69 @@ async def test_a_reply_forgotten_on_the_way_to_its_first_chunk_is_minted_again_a
     record = await world.lua_env.store.get_record(reply.reply_id)
     assert record is not None
     assert (record.delivery_status, record.attempts) == (DeliveryStatus.PROVISIONAL, 1)
-    assert await _listed(world) == [(_THREAD, 1)]
+    assert await _threads_the_owner_lists() == [(_THREAD, 1)]
     assert not any("lost the delivery lease" in message for message in caplog.messages)
+    await _settle()
+
+
+def _forget_thread_behind_the_holder_s_claim(monkeypatch) -> list[int]:
+    """Force-delete ``_THREAD`` once, right after the running task's first delivery claim is answered.
+
+    Any other task's claim is answered first and its drive held until the delete landed. Returns how many
+    records the delete removed, filled as it runs.
+    """
+    real = ConversationRecordStore.claim_delivery
+    holder = asyncio.current_task()
+    deleted = asyncio.Event()
+    removed: list[int] = []
+
+    async def claimed(self, *args: Any, **kwargs: Any) -> int:
+        answer = await real(self, *args, **kwargs)
+        if asyncio.current_task() is not holder:
+            await park_until(deleted)
+        elif not deleted.is_set():
+            result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+            removed.append(result["removed"])
+            deleted.set()
+        return answer
+
+    monkeypatch.setattr(ConversationRecordStore, "claim_delivery", claimed)
+    return removed
+
+
+@pytest.mark.parametrize("text", [None, "half an answer"])
+@pytest.mark.parametrize("recovery", [delivery_module.sweep_stalled_deliveries, delivery_module.redrive_pending])
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+@in_virtual_time
+async def test_a_reply_a_recovery_pass_meets_before_its_holder_claims_it_is_the_holder_s_to_mint_again(
+    world, sessions, monkeypatch, recovery, text
+):
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    reply = _late_reply(_handed(sessions, message_id), text)
+    channel = FakeChannel()
+    _deliver_for_real(monkeypatch, channel)
+    deliver = session_replies_module.deliver
+    recovered = False
+
+    async def behind_the_recovery_pass(reply_id: str) -> bool:
+        nonlocal recovered
+        if not recovered:
+            recovered = True
+            await recovery()
+            await asyncio.sleep(0.1)
+        return await deliver(reply_id)
+
+    monkeypatch.setattr(session_replies_module, "deliver", behind_the_recovery_pass)
+    removed = _forget_thread_behind_the_holder_s_claim(monkeypatch)
+
+    await session_replies_module.send_session_reply(reply)
+    await drain_spawned_deliveries()
+
+    assert removed == [2]
+    assert len(channel.sends) == 1
+    assert await standing_records(world, [message_id, reply.reply_id]) == [reply.reply_id]
+    assert await _threads_the_owner_lists() == [(_THREAD, 1)]
     await _settle()
 
 
@@ -512,7 +573,7 @@ async def test_the_line_owed_an_event_s_input_after_a_forced_delete_sends_nothin
 
     assert sessions.line_sent == []
     assert await standing_records(world, [reply.reply_id]) == []
-    assert await _listed_threads(world) == []
+    assert await _threads_in_the_route_index(world) == []
     await _settle()
 
 

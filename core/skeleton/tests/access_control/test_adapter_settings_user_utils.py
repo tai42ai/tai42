@@ -240,6 +240,11 @@ def test_settings_refuse_a_malformed_path_patterns_template():
         AccessControlSettings(path_patterns={r"^/a/\d+$": "/a%00/{id}"})
 
 
+def test_settings_refuse_a_path_patterns_key_that_is_no_regex():
+    with pytest.raises(ValueError, match=r"path_patterns key '\(' is not a valid regex: "):
+        AccessControlSettings(path_patterns={"(": "/a/{id}"})
+
+
 def test_access_control_settings_accessor_returns_settings():
     assert isinstance(access_control_settings(), AccessControlSettings)
 

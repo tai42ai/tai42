@@ -13,7 +13,7 @@ from tai42_kit.utils.unset import without_unset
 from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall, InProcessCall
-from tai42_skeleton.tools.binding.in_process_run import in_process_answer, offloading_plain_functions
+from tai42_skeleton.tools.binding.in_process_run import offloading_plain_functions
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
@@ -146,7 +146,7 @@ class _DispatchMixin(_ResolutionMixin):
             key, policy, lambda: door_call.invoke(tool, arguments), on_attempt=scope.note_attempt
         )
         await self._refuse_an_undeclared_park(key, parked=isinstance(returned, ParkSignal))
-        value = await in_process_answer(key, tool, returned)
+        value = await door_call.answer(tool, returned)
         await door_call.settle(scope, tool, returned, value)
         return value
 

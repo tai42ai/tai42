@@ -17,12 +17,15 @@ from tai42_contract.states.validation import RecordValidation, ValidationReason
 from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
 
+_TOO_DEEP = "it nests too deeply to check against the schema"
+
 
 def validate_document(validator: Draft202012Validator, doc: dict[str, Any], *, where: str | None = None) -> None:
     """Validate the FULL record document with the effective schema's ``validator``.
 
     The error names the offending JSON path, prefixed with ``where`` (the state and subject a
-    batch validation checks) when given. Loud on the first failure.
+    batch validation checks) when given. Loud on the first failure; a document that nests too deeply
+    to check is refused at ``$``.
     """
     prefix = "" if where is None else f"{where}: "
     try:
@@ -31,6 +34,8 @@ def validate_document(validator: Draft202012Validator, doc: dict[str, Any], *, w
         raise ValueValidationError(
             f"{prefix}record invalid under the state schema at {exc.json_path}: {exc.message}"
         ) from exc
+    except RecursionError as exc:
+        raise ValueValidationError(f"{prefix}record invalid under the state schema at $: {_TOO_DEEP}") from exc
 
 
 def document_reasons(validator: Draft202012Validator, doc: dict[str, Any]) -> list[ValidationReason]:
@@ -39,9 +44,13 @@ def document_reasons(validator: Draft202012Validator, doc: dict[str, Any]) -> li
     The read-only sibling of :func:`validate_document`: where the write path raises on the first
     failure, this collects them all through ``validator.iter_errors`` so a caller reports the whole
     misfit at once. Each reason carries the offending node's ``json_path`` and the validator's
-    message; an empty list means the document fits.
+    message; an empty list means the document fits. A document that nests too deeply to check has that
+    one reason, at ``$``.
     """
-    errors = list(validator.iter_errors(doc))
+    try:
+        errors = list(validator.iter_errors(doc))
+    except RecursionError:
+        return [ValidationReason(path="$", message=_TOO_DEEP)]
     errors.sort(key=lambda error: (error.json_path, error.message))
     return [ValidationReason(path=error.json_path, message=error.message) for error in errors]
 

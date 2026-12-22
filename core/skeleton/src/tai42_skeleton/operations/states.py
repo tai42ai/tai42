@@ -140,8 +140,10 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
     With records present the new schema must be compatible: an added optional field, an added
     choice value, a loosened limit or a reworded description is accepted; a removed or renamed
     field, a tightened type, a new required field or a removed choice value is refused, and so is
-    any schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed
-    save or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.
+    any schema a stored record does not fit. The state's pending saves are applied first. A re-declare that
+    removes a subject kind a held save writes, or whose schema refuses the document a held save was staged with, is
+    refused; an accepted one names the held saves in ``held``. A save of writes on a reply's outcome has no document
+    before it is applied: a schema that refuses what it then writes fails that save.
 
     ``migration`` (``{"program": "<jq>"}``) lets an existing state take a schema that narrows: the program runs once
     per stored document (``.`` is the document, ``$subject`` its subject) and emits the document in the new shape.

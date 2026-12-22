@@ -32,14 +32,17 @@ def _json(value: Any) -> str:
 
 
 def _text(value: Any) -> str:
-    """A value as printed: a string as it is, its line breaks and tabs kept, null empty, any other value as JSON."""
+    """A value as printed: a string as it is, its line breaks and tabs kept, null empty, any other value as JSON.
+
+    Stripped here so that a line's spacing and cut are decided on what the terminal shows.
+    """
     if value is None:
         return ""
-    return strip_control(value if isinstance(value, str) else _json(value), keep="\n\t")
+    return strip_control(value if isinstance(value, str) else _json(value))
 
 
 def _pairs(data: Mapping[str, Any]) -> str:
-    return " ".join(f"{name}={_text(value)}" for name, value in data.items())
+    return " ".join(f"{_text(name)}={_text(value)}" for name, value in data.items())
 
 
 def _pairs_present(data: Mapping[str, Any], *names: str) -> list[str]:

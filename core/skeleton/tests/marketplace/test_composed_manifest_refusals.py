@@ -38,7 +38,9 @@ class _Pipeline:
         self._validate(mutator)
         raise AssertionError
 
-    async def apply_env_and_change(self, prepare: Any, *, manifest_pointer: str | None = None) -> Any:
+    async def apply_env_and_change(
+        self, prepare: Any, *, manifest_pointer: str | None = None, judge_setting_values: bool = True
+    ) -> Any:
         _changes, mutator = await prepare({})
         self._validate(mutator)
         raise AssertionError

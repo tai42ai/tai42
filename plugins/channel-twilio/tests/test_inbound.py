@@ -1197,37 +1197,37 @@ async def test_status_send_hit_posts_receipt_no_untracked_log(
 
 async def test_receipt_while_pending_delivery_is_acked_not_5xx(status_handler, stub_app):
     # A status callback whose record is still pending_delivery (the send loop published the
-    # outbound reverse index but has not reached mark_provisional): the seam PARKS the receipt
+    # outbound reverse index but has not reached mark_provisional): the seam RECORDS the receipt
     # and returns without raising, so the door acks 204 — never a 5xx that would have Twilio
-    # redeliver. The receipt is asserted through the record: its pending_receipt is staged to
-    # the terminal target while it stays pending_delivery.
-    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="pending_delivery", pending_receipt=None)
+    # redeliver. The receipt is asserted through the record: its receipts hold it under the
+    # message's id while it stays pending_delivery.
+    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="pending_delivery", receipts={})
 
     result = await status_handler(signed_request(_status_pairs("delivered"), path=_STATUS_PATH))
 
     assert result.status_code == 204
     record = stub_app.conversations.records["SM777"]
     assert record.delivery_status == "pending_delivery"
-    assert record.pending_receipt == "delivered"
+    assert record.receipts == {"SM777": "delivered"}
 
 
 async def test_receipt_after_provisional_applies_terminal(status_handler, stub_app):
     # The same door with a record that already reached provisional: the seam applies the
     # terminal in place (the existing handling) and the door still acks 204.
-    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="provisional", pending_receipt=None)
+    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="provisional", receipts={})
 
     result = await status_handler(signed_request(_status_pairs("delivered"), path=_STATUS_PATH))
 
     assert result.status_code == 204
     record = stub_app.conversations.records["SM777"]
     assert record.delivery_status == "delivered"
-    assert record.pending_receipt is None
+    assert record.receipts == {"SM777": "delivered"}
 
 
 async def test_receipt_conflicting_terminal_is_acked(status_handler, stub_app):
     # A receipt that conflicts with an already-terminal record is a benign no-op the seam logs
     # and returns from; the door still acks 204 and the record is left as it stands.
-    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="delivered", pending_receipt=None)
+    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="delivered", receipts={})
 
     result = await status_handler(signed_request(_status_pairs("failed"), path=_STATUS_PATH))
 

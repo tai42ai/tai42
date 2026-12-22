@@ -140,10 +140,13 @@ class CelerySettings(BackendDispatchSettings, DefaultNamespaceMixin, TaiBaseSett
         """The RedBeat schedule zset key (``redbeat::schedule`` by default)."""
         return f"{self.redbeat_key_prefix}:schedule"
 
+    @property
+    def redbeat_statics_key(self) -> str:
+        """The key of RedBeat's set of ``beat_schedule`` entry names (``redbeat::statics`` by default)."""
+        return f"{self.redbeat_key_prefix}:statics"
+
     def redbeat_task_key(self, name: str) -> str:
-        """The RedBeat entry hash key for ``name`` (idempotent on prefixed input)."""
-        if name.startswith(self.redbeat_key_prefix):
-            return name
+        """The RedBeat entry hash key for ``name``."""
         return f"{self.redbeat_key_prefix}{name}"
 
 

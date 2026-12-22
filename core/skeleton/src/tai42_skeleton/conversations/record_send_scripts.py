@@ -12,9 +12,11 @@ from tai42_skeleton.conversations.record_scripts import (
     _DELIVERED_INDEX_KEY,
     _F_ASK_REPLY,
     _F_SENDS,
+    _FAILED_INDEX_KEY,
     _INDEXED_STATUSES,
     _LANDING_LIB,
     _OWNED_LIB,
+    _RECEIPTS_LIB,
     _ROUTE_ROW_KEY,
     _TARGET_INDEX_KEY,
     _THREAD_INDEX_KEY,
@@ -138,39 +140,43 @@ return 1
 """
 
 # Complete a send record from its outcome, only while it is still ``sending``: rewrite its content
-# (the outcome's identity, address, route and thread), write ``sends``, move it to ``provisional``
-# with the grace deadline, or to ``delivered`` with the retention TTL when it already carries an
-# ``ask_reply``, write keyspace 3 and the message refs for its sent ids, and place it in the
-# outcome's thread. Answers ``{1 | 0, <the status written>}`` (1 indexed, 0 route missing), or the
-# placement checks' answer. KEYS = the send layout, then ``n_k3`` keyspace-3 keys, then the ref
-# keys. ARGV holds content_json, sends_json, attempts, now, message_id, provisional_score,
-# delivered_score, grace_deadline, ttl_ms, thread_id, created_at, route_name, person_flag, n_k3,
-# the landing door ('' for a person thread), writer_prefixes and receipt_flag_prefixes.
+# (the outcome's identity, address, route and thread), write ``sends``, take onto it the receipt
+# each sent id's flag already holds, move it to ``provisional`` with the grace deadline, or, with
+# the retention TTL, to ``delivered`` when it already carries an ``ask_reply`` and else to the
+# terminal those receipts decide (``receipt_verdict``), write keyspace 3 and the message refs for
+# its sent ids, and place it in the outcome's thread. Answers ``{1 | 0, <the status written>}`` (1
+# indexed, 0 route missing), or the placement checks' answer. KEYS = the send layout, then ``n_k3``
+# keyspace-3 keys, then as many ref keys, then as many receipt flag keys. ARGV holds content_json,
+# sends_json, attempts, now, message_id, provisional_score, terminal_score, grace_deadline, ttl_ms,
+# thread_id, created_at, route_name, person_flag, n_k3, the landing door ('' for a person thread),
+# writer_prefixes, receipt_flag_prefixes and ids_json (the sent ids, in the order of their keys).
 _COMPLETE_SEND_LUA = f"""
 -- conversations:record:complete_send
 {_DELETE_ROW_LIB}
+{_RECEIPTS_LIB}
 {_WRITER_LIB}
 {_LANDING_LIB}
 {_send_locals("ARGV[5]", "ARGV[10]", "ARGV[11]", "ARGV[12]", "ARGV[13]", "ARGV[15]", "ARGV[16]", "ARGV[17]")}
 {_SEND_PLACEMENT_CHECKS}
-local final = 'provisional'
+local n_k3 = tonumber(ARGV[14])
+for i, pid in ipairs(cjson.decode(ARGV[18])) do record_flagged(rk, KEYS[after + 2 * n_k3 + i - 1], pid) end
+local final = receipt_verdict(rk, ARGV[2]) or 'provisional'
 local reply = redis.call('HGET', rk, '{_F_ASK_REPLY}')
 if reply and reply ~= '' then final = 'delivered' end
 for i = 2, {1 + len(_INDEXED_STATUSES)} do redis.call('ZREM', KEYS[i], mid) end
-if final == 'delivered' then
+if final ~= 'provisional' then
   redis.call('HSET', rk, 'data', ARGV[1], 'delivery_status', final, '{_F_SENDS}', ARGV[2],
     'attempts', ARGV[3], 'updated_at', ARGV[4], 'grace_deadline', '')
-  redis.call('ZADD', {_DELIVERED_INDEX_KEY}, ARGV[7], mid)
+  redis.call('ZADD', final == 'delivered' and {_DELIVERED_INDEX_KEY} or {_FAILED_INDEX_KEY}, ARGV[7], mid)
   redis.call('PEXPIRE', rk, ARGV[9])
 else
   redis.call('HSET', rk, 'data', ARGV[1], 'delivery_status', final, '{_F_SENDS}', ARGV[2],
     'attempts', ARGV[3], 'updated_at', ARGV[4], 'grace_deadline', ARGV[8])
   redis.call('ZADD', {_TARGET_INDEX_KEY}, ARGV[6], mid)
 end
-local n_k3 = tonumber(ARGV[14])
 for i = after, after + n_k3 - 1 do own_value(rk, KEYS[i], mid, ARGV[9]) end
-for i = after + n_k3, #KEYS do own_ref(rk, KEYS[i], mid, ARGV[9]) end
-if final == 'delivered' then refresh_refs(rk, ARGV[9]) end
+for i = after + n_k3, after + 2 * n_k3 - 1 do own_ref(rk, KEYS[i], mid, ARGV[9]) end
+if final ~= 'provisional' then refresh_refs(rk, ARGV[9]) end
 {_SEND_PLACEMENT_WRITES}
 return landed(placed, final)
 """
@@ -209,21 +215,23 @@ refresh_refs(rk, ARGV[7])
 return landed(placed, final)
 """
 
-# Write a bridge reply chunk's keyspace-3 keys and message refs on its row, idempotently per
-# (key, record), so the resume's re-index of a chunk already indexed changes nothing. A receipt
-# flag an id's receipt set before the id was indexed is kept for ``ttl_ms``, as the receipt
-# script keeps one landing after it: the reply is still being sent; an id without a flag gets
-# none. A gone row (its thread was forgotten while the reply was being delivered) gets no key: -1;
-# otherwise 1. KEYS = record key, then ``n_k3`` keyspace-3 keys, then as many ref keys, then as
-# many receipt flag keys. ARGV = message_id, ttl_ms, n_k3.
+# Write a bridge reply chunk's keyspace-3 keys and message refs on its row, idempotently per (key,
+# record), so the resume's re-index of a chunk already indexed changes nothing. A receipt flag an
+# id's receipt set before the id was indexed is taken onto the record. A gone row (its thread was
+# forgotten while the reply was being delivered) gets no key: -1; otherwise 1. KEYS = record key,
+# then ``n_k3`` keyspace-3 keys, then as many ref keys, then as many receipt flag keys. ARGV =
+# message_id, ttl_ms, n_k3, ids_json (the ids, in the order of their keys).
 _INDEX_OUTBOUND_LUA = f"""
 -- conversations:record:index_outbound
 {_OWNED_LIB}
+{_RECEIPTS_LIB}
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 local n_k3 = tonumber(ARGV[3])
 for i = 2, 1 + n_k3 do own_value(KEYS[1], KEYS[i], ARGV[1], ARGV[2]) end
 for i = 2 + n_k3, 1 + 2 * n_k3 do own_ref(KEYS[1], KEYS[i], ARGV[1], ARGV[2]) end
-for i = 2 + 2 * n_k3, #KEYS do redis.call('PEXPIRE', KEYS[i], ARGV[2]) end
+for i, pid in ipairs(cjson.decode(ARGV[4])) do
+  record_flagged(KEYS[1], KEYS[1 + 2 * n_k3 + i], pid)
+end
 return 1
 """
 

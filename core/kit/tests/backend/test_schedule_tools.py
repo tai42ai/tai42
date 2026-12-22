@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import SCHEDULE_KIND, CrontabCadence, IntervalCadence, ScheduleOwnership, ScheduleRowError
+from tai42_contract.backend import (
+    SCHEDULE_KIND,
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleOwnership,
+    ScheduleRowError,
+    UnsupportedScheduleError,
+)
 from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisabledError, RecordOutOfReachError
 
 from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
@@ -84,6 +92,14 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
             "error": {"message": "probe failed", "at_iso": "2026-01-01T00:00:00+00:00"},
         }
     ]
+
+
+async def test_list_is_ordered_by_name_whatever_order_the_store_answers_in(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    for name in ("c", "a", "b"):
+        store.seed(name, paused=name == "a")
+    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["a", "b", "c"]
 
 
 async def test_a_listed_row_names_the_key_its_schedule_runs_as(tools: SurfaceTools, store: FakeStore) -> None:
@@ -167,6 +183,46 @@ async def test_update_next_run_at_ts_alone_moves_the_next_run(tools: SurfaceTool
     assert reply["next_run_at_ts"] == 2_000_000_000.0
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"next_run_at_ts": float("nan")},
+        {"next_run_at_ts": float("inf")},
+        {"next_run_at_ts": 1e17},
+        {"next_run_at_ts": 1_797_949_106_000},
+        {"next_run_at_ts": -1.0},
+        {"next_run_in_ms": 10**20},
+        {"next_run_in_ms": -(10**14)},
+        {"new_schedule": 60, "next_run_at_ts": 1e17},
+    ],
+    ids=["nan", "inf", "huge", "milliseconds", "before-1970", "ms-huge", "ms-before-1970", "with-cadence"],
+)
+async def test_update_refuses_a_next_run_that_is_no_date_keeping_the_schedule(
+    tools: SurfaceTools, store: FakeStore, change: dict[str, Any]
+) -> None:
+    before = store.seed("s1")
+    with pytest.raises(UnsupportedScheduleError, match="in the years 1970 to 9999"):
+        await tools["backend_update_schedule"]("s1", **change)
+    assert store.schedules["s1"] == before
+
+
+async def test_update_refuses_an_interval_whose_first_run_is_no_date_keeping_the_schedule(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    before = store.seed("s1")
+    with pytest.raises(UnsupportedScheduleError, match=r"^an interval's first run .* an interval of 1000000000000\.0 "):
+        await tools["backend_update_schedule"]("s1", new_schedule=1e12)
+    assert store.schedules["s1"] == before
+
+
+async def test_update_takes_the_first_and_the_last_second_a_next_run_can_be(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    store.seed("s1")
+    for next_run in (0.0, 253_402_300_799.0):
+        assert (await tools["backend_update_schedule"]("s1", next_run_at_ts=next_run))["next_run_at_ts"] == next_run
+
+
 async def test_update_without_a_change_is_skipped(tools: SurfaceTools, store: FakeStore) -> None:
     store.seed("s1")
     assert await tools["backend_update_schedule"]("s1") == {"status": "skipped", "name": "s1", "message": NO_CHANGES}
@@ -189,7 +245,7 @@ async def test_update_to_a_relative_interval_the_store_does_not_honour_is_refuse
     tools: SurfaceTools, store: FakeStore
 ) -> None:
     store.seed("s1")
-    with pytest.raises(ValueError, match="cannot fire this cadence: relative interval schedules"):
+    with pytest.raises(UnsupportedScheduleError, match="cannot fire this cadence: relative interval schedules"):
         await tools["backend_update_schedule"]("s1", new_schedule={"kind": "interval", "every": 30, "relative": True})
     assert store.schedules["s1"].cadence == IntervalCadence(every=60)
 
@@ -246,6 +302,14 @@ async def test_an_export_outside_the_platform_s_export_is_refused(tools: Surface
         await tools["backend_export_schedules"]()
 
 
+async def test_export_is_ordered_by_name_whatever_order_the_store_answers_in(
+    tools: SurfaceTools, store: FakeStore, platform_export: None
+) -> None:
+    for name in ("c", "a", "b"):
+        store.seed(name, paused=name == "a")
+    assert [record["name"] for record in await tools["backend_export_schedules"]()] == ["a", "b", "c"]
+
+
 async def test_export_replies_records_import_takes_back(
     tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
 ) -> None:
@@ -295,15 +359,24 @@ async def test_import_reports_each_bad_record_and_imports_the_rest(
     relative = {**good, "name": "rel", "cadence": {"kind": "interval", "every": 60, "relative": True}}
     store.fail_write = "boom"
     failing = {**good, "name": "boom"}
-    report = await tools["backend_import_schedules"](["not-a-dict", {"name": "bad"}, relative, failing, good])
+    store.refused_name = "my schedule"
+    unnameable = {**good, "name": "my schedule"}
+    report = await tools["backend_import_schedules"](
+        ["not-a-dict", {"name": "bad"}, relative, failing, unnameable, good]
+    )
     assert report["created"] == 1
     assert [(row["index"], row["name"]) for row in report["errors"]] == [
         (0, None),
         (1, "bad"),
         (2, "rel"),
         (3, "boom"),
+        (4, "my schedule"),
     ]
     assert "write of boom failed" in report["errors"][3]["error"]
+    assert (
+        "the fake backend cannot hold a schedule named 'my schedule': a name holds no space"
+        in report["errors"][4]["error"]
+    )
     assert list(store.schedules) == ["ok"]
 
 
@@ -420,7 +493,7 @@ async def test_the_list_answers_the_caller_s_reach(tools: SurfaceTools, store: F
     store.seed("shared", ownership=_SHARED_WITH_ALICE)
     store.seed("shared-off", ownership=_SHARED_WITH_ALICE.model_copy(update={"enabled": False}))
     store.seed("everyone", ownership=_BOBS.model_copy(update={"visibility": "shared", "shared_with": "*"}))
-    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["mine", "shared", "everyone"]
+    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["everyone", "mine", "shared"]
 
 
 async def test_another_s_private_schedule_answers_as_one_not_stored(tools: SurfaceTools, store: FakeStore) -> None:
@@ -535,6 +608,23 @@ async def test_the_write_of_a_schedule_at_a_session_stores_its_target_and_its_st
     assert (row["target_kind"], row["target_name"]) == ("session", "s-1")
     detail = await tools["backend_get_schedule"]("nightly")
     assert detail["kwargs"] == _INPUT_STAMP
+
+
+@pytest.mark.parametrize(
+    ("name", "cadence", "refusal"),
+    [
+        ("my schedule", {"kind": "interval", "every": 60}, "cannot hold a schedule named 'my schedule'"),
+        ("nightly", {"kind": "interval", "every": 60, "relative": True}, "cannot fire this cadence"),
+    ],
+    ids=["name", "cadence"],
+)
+async def test_the_write_of_a_schedule_at_a_session_the_store_cannot_represent_is_refused(
+    tools: SurfaceTools, store: FakeStore, platform_write: None, name: str, cadence: dict[str, object], refusal: str
+) -> None:
+    store.refused_name = "my schedule"
+    with pytest.raises(UnsupportedScheduleError, match=f"the fake backend {refusal}"):
+        await tools["backend_write_input_schedule"](name, "session", "s-1", cadence, _INPUT_STAMP)
+    assert store.writes == []
 
 
 async def test_the_write_of_a_schedule_at_an_agent_outside_the_platform_s_write_is_refused(

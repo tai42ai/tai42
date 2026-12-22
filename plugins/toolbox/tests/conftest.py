@@ -54,6 +54,34 @@ def null_app() -> _NullApp:
     return _null_app
 
 
+class CheckingTools(RecordingTools):
+    """The tools facet whose ``checked_return`` gives ``check`` the return itself, each tool's name in ``checked``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checked: list[str] = []
+
+    def checked_return(self, name: str, returned: Any, check: Callable[[Any], None]) -> Any:
+        self.checked.append(name)
+        check(returned)
+        return returned
+
+
+class _CheckingApp:
+    extensions = _NullExtensions()
+
+    def __init__(self) -> None:
+        self.tools = CheckingTools()
+
+
+@pytest.fixture
+def checking_tools() -> Iterator[CheckingTools]:
+    """Bind an app whose tools facet checks a return as it stands. Restores the prior app."""
+    app = _CheckingApp()
+    with tai42_app.bound(app):
+        yield app.tools
+
+
 class _ClientsApp:
     clients = PooledClients()
 

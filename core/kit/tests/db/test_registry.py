@@ -25,6 +25,7 @@ from tai42_kit.db import (
     database_configured,
     database_password_env,
     database_settings,
+    named_database_settings,
 )
 from tai42_kit.settings import reset_all_settings
 
@@ -110,7 +111,7 @@ class TestResolvedOncePerProcess:
             with pytest.raises(DatabaseNotConfiguredError):
                 database_settings("default")
         # The resolved (unconfigured) settings are served once; the check runs per call.
-        assert constructions.count("_Database") == 1
+        assert constructions.count("DatabaseSettings") == 1
 
         monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "s3cr3t")
         reset_all_settings()
@@ -326,3 +327,33 @@ class TestComponentResolution:
         monkeypatch.setenv("TAI_DB_BINDING_SKELETON", "warehouse")
         with pytest.raises(DatabaseNotConfiguredError, match=r"database 'warehouse' is not configured"):
             component_migrator_settings("skeleton")
+
+
+def test_the_named_databases_are_those_a_connection_setting_belongs_to():
+    names = [
+        "TAI_DATABASE_DEFAULT_PG_HOST",
+        "TAI_DATABASE_DEFAULT_PG_PORT",
+        "tai_database_my_db_pg_max_connections",
+        "TAI_DATABASE_THIRD_PG_RETRY_ATTEMPTS",
+        "TAI_DATABASE_ADMINED_PG_ADMIN_USER",
+        "TAI_DATABASE_UNKNOWN",
+        "TAI_DATABASE__PG_PORT",
+        "TAI_DB_BINDING_STATES",
+        "OTHER_PG_PORT",
+    ]
+
+    classes = named_database_settings(names)
+
+    assert [cls.model_config.get("env_prefix") for cls in classes] == [
+        "TAI_DATABASE_DEFAULT_",
+        "TAI_DATABASE_MY_DB_",
+        "TAI_DATABASE_THIRD_",
+    ]
+    assert all(issubclass(cls, PostgresConnectionSettings) for cls in classes)
+
+
+@pytest.mark.parametrize("field", list(PostgresConnectionSettings.model_fields))
+def test_each_connection_setting_names_its_database(field: str):
+    [cls] = named_database_settings([f"TAI_DATABASE_ONE_{field.upper()}"])
+
+    assert cls.model_config.get("env_prefix") == "TAI_DATABASE_ONE_"

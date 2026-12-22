@@ -11,16 +11,21 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from mcp.types import TextContent
 from tai42_kit.clients.impl.mcp import FastMCPClient
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
+from tai42_skeleton.tools.adapters.mcp_tool_to_func import _dispatch_with_reconnect
 
 from ...connectors.credential_path import bind_as_serving, job_loop, owner_loop
 from ._doubles import _cfg, _failed_row, _FakeMcpTool, _Mixin
+from ._stdio_servers import StdioServers
 
 
 async def test_reload_mcp_unknown_title_is_structured_error():
@@ -200,6 +205,91 @@ async def test_deregister_mcp_forgets_health():
     await m._deregister_mcp("svc")
 
     assert "svc" not in mcp_health._HEALTH
+
+
+def _recording_client(closed: list[dict[str, Any]], failure: Exception | None = None) -> type[FastMCPClient]:
+    """A pooled client over sessions that are their own config; a close notes its session, then raises ``failure``."""
+
+    class _RecordingClient(FastMCPClient):
+        async def _create(self, **kwargs: Any) -> Any:
+            return kwargs["config"]
+
+        async def _close(self, client: Any) -> None:
+            closed.append(client)
+            if failure is not None:
+                raise failure
+
+    return _RecordingClient
+
+
+async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others(monkeypatch):
+    m = _Mixin()
+    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    closed: list[dict[str, Any]] = []
+    client = _recording_client(closed)
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    alice, bob = ({"title": "svc", "config": {"headers": {"authorization": caller}}} for caller in ("alice", "bob"))
+    other = {"title": "other"}
+    for config in (alice, bob, other):
+        async with client().current(config=config):
+            pass
+
+    out = await m._deregister_mcp("svc")
+
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert closed == [alice, bob]
+    await client().close(config=other)
+
+
+async def _deregister(m: _Mixin) -> dict[str, Any]:
+    return await m._deregister_mcp("srv")
+
+
+async def _reload(m: _Mixin) -> dict[str, Any]:
+    return await m._reload_mcp("srv")
+
+
+@pytest.mark.usefixtures("loop_resources_released")
+@pytest.mark.parametrize("door", [_deregister, _reload], ids=["deregister", "reload"])
+async def test_a_tool_call_in_flight_ends_on_its_own_session_and_is_sent_once(door, stdio_servers: StdioServers):
+    entry = stdio_servers.entry()
+    m = _Mixin()
+    m._manifest = Manifest.model_validate({"mcp": [entry.model_dump()]})
+    m._mcp_bound_tools = {"srv": {"srv_t"}}
+    m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
+    call = asyncio.create_task(_dispatch_with_reconnect(entry, "stdio", "ping", {}, FastMCPClient(), None))
+    await poll_until(lambda: stdio_servers.calls > 0)
+
+    out = await door(m)
+
+    assert out["status"] == "ok"
+    assert not call.done()
+    stdio_servers.answer_calls()
+    result = await call
+    assert not result.isError
+    assert result.content == [TextContent(type="text", text="pong")]
+    assert stdio_servers.calls == 1
+    await release_loop_bound_resources()
+    assert stdio_servers.running == set()
+
+
+async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monkeypatch):
+    m = _Mixin()
+    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    unregistered: list[str] = []
+    m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
+    client = _recording_client([], httpx.ConnectError("no route to host"))
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    async with client().current(config={"title": "svc"}):
+        pass
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await m._deregister_mcp("svc")
+
+    assert [str(error) for error in raised.value.exceptions] == ["no route to host"]
+    assert "svc" not in m._mcp_bound_tools
+    assert unregistered == ["svc_t"]
+    assert m.preset_manager.reconciled == [{"svc_t"}]  # pyright: ignore[reportAttributeAccessIssue]
 
 
 async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(monkeypatch):

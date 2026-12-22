@@ -10,11 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.hooks import HookParams
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.hooks.managers import in_memory_hooks_manager as in_memory_module
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.runs.models import ReplayClaim
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from .conftest import replay_claim_status
 
@@ -50,6 +52,25 @@ async def test_unregister_one_of_two_keeps_topic_bucket():
 
     assert await manager.unregister("b") is True
     assert await manager.list_hooks_by_topic("t") == {}
+
+
+async def test_the_hook_listings_are_ordered_by_name():
+    manager = InMemoryHooksManager(HooksSettings())
+    for name, topic in (("b", "t1"), ("d", "t1"), ("c", "t2"), ("a", "t1")):
+        await manager.register(
+            HookParams(
+                owner="k-fire",
+                name=name,
+                topic=topic,
+                target_kind="tool",
+                target_name="x",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
+            )
+        )
+
+    assert list(await manager.list_hooks()) == ["a", "b", "c", "d"]
+    assert list(await manager.list_hooks_by_topic("t1")) == ["a", "b", "d"]
 
 
 async def test_reregister_under_new_topic_moves_hook(hook_runs, make_app):
@@ -174,3 +195,21 @@ async def test_replay_claim_evicts_only_expired_prefix(monkeypatch: pytest.Monke
 def test_replay_claim_non_positive_ttl_raises():
     with pytest.raises(ValueError, match="positive ttl_seconds"):
         ReplayClaim("d", 0)
+
+
+async def test_a_hook_that_cannot_be_read_back_is_refused_and_the_one_standing_stays():
+    manager = InMemoryHooksManager(HooksSettings())
+    standing = HookParams(
+        owner="k-fire",
+        name="a",
+        topic="t",
+        target_kind="tool",
+        target_name="x",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
+    )
+    await manager.register(standing)
+    deep = standing.model_copy(update={"topic": "u", "tool_kwargs": {"x": nested_lists(300)}})
+    with pytest.raises(UnstorableJsonError, match=r"^the hook 'a' cannot be stored and read back: "):
+        await manager.register(deep)
+    assert await manager.list_hooks() == {"a": standing}

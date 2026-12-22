@@ -1,8 +1,8 @@
 """Postgres-backed concrete :class:`~tai42_contract.versioning.VersionedStore`.
 
-The generic versioning primitive: append-only version rows over an opaque JSONB
-``body``, an active-version pointer, and rollback, discriminated by ``kind`` and
-identified by ``(kind, name)``. Two tables (``versioned_documents`` +
+The generic versioning primitive: append-only version rows over an opaque JSON
+``body``, read back as it was written, an active-version pointer, and rollback,
+discriminated by ``kind`` and identified by ``(kind, name)``. Two tables (``versioned_documents`` +
 ``versioned_document_versions``, defined in the skeleton init SQL) hold the state;
 Postgres is the sole store — there is no cache layer, because a document's body is
 read only at registration/startup and then held in the consumer's closure, not on
@@ -248,8 +248,7 @@ class PostgresVersionedStore(VersionedStore):
         version pointer and its body are read TOGETHER in one JOIN statement, so a consumer
         that must retain the version beside the body (the preset engine's rehydration)
         can never pair a body with a version from a skewed second read. Concrete-only
-        (not on the ``VersionedStore`` protocol): reached through the concretely-typed
-        ``_versioned_store`` accessor.
+        (not on the ``VersionedStore`` protocol).
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -264,28 +263,6 @@ class PostgresVersionedStore(VersionedStore):
             )
             rows = await cur.fetchall()
         return {name: (active_version, body) for name, active_version, body in rows}
-
-    async def list_newest_version_and_body(self, kind: str) -> dict[str, tuple[int, dict[str, Any]]]:
-        """Every active document's newest ``(version, body)`` of ``kind``, keyed by name, in one statement.
-
-        The newest version is the highest number, which a rollback leaves in place while the active
-        pointer moves back; each document's is read off the ``(document_id, version)`` index, one row,
-        whatever its version count. Concrete-only (not on the ``VersionedStore`` protocol).
-        """
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
-                "SELECT d.name, v.version, v.body FROM versioned_documents d "
-                "JOIN LATERAL (SELECT version, body FROM versioned_document_versions "
-                "WHERE document_id = d.id ORDER BY version DESC LIMIT 1) v ON TRUE "
-                "WHERE d.kind = %s AND d.is_active ORDER BY d.name",
-                (kind,),
-            )
-            rows = await cur.fetchall()
-        return {name: (version, body) for name, version, body in rows}
 
     async def count_owned(self, kind: str, owners: Sequence[str]) -> int:
         """How many active documents of ``kind`` carry an ownership record whose ``owner`` is one of ``owners``.
@@ -310,8 +287,7 @@ class PostgresVersionedStore(VersionedStore):
 
         One JOIN statement over the whole population, each document's versions oldest first, for a
         reader that must see every version a rollback could re-activate. Concrete-only (not on the
-        ``VersionedStore`` protocol): reached through the concretely-typed ``_versioned_store``
-        accessor.
+        ``VersionedStore`` protocol).
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -337,8 +313,8 @@ class PostgresVersionedStore(VersionedStore):
         its body are captured in a SINGLE statement so the two can never disagree
         (the preset engine's edit reload retains the freshly-active version beside the
         body it re-binds). Raises :class:`DocumentNotFoundError` for an unknown
-        document, matching :meth:`get_active_body`. Concrete-only (reached through the
-        concretely-typed ``_versioned_store`` accessor).
+        document, matching :meth:`get_active_body`. Concrete-only (not on the
+        ``VersionedStore`` protocol).
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -504,8 +480,7 @@ class PostgresVersionedStore(VersionedStore):
         """Replace the ``tags`` annotation on one version row, without touching the body.
 
         Labels on an immutable version body, edited independently.
-        Concrete-only (not on the ``VersionedStore`` protocol): reached through the
-        concretely-typed ``_versioned_store`` accessor. Resolves the active
+        Concrete-only (not on the ``VersionedStore`` protocol). Resolves the active
         document, then UPDATEs the named version's ``tags`` column. Raises
         :class:`DocumentVersionNotFoundError` for an unknown document or version,
         mirroring :meth:`get_version`'s error style.

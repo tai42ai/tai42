@@ -1,13 +1,19 @@
-"""What every schedule write door shares: the cadence check and the stored job kwargs."""
+"""What every schedule write door shares: the name and cadence checks and the stored job kwargs."""
 
 from __future__ import annotations
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
+from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, UnsupportedScheduleError
 from tai42_contract.ownership import RecordOutOfReachError
 
-from tai42_kit.backend import check_cadence_supported, fired_kwargs, owned_schedule, read_stored_ownership
+from tai42_kit.backend import (
+    check_cadence_supported,
+    check_name_supported,
+    fired_kwargs,
+    owned_schedule,
+    read_stored_ownership,
+)
 from tai42_kit.backend.schedule_writes import written_ownership
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
@@ -19,9 +25,21 @@ from tai42_kit.utils.schedule_subject import (
 from .surface_fakes import OWNERSHIP, FakeStore, SurfaceApp
 
 
+def test_a_name_the_writer_cannot_hold_is_refused_naming_the_backend_the_name_and_the_reason() -> None:
+    refusal = r"^the acme backend cannot hold a schedule named 'my schedule': a name holds no space$"
+    with pytest.raises(UnsupportedScheduleError, match=refusal) as exc:
+        check_name_supported(FakeStore(refused_name="my schedule"), "my schedule", "acme")
+    assert exc.value.status == 400
+    assert isinstance(exc.value.__cause__, ValueError)
+
+
+def test_a_name_the_writer_holds_is_taken() -> None:
+    check_name_supported(FakeStore(), "my schedule", "acme")
+
+
 def test_a_cadence_the_writer_cannot_fire_is_refused_naming_the_backend_and_the_reason() -> None:
     refusal = "the acme backend cannot fire this cadence: relative interval schedules"
-    with pytest.raises(ValueError, match=refusal) as exc:
+    with pytest.raises(UnsupportedScheduleError, match=refusal) as exc:
         check_cadence_supported(FakeStore(), IntervalCadence(every=5, relative=True), "acme")
     assert isinstance(exc.value.__cause__, ValueError)
 

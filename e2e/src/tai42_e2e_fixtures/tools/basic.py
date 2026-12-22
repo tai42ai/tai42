@@ -269,6 +269,21 @@ def e2e_typed_echo(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @tai42_app.tools.tool(tags={"e2e"})
+async def e2e_yielding(key: str, count: int):
+    """Record one run under ``key``, then yield the numbers below ``count`` — the tool whose
+    return can be read only once."""
+    await _push_marker(key, "run")
+    for number in range(count):
+        yield number
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+def e2e_bytes() -> Any:
+    """Return an object whose ``raw`` is bytes that are no text, which an answer carries as base64."""
+    return {"raw": b"\xff"}
+
+
+@tai42_app.tools.tool(tags={"e2e"})
 async def e2e_sleep(seconds: float) -> str:
     """Sleep ``seconds`` (bounded at 30 so a mis-scripted test cannot hang) —
     the target of background tool-run tests."""

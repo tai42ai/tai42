@@ -570,7 +570,7 @@ async def test_states_referee_names_a_save_held_for_a_reply_awaiting_or_parked(m
         (
             "5",
             {"status": "awaiting_outcome"},
-            "pending state save 5 under target tool/echo is still awaiting its reply's outcome",
+            "pending state save 5 holds up work under target tool/echo until its reply's outcome is known",
         ),
         (
             "6",
@@ -618,7 +618,7 @@ async def test_states_referee_names_each_outstanding_save_and_applies_none(monke
         ("pending save", "12", {"status": "running"}),
     ]
     assert [holder.summary for holder in holders] == [
-        "failed pending state save 4 holds writes under target tool/echo; an operator must retry or discard it",
+        "failed pending state save 4 holds up work under target tool/echo; an operator must retry or discard it",
         "pending state save 7 under target tool/echo is not applied yet",
         "pending state save 9 under target tool/echo is still running its deferred calls",
         "pending state save 12 under target tool/echo is still running its deferred calls",

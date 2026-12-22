@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_kit.utils.data.string_util import hash_api_key
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.authz.execution import RunsAsScan
 from tai42_skeleton.hooks.trigger_link_backup import (
@@ -33,6 +34,15 @@ async def test_restore_non_finite_tool_kwargs_400(store) -> None:
         await restore_trigger_link(name="rn", token_hash="a" * 64, record=record, scan=RunsAsScan())
     assert ei.value.status == 400
     assert "tool_kwargs holds a number JSON cannot carry (nan)" in ei.value.message
+    assert name_keys(store) == []
+
+
+async def test_restoring_a_link_the_store_cannot_read_back_is_refused_400(store) -> None:
+    record = {**valid_record(), "tool_kwargs": {"x": nested_lists(230)}}
+    with pytest.raises(TriggerLinkError) as ei:
+        await restore_trigger_link(name="rn", token_hash="a" * 64, record=record, scan=RunsAsScan())
+    assert ei.value.status == 400
+    assert ei.value.message.startswith("the trigger link 'rn' cannot be stored and read back: ")
     assert name_keys(store) == []
 
 

@@ -113,6 +113,14 @@ class OutboxRow:
     turn_id: str | None
     landed_status: str | None
 
+    def written_subjects(self) -> list[tuple[str, StateSubject]]:
+        """Each ``(state, subject)`` the save writes, once: its staged subjects, else those of the writes it holds."""
+        if self.subjects:
+            return list(dict.fromkeys((staged.state, staged.canonical) for staged in self.subjects))
+        return list(
+            dict.fromkeys((item.write.state, item.write.subject) for item in self.records if item.write is not None)
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RowApply:
@@ -149,7 +157,7 @@ class OutboxPending(Exception):  # noqa: N818 - a control signal between the sto
 
 @dataclass(frozen=True, slots=True)
 class HeldRecord:
-    """A record a held save writes when it applies: the re-declare guard counts it as present."""
+    """The document a held save was staged with, which a schema change is judged over."""
 
     save_id: str
     held_by: str

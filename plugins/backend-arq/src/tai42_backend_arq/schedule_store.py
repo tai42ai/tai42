@@ -34,8 +34,8 @@ from tai42_backend_arq.records import (
     read_stored_paused,
 )
 from tai42_backend_arq.schedule_hashes import read_schedule_hashes
-from tai42_backend_arq.scheduler import abort_schedule_task, safe_schedule_transition, schedule_lock
-from tai42_backend_arq.settings import arq_settings
+from tai42_backend_arq.scheduler import abort_schedule_task, resume_schedule, safe_schedule_transition, schedule_lock
+from tai42_backend_arq.settings import arq_settings, stored_json
 
 
 def _decode_optional(value: bytes | None) -> str | None:
@@ -81,6 +81,9 @@ def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
 class ArqScheduleStore:
     """The Redis-hash store of arq's schedules."""
 
+    def check_name(self, name: str) -> None:
+        """Take every name: a schedule's name is the end of its hash's key, which holds any text."""
+
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` for a cadence the arq scheduler cannot fire.
 
@@ -107,8 +110,8 @@ class ArqScheduleStore:
         defer_by, last_scheduled_ts = next_run_after(cron_or_interval, datetime.now(UTC))
         mapping_updates = {
             "target": "tool_execution",
-            "args": orjson.dumps(record.args),
-            "kwargs": orjson.dumps(fired_kwargs(record, arq_settings().tool_name_arg)),
+            "args": stored_json(record.args),
+            "kwargs": stored_json(fired_kwargs(record, arq_settings().tool_name_arg)),
             "schedule": record.cadence.model_dump_json(),
             "cron_or_interval": str(cron_or_interval),
             "paused": "true" if record.paused else "false",
@@ -150,12 +153,19 @@ class ArqScheduleStore:
         return True
 
     async def set_paused(self, name: str, paused: bool) -> bool:
-        """Write the hash's ``paused`` flag; the pending job reads it when it fires."""
+        """Write the hash's ``paused`` flag; the pending job reads it when it fires.
+
+        A resume (:func:`~tai42_backend_arq.scheduler.resume_schedule`) also replaces a pending job whose
+        run came while the schedule was paused, or that is lost.
+        """
         key = arq_settings().arq_schedule_key(name)
-        async with pool.arq_connection() as arq_redis, schedule_lock(arq_redis, name):
-            if not await arq_redis.exists(key):
-                return False
-            await arq_redis.hset(key, "paused", "true" if paused else "false")
+        async with pool.arq_connection() as arq_redis:
+            if not paused:
+                return await resume_schedule(arq_redis, name)
+            async with schedule_lock(arq_redis, name):
+                if not await arq_redis.exists(key):
+                    return False
+                await arq_redis.hset(key, "paused", "true")
         return True
 
     async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:

@@ -41,7 +41,7 @@ def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     serving core is built under it, so the transport carries the gate's auth."""
     set_access_control(monkeypatch, enable=True)
     monkeypatch.setattr(app, "_scaffold_core", app._build_serving_core())
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_EDITOR_KEY)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(_EDITOR_KEY))
     fake = FakeRedis(hashes={identity_key: {"user_id": "ed-key", "description": "d", "owner_user_id": "ed-owner"}})
     pg = FakeAccessControlPg()
     pg.add_policy("ed-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "ed-owner"})

@@ -188,6 +188,18 @@ def test_the_result_prints_its_answer_or_pause_and_json_the_whole_object(
     assert result.stdout == printed
 
 
+@pytest.mark.parametrize("field", ["answer", "pause"])
+def test_a_structured_answer_or_pause_is_stripped_of_control_characters(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    frame = {"run_id": "r1", field: {"label": "c\x9bat"}, "usage": _RESULT["usage"]}
+
+    result = run_cli(monkeypatch, _answering(("result", frame)), ["model", "call", "hi"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == json.dumps({"label": "cat"}, indent=2) + "\n"
+
+
 _USAGE_LINE = "usage in=3 out=2 cost="
 
 

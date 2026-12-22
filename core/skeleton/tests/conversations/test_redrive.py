@@ -38,6 +38,7 @@ from .conftest import (
     echo,
     serve_tool,
 )
+from .delivery_harness import pass_delivery_lease
 from .stranded_event_records import accepted_event_record, strand_event_record
 
 
@@ -612,4 +613,5 @@ async def test_an_overlap_terminal_record_is_never_redriven_or_stranded(conversa
     assert channel.sends == []
     # Neither scan the re-drive and the delivery sweep read ever names it.
     assert (await store.list_by_status(frozenset({DeliveryStatus.ACCEPTED}))).items == []
+    pass_delivery_lease(monkeypatch)
     assert [work.message_id for work in await store.pending_work(due_only=False)] == []

@@ -20,10 +20,11 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic_core import to_jsonable_python
+from tai42_contract.doors.errors import MissingDoorContextError
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import ClientToolError
-from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
+from tests.tools._answer_cases import BLOCK, FAILED, NO_FILE, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -111,8 +112,8 @@ async def _edge(name: str, case: str) -> Any:
         ("text_bytes_in_a_key", {"aGk=": 1}),
         ("text_bytes_in_a_model", {"raw": "hi"}),
         ("bytes_in_a_base64_model", {"raw": "-_8="}),
-        ("deep_254", nested(254)),
-        ("deep_254_across_a_model", _around({"img": nested(53)})),
+        ("deep_251", nested(251)),
+        ("deep_251_across_a_model", _around({"img": nested(50)})),
         ("text_bytes_in_a_set", ["aGk="]),
         ("bytes_in_a_set", ["/w=="]),
         ("image_in_a_model", {"img": _BLOCK_JSON}),
@@ -122,6 +123,7 @@ async def _edge(name: str, case: str) -> Any:
         ("image_in_an_inner_list", [[_BLOCK_JSON]]),
         ("block_in_a_mapping", {"clip": _BLOCK_JSON, "n": 1}),
         ("generator", [1, 2]),
+        ("generators_inside", {"a": ["aGk=", 2], "b": [[1, 2]]}),
         ("async_generator", [1, 2]),
     ],
 )
@@ -183,12 +185,13 @@ def test_a_returned_media_is_its_content_block_to_a_model_and_a_client(way: str)
         ("list_holding_itself", "$[0]"),
         ("mapping_holding_itself", "$.self"),
         ("cycle_below", "$.a.b"),
-        ("deep_255", "$" + ".k" * 254),
+        ("deep_252", "$" + ".k" * 251),
         ("cycle_in_a_model", "$.m"),
         ("deep_in_a_model", "$.m"),
         ("deep_across_a_model", "$" + ".k" * 200),
+        ("deep_252_across_a_model", "$" + ".k" * 200 + ".img" + ".k" * 50),
         ("secret_cycle", "$.s[0]"),
-        ("secret_deep", "$.s" + ".k" * 253),
+        ("secret_deep", "$.s" + ".k" * 250),
         ("bytes_in_a_model_in_a_secret", "$.s"),
     ],
 )
@@ -295,35 +298,28 @@ def test_a_secrets_content_is_its_json_revealed_to_a_client_and_masked_to_a_mode
 
 
 @pytest.mark.parametrize("way", ["deep_list_probe", "deep_list_preset"])
-def test_a_list_as_deep_as_the_bound_is_answered_in_process_and_fails_the_wires_wrap_as_its_conversion(
-    way: str,
-) -> None:
+def test_a_list_as_deep_as_the_bound_is_answered_at_every_door(way: str) -> None:
     async def body() -> None:
         await app.preset_manager.register("deep_list_preset", "deep_list_probe", {}, [], "d")
-        assert await app.tools.run_tool(way, {"levels": 254}) == nested_lists(254)
-        assert await (await client_tool_handle(way)).invoke({"levels": 254}) == nested_lists(254)
+        assert await app.tools.run_tool(way, {"levels": 251}) == nested_lists(251)
+        assert await (await client_tool_handle(way)).invoke({"levels": 251}) == nested_lists(251)
         async with Client(app._fast_mcp) as client:
-            refused = await client.call_tool(way, {"levels": 254}, raise_on_error=False)
-            answered = await client.call_tool(way, {"levels": 253}, raise_on_error=False)
-        [told] = refused.content
-        assert isinstance(told, TextContent)
-        failure = f"Error calling tool {way!r}: Maximum serialization depth exceeded"
-        assert (refused.is_error, told.text) == (True, failure)
-        assert (answered.is_error, answered.structured_content) == (False, {"result": nested_lists(253)})
+            wired = await client.call_tool(way, {"levels": 251}, raise_on_error=False)
+        assert (wired.is_error, wired.structured_content) == (False, {"result": nested_lists(251)})
 
     _served(body)
 
 
 @pytest.mark.parametrize("way", ["deep_mapping_probe", _TOOL])
 def test_a_mapping_as_deep_as_the_bound_is_answered_at_every_door(way: str) -> None:
-    arguments = {"levels": 254} if way == "deep_mapping_probe" else {"case": "deep_254"}
+    arguments = {"levels": 251} if way == "deep_mapping_probe" else {"case": "deep_251"}
 
     async def body() -> None:
-        assert await app.tools.run_tool(way, arguments) == nested(254)
-        assert await (await client_tool_handle(way)).invoke(arguments) == nested(254)
+        assert await app.tools.run_tool(way, arguments) == nested(251)
+        assert await (await client_tool_handle(way)).invoke(arguments) == nested(251)
         async with Client(app._fast_mcp) as client:
             wired = await client.call_tool(way, arguments, raise_on_error=False)
-        assert (wired.is_error, wired.structured_content) == (False, nested(254))
+        assert (wired.is_error, wired.structured_content) == (False, nested(251))
 
     _served(body)
 
@@ -355,6 +351,17 @@ def test_a_models_bytes_are_written_as_the_schema_it_advertises_says(way: str, a
         assert schema["properties"]["raw"] == {"format": advertised, "type": "string"}
         assert wired.structured_content == {"raw": answer}
         assert await app.tools.run_tool(way, {}) == {"raw": answer}
+
+    _served(body)
+
+
+def test_an_enum_of_bytes_answers_the_value_its_schema_lists_at_every_door() -> None:
+    async def body() -> None:
+        assert await app.tools.run_tool("spelled_probe", {}) == "hi"
+        assert await (await client_tool_handle("spelled_probe")).invoke({}) == "hi"
+        async with Client(app._fast_mcp) as client:
+            wired = await client.call_tool("spelled_probe", {}, raise_on_error=False)
+        assert (wired.is_error, wired.structured_content) == (False, {"result": "hi"})
 
     _served(body)
 
@@ -402,6 +409,36 @@ def test_a_bodys_failure_is_framed_alike_for_a_model_and_a_client(way: str, case
         assert (str(handed.value), wired.is_error, wired.content[0].text) == (framed, True, framed)
 
     _served(body)
+
+
+@pytest.mark.parametrize("way", _WAYS)
+@pytest.mark.parametrize(
+    ("case", "error", "text"),
+    [
+        ("generator_raising_a_value_error", ValueError, "own"),
+        ("generator_raising_a_key_error", KeyError, "'own'"),
+        ("generator_raising_a_door_error", MissingDoorContextError, "a write ran under no door context"),
+        ("image_with_no_file", FileNotFoundError, f"[Errno 2] No such file or directory: '{NO_FILE}'"),
+    ],
+)
+def test_a_failure_met_making_the_answer_is_the_tools_own_at_every_door(
+    way: str, case: str, error: type[Exception], text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def body() -> None:
+        with pytest.raises(error) as raised:
+            await _run_tool(way, case)
+        assert str(raised.value) == text
+        caplog.clear()
+        with pytest.raises(ClientToolError) as handed:
+            await _handle(way, case)
+        wired = await _edge(way, case)
+        framed = f"Error calling tool {way!r}: {text}"
+        assert (str(handed.value), wired.is_error, wired.content[0].text) == (framed, True, framed)
+        logged = [(record.levelno, record.exc_info[0]) for record in caplog.records if record.exc_info]
+        assert logged == [(logging.WARNING, error), (logging.ERROR, error)]
+
+    _served(body)
+    assert [case] * 3 == RUNS
 
 
 def test_a_refusal_naming_the_tool_its_body_met_is_told_alike_for_a_model_and_a_client() -> None:
@@ -463,6 +500,18 @@ def test_an_output_map_leaves_a_failed_call_and_a_run_end_as_they_are(way: str) 
         assert (await _edge(way, "run_end")).structured_content == {"k": "v"}
 
     _served(body, output_map="{mapped: .}")
+
+
+@pytest.mark.parametrize("way", [_PRESET, f"{_PRESET}_exta"])
+def test_a_schema_checked_answer_holds_what_its_generators_yield_at_every_door(way: str) -> None:
+    value = {"a": ["aGk=", 2], "b": [[1, 2]]}
+
+    async def body() -> None:
+        assert await _run_tool(way, "generators_inside") == value
+        assert await _handle(way, "generators_inside") == value
+        assert (await _edge(way, "generators_inside")).structured_content == value
+
+    _served(body, output_schema={"type": "object"})
 
 
 @pytest.mark.parametrize("way", [_PRESET, f"{_PRESET}_exta"])

@@ -20,6 +20,7 @@ from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, I
 from tai42_contract.conversations import (
     AnswerPart,
     ConversationTurnRef,
+    DeliveryReceipt,
     InboundRejectionReason,
     TargetConversationConfig,
     reset_conversation_turn,
@@ -143,6 +144,70 @@ async def test_a_completed_send_is_provisional_with_its_sends_outbound_index_and
     assert await lua_env.redis.zrange(_thread_key(lua_env, record.thread_id), 0, -1) == [record.message_id]
     assert await sending_ids(lua_env) == []
     assert len(grace_confirms) == 1
+
+
+@pytest.mark.parametrize(
+    ("early", "status"),
+    [
+        ({"out-1": DeliveryReceipt.FAILED}, DeliveryStatus.FAILED),
+        ({"out-1": DeliveryReceipt.DELIVERED}, DeliveryStatus.PROVISIONAL),
+        ({"out-1": DeliveryReceipt.DELIVERED, "out-2": DeliveryReceipt.DELIVERED}, DeliveryStatus.DELIVERED),
+    ],
+)
+async def test_a_send_completes_to_the_verdict_of_the_receipts_that_landed_before_it(early, status, lua_env, channels):
+    await _routed(lua_env)
+
+    class _ReportedEarly(FakeChannel):
+        async def notify(self, notification) -> SendOutcome:
+            for provider_id, receipt in early.items():
+                await lua_env.store.signal_receipt("twilio", provider_id, receipt)
+            return self.outcome(notification, ["out-1", "out-2"])
+
+    channels(_ReportedEarly())
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    [record] = await send_records(lua_env)
+    assert record.delivery_status is status
+    assert record.receipts == {pid: DeliveryStatus(receipt.value) for pid, receipt in early.items()}
+    index = lua_env.store.settings.keyspace.status_index_key(status.value)
+    assert await lua_env.redis.zrange(index, 0, -1) == [record.message_id]
+    retained = await lua_env.redis.pttl(lua_env.store.settings.keyspace.record_key(record.message_id)) > 0
+    assert retained is (status is not DeliveryStatus.PROVISIONAL)
+
+
+async def _notified_with_an_early_receipt(lua_env, channels, receipt: DeliveryReceipt) -> ConversationRecord:
+    """The record of a ``notify_user`` send whose message ``out-1`` was reported before the send returned."""
+    await _routed(lua_env)
+    await lua_env.store.signal_receipt("twilio", "out-1", receipt, errors=[{"code": 41}])
+    channels(FakeChannel())
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+    [record] = await send_records(lua_env)
+    return record
+
+
+async def test_a_send_record_whose_message_was_reported_failed_before_the_send_returned_ends_failed_and_says_so(
+    lua_env, channels, caplog
+):
+    with caplog.at_level(logging.INFO):
+        record = await _notified_with_an_early_receipt(lua_env, channels, DeliveryReceipt.FAILED)
+
+    assert record.delivery_status is DeliveryStatus.FAILED
+    [line] = [r for r in caplog.records if "before the send returned" in r.getMessage()]
+    assert line.levelno == logging.ERROR
+    assert "'out-1' FAILED" in line.getMessage()
+    assert record.message_id in line.getMessage()
+
+
+async def test_a_send_record_whose_message_was_reported_delivered_before_the_send_returned_says_so(
+    lua_env, channels, caplog
+):
+    with caplog.at_level(logging.INFO):
+        record = await _notified_with_an_early_receipt(lua_env, channels, DeliveryReceipt.DELIVERED)
+
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+    [line] = [r for r in caplog.records if "before the send returned" in r.getMessage()]
+    assert line.levelno == logging.INFO
+    assert "'out-1' delivered" in line.getMessage()
 
 
 async def test_a_failing_sending_write_raises_and_nothing_is_sent(lua_env, channels, monkeypatch):

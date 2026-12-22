@@ -2,7 +2,7 @@
 
 A failed save holds its subjects until an operator acts. A retry requeues it and applies its
 records at once (its calls follow on the fast path, or the next sweep pass off the serving loop);
-a discard drops its writes and calls for good and releases its subjects. A save awaiting its
+a discard drops its unapplied writes and calls for good and releases its subjects. A save awaiting its
 reply's outcome is listed with the others and is discarded the same way; it is not failed, so it is
 never retried.
 """
@@ -76,7 +76,8 @@ class _PendingSavesMixin(_StatesServiceBase):
         outbox_metrics().discarded.inc()
         logger.warning("states outbox: pending save %s discarded by %s", row_id, principal or "-")
         await notify_failed_save(
-            f"Pending state save {row_id} was discarded; its writes and calls will never be applied.",
+            f"Pending state save {row_id} was discarded: "
+            "what it had not applied is dropped, records already applied stay.",
             save_id=row_id,
             run_id=discarded.run_id,
         )

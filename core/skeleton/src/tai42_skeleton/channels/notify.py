@@ -57,8 +57,10 @@ from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_
 from tai42_skeleton.channels.capabilities import check_channel_part, unsupported_capability
 from tai42_skeleton.channels.notifications_sink import record_notification
 from tai42_skeleton.channels.registry import resolve_channel
-from tai42_skeleton.channels.send_receipts import index_send
+from tai42_skeleton.channels.send_receipts import index_send, record_send_receipt
 from tai42_skeleton.channels.send_span import active_trace_id, send_span
+from tai42_skeleton.conversations import cache
+from tai42_skeleton.conversations.outbound_order import confirms_delivery_by_receipt
 from tai42_skeleton.conversations.run_identity import conversation_sender_identity
 from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim
 from tai42_skeleton.conversations.sends import notification_media, notification_part, recorded_send
@@ -185,6 +187,31 @@ async def _record_feed(notification: ChannelNotification, address: Addressee | N
     )
 
 
+async def _trace_early_receipts(channel_obj: Channel, channel: str, outbound_ids: list[str]) -> None:
+    """Post onto the send's trace each delivery receipt that landed before its ids were indexed to it.
+
+    A receipt that lands before the send returns finds no trace index, and its flag is all that is
+    left of it. Only a channel that confirms delivery by receipt has any, and only a conversations
+    store holds the flags. Telemetry of an accepted send: a failed read is logged, never raised.
+    """
+    if not confirms_delivery_by_receipt(channel_obj) or conversations_settings().in_memory:
+        return
+    try:
+        flags = await cache.get_conversations_manager().records.receipt_flags([(channel, pid) for pid in outbound_ids])
+    except Exception:
+        logger.warning(
+            "the early delivery receipts of channel %r ids %r could not be read; the send succeeded, only their "
+            "events on its trace are lost",
+            channel,
+            outbound_ids,
+            exc_info=True,
+        )
+        return
+    for provider_message_id, flag in zip(outbound_ids, flags, strict=True):
+        if flag is not None:
+            await record_send_receipt(channel, provider_message_id, flag.status, errors=flag.errors)
+
+
 async def _send_with_telemetry(
     channel_obj: Channel, channel: str, notification: ChannelNotification, recipient: str | None, claim: SendClaim
 ) -> list[str]:
@@ -196,14 +223,14 @@ async def _send_with_telemetry(
     unresolvable target before the send and its send record, after the feed write. ``claim`` is
     the send's claim on the media it names, which the recorder settles once the record is written.
 
-    Tier 1: one structured ``send:<channel>`` span around the single send seam (a no-op
-    outside an ambient trace); on failure the span is marked ERROR with the typed detail and
-    the error re-raised unchanged. Tier 2, AFTER the span closes SUCCESS-shaped: index each
-    accepted id to this trace/span so a later out-of-band delivery receipt can be posted
-    back onto this run. The provider has already ACCEPTED the send, so this best-effort
-    telemetry write is caught-and-logged, never raised — an interactions-Redis outage here
-    must not raise a FALSE send failure (risking a double-send). An empty id list means
-    accepted with no correlatable per-message id.
+    Tier 1: one structured ``send:<channel>`` span around the single send seam (a no-op outside
+    an ambient trace); on failure the span is marked ERROR with the typed detail and the error
+    re-raised unchanged. Tier 2, AFTER the span closes SUCCESS-shaped: index each accepted id to
+    this trace/span so a later out-of-band delivery receipt can be posted back onto this run,
+    and post the receipts that landed before that index. The provider has already ACCEPTED the
+    send, so this best-effort telemetry write is caught-and-logged, never raised — an
+    interactions-Redis outage here must not raise a FALSE send failure (risking a double-send).
+    An empty id list means accepted with no correlatable per-message id.
     """
     address = channel_obj.resolve_address(recipient, notification.sender_identity)
     span_id: str | None = None
@@ -243,6 +270,8 @@ async def _send_with_telemetry(
                     channel,
                     outbound_ids,
                 )
+            else:
+                await _trace_early_receipts(channel_obj, channel, outbound_ids)
     return outbound_ids
 
 

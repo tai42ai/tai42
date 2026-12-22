@@ -55,8 +55,9 @@ A template of kind `claude_code` says, in the platform's own fields:
   `/home/sandbox/.tai42/plugins/<name>/` and loaded by Claude Code.
 - **`tools`**: the platform's tools the session reaches (see
   [MCP servers](#mcp-servers)).
-- **`environment`**: packages added to the base image, or an image of the template's own — for a person
-  whose environment reach is `custom`, and an image only from the deployment's `TAI_SANDBOX_IMAGES`.
+- **`environment`**: packages added to the base image, or an image of the template's own — saved and
+  opened by a person whose environment reach is `custom`, the image one of the deployment's
+  `TAI_SANDBOX_IMAGES`.
 - **`keep_running`**: whether the engine stays up between turns.
 
 A build writes these files and removes the ones the previous version wrote and this one does not.

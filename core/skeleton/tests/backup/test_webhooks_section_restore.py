@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.hooks import HookParams, TopicVerifierBinding
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.backup import webhooks_section
 from tai42_skeleton.backup.registry import import_mode
@@ -554,6 +555,34 @@ async def test_records_on_a_topic_whose_lock_failed_are_refused(store) -> None:
     assert len(report.errors) == 3
     assert report.skipped == 3
     assert report.created == 2
+
+
+async def test_a_lock_or_a_hook_the_store_cannot_read_back_is_a_per_record_error_and_the_rest_is_restored(
+    store,
+) -> None:
+    deep = {"x": nested_lists(230)}
+    target = {"owner": "deployment", "target_kind": "tool", "target_name": "notify"}
+    doc = {
+        "hooks": [
+            {**target, "name": "gated", "topic": "notifications"},
+            {**target, "name": "deep", "topic": "t", "tool_kwargs": deep},
+            {**target, "name": "other", "topic": "t"},
+        ],
+        "topic_verifiers": {"notifications": {"verifier": "hmac", "config": deep}},
+        "trigger_links": [],
+        "tombstones": [],
+    }
+    report = await webhooks_section._import_webhooks(doc)
+
+    lock, gated, hook = report.errors
+    assert lock.startswith(
+        "topic verifier 'notifications': the webhook verifier of topic 'notifications' cannot be stored and read back: "
+    )
+    assert gated.startswith("hook 'gated': topic 'notifications' is not restored")
+    assert hook.startswith("hook 'deep': the hook 'deep' cannot be stored and read back: ")
+    assert (report.created, report.skipped) == (1, 3)
+    assert await store.manager.all_topic_verifiers() == {}
+    assert set(await store.manager.list_hooks()) == {"other"}
 
 
 @pytest.mark.parametrize("topic", ["", 123])

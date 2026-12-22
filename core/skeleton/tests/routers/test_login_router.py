@@ -379,6 +379,9 @@ class _ClaimProvider(ApiKeyIdentityProvider):
     async def update_description(self, user_id, description):  # pragma: no cover - unused
         raise NotImplementedError
 
+    async def has_identity(self, user_id):  # pragma: no cover - unused
+        raise NotImplementedError
+
     async def list_identities(self):  # pragma: no cover - unused
         return []
 

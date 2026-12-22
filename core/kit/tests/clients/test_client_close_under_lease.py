@@ -221,9 +221,19 @@ async def test_postgres_force_closed_at_deadline_despite_held_lease():
 # MCP — the shared fastmcp Client close (its __aexit__) waits for all leases
 # (no live server: _create is stubbed to a fake whose __aexit__ records the call)
 # ---------------------------------------------------------------------------
+class _FakeMCPTransport:
+    async def close(self):
+        pass
+
+
 class _FakeMCPClient:
     def __init__(self):
         self.closed = False
+        self.name = "fake"
+        self.transport = _FakeMCPTransport()
+
+    def is_connected(self):
+        return not self.closed
 
     async def __aexit__(self, *exc):  # the shape FastMCPClient._close awaits
         self.closed = True
@@ -233,7 +243,7 @@ def _fake_mcp_cls():
     from tai42_kit.clients.impl.mcp import FastMCPClient
 
     class _FakeFastMCPClient(FastMCPClient):
-        # Only _create is faked; the real FastMCPClient._close (-> __aexit__) is
+        # Only _create is faked; the real FastMCPClient._close (-> __aexit__, transport.close) is
         # exercised against the fake client.
         async def _create(self, **kwargs):
             return _FakeMCPClient()

@@ -5,6 +5,8 @@ one reserved control kwarg ``exp`` (seconds-to-live) so the branch stays schema-
 Concurrent identical calls single-flight on a per-key lock. The store is process-local and the
 extension does NOT set ``requires_body_locality``: under an execution-relocating extension each
 worker holds its own store, so a cross-worker call is a miss — a hit-rate cost, never a wrong result.
+A tool whose result holds an iterator inside another value must make it a list first: a cached copy
+of it is empty.
 """
 
 import inspect
@@ -41,10 +43,9 @@ def cache(func, name, description):
                 if value is not MISS:
                     return value
 
-                if inspect.iscoroutinefunction(func):
-                    result = await func(*args, **kwargs)
-                else:
-                    result = func(*args, **kwargs)
+                result = func(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
 
                 # Only a successful result is memoized. A failed tool is handed back as an MCP
                 # ``isError`` result (the platform returns it, it does not raise), and caching it

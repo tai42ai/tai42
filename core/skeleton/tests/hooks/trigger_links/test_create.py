@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 
 import pytest
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.hooks import trigger_links
 from tai42_skeleton.hooks.trigger_links import (
@@ -99,6 +100,24 @@ async def test_create_non_finite_tool_kwargs_400(store) -> None:
         )
     assert ei.value.status == 400
     assert ei.value.message == "tool_kwargs holds a number JSON cannot carry (nan)"
+
+
+@pytest.mark.parametrize("levels", [230, 300])
+async def test_a_link_the_store_cannot_read_back_is_refused_400_and_none_is_minted(store, levels) -> None:
+    with pytest.raises(TriggerLinkError) as ei:
+        await create_trigger_link(
+            topic="t",
+            name="x",
+            ttl_seconds=None,
+            tool_kwargs={"x": nested_lists(levels)},
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+            require_api_key=False,
+            ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
+        )
+    assert ei.value.status == 400
+    assert ei.value.message.startswith("the trigger link 'x' cannot be stored and read back: ")
+    assert (name_keys(store), rec_keys(store)) == ([], [])
 
 
 async def test_create_empty_topic_400(store) -> None:

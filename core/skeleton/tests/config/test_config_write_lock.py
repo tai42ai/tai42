@@ -91,9 +91,11 @@ async def test_a_profile_apply_waits_for_a_write_inside_its_listing(monkeypatch:
     profiler = world.service()
     validate_replace = profiler._validate_replace
 
-    def logged_validate_replace(env: dict[str, str], ownership: DeploymentOwnership, inputs: Any) -> None:
+    def logged_validate_replace(
+        env: dict[str, str], ownership: DeploymentOwnership, inputs: Any, *, judge_setting_values: bool
+    ) -> None:
         world.log.append("validate_replace")
-        validate_replace(env, ownership, inputs)
+        validate_replace(env, ownership, inputs, judge_setting_values=judge_setting_values)
 
     monkeypatch.setattr(profiler, "_validate_replace", logged_validate_replace)
     lock = _PublishingProcessLock()

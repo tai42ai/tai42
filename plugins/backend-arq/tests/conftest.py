@@ -456,6 +456,31 @@ async def queue(redis_url: str, settings_queue: str, monkeypatch: pytest.MonkeyP
         await redis.aclose()
 
 
+@asynccontextmanager
+async def built_worker(*options: str) -> AsyncIterator[Any]:
+    """A built worker runtime for the block, standing for a worker process of its own, closed on exit.
+
+    The fork guard a build installs is process-wide and takes one worker's tick, so it is dropped
+    when the block ends, as that worker's process would end, and the next worker installs its own.
+    """
+    from tai42_backend_arq.worker import ArqWorkerRuntime
+
+    with fork_gate.without_fork_guard():
+        runtime = ArqWorkerRuntime.from_args(list(options))
+        runtime.bind_progress(lambda *, next_within: None)
+        await runtime.build()
+        try:
+            yield runtime
+        finally:
+            await runtime.aclose()
+
+
+@asynccontextmanager
+async def unlocked_schedule(redis: Any, schedule_name: str) -> AsyncIterator[None]:
+    """A stand-in for ``schedule_lock``, whose release is a Lua script the TCP fake server does not run."""
+    yield
+
+
 class FakeJob:
     """Stand-in for ``arq.jobs.Job`` driven by canned statuses and a canned result.
 

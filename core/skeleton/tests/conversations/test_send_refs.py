@@ -227,7 +227,7 @@ async def test_the_refs_carry_the_retention_ttl_once_the_record_is_terminal(lua_
     await lua_env.redis.pexpire(ref, 5000)
     await _claimed(lua_env, "m-ttl", "t-1")
 
-    assert await lua_env.store.mark_failed("m-ttl", 1, time.time(), "t-1", sends=[]) == 1
+    assert (await lua_env.store.mark_failed("m-ttl", 1, time.time(), "t-1", sends=[])).code == 1
 
     retention_ms = lua_env.store.settings.answer_retention_ttl_seconds * 1000
     assert retention_ms - 60_000 < await lua_env.redis.pttl(ref) <= retention_ms

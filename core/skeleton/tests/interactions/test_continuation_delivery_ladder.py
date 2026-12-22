@@ -396,9 +396,30 @@ def _nan_failure(_a):
     raise RunTerminalFailed({"score": float("inf")})
 
 
-@pytest.mark.parametrize("resume", [_nan_result, _nan_failure], ids=["succeeded", "failed"])
+def _failure_holding_itself(_a):
+    outcome: dict[str, Any] = {}
+    outcome["self"] = outcome
+    raise RunTerminalFailed(outcome)
+
+
+def _failure_too_deep(_a):
+    outcome: dict[str, Any] = {}
+    for _ in range(100_000):
+        outcome = {"d": outcome}
+    raise RunTerminalFailed(outcome)
+
+
+@pytest.mark.parametrize(
+    ("resume", "cause"),
+    [
+        pytest.param(_nan_result, "holds a number JSON cannot carry", id="succeeded"),
+        pytest.param(_nan_failure, "holds a number JSON cannot carry", id="failed"),
+        pytest.param(_failure_holding_itself, "has no JSON: Circular reference detected", id="holds-itself"),
+        pytest.param(_failure_too_deep, "has no JSON: ", id="too-deep"),
+    ],
+)
 async def test_a_subject_outcome_json_cannot_carry_is_stored_failed_naming_the_cause(
-    wired, monkeypatch, caplog, resume
+    wired, monkeypatch, caplog, resume, cause
 ):
     _wire_tools(monkeypatch, {"resume_tool": resume})
     candidates = SubjectCandidates(target_kind="tool", target_name="tool-a", by_kind={"person": "p1"})
@@ -411,11 +432,11 @@ async def test_a_subject_outcome_json_cannot_carry_is_stored_failed_naming_the_c
     assert outcome.status == "failed"
     [(key, text)] = outcome.result.items()
     assert key == "tai42:outcome_not_json"
-    assert "holds a number JSON cannot carry" in text
+    assert cause in text
     assert not await _due_present(wired, "iid-1")
     [logged] = [rec for rec in caplog.records if "its outcome cannot be stored" in rec.getMessage()]
     assert logged.exc_info is not None
-    assert "holds a number JSON cannot carry" in str(logged.exc_info[1])
+    assert cause in str(logged.exc_info[1])
 
 
 async def test_no_address_no_subject_drops_the_outcome(wired, monkeypatch, caplog):

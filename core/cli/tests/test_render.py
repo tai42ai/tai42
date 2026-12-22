@@ -6,6 +6,7 @@ The renderer treats every server string as untrusted — control characters
 
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
@@ -24,8 +25,36 @@ def test_strip_control_removes_escape_and_control_chars() -> None:
     assert cleaned == "a[31mred[0mb"
 
 
-def test_strip_control_keeps_the_named_characters() -> None:
-    assert render.strip_control("a\n\tb\r\x1b\u200bc", keep="\n\t") == "a\n\tbc"
+def test_strip_control_keeps_line_breaks_and_tabs() -> None:
+    assert render.strip_control("a\n\tb\r\x1b\u200bc") == "a\n\tbc"
+
+
+# A bell, a C1 character and a zero-width space: none is part of an ANSI sequence the stream itself would drop.
+_DIRTY = "one\x07\n\ttwo\x9b\u200b\r é"
+_CLEAN = "one\n\ttwo é"
+
+
+@pytest.mark.parametrize(("nl", "end"), [(True, "\n"), (False, "")])
+@pytest.mark.parametrize("err", [False, True])
+def test_write_text_strips_what_it_writes_to_either_stream(
+    capsys: pytest.CaptureFixture[str], err: bool, nl: bool, end: str
+) -> None:
+    render.write_text(_DIRTY, err=err, nl=nl)
+
+    written = f"{_CLEAN}{end}"
+    assert tuple(capsys.readouterr()) == (("", written) if err else (written, ""))
+
+
+def test_write_text_writes_to_the_file_it_is_given(capsys: pytest.CaptureFixture[str]) -> None:
+    file = io.StringIO()
+    render.write_text(_DIRTY, file=file)
+
+    assert file.getvalue() == f"{_CLEAN}\n"
+    assert tuple(capsys.readouterr()) == ("", "")
+
+
+def test_one_line_reads_each_whitespace_run_as_one_space() -> None:
+    assert render.one_line("a\n\tb  c") == "a b c"
 
 
 def test_render_json_is_parseable_and_escapes_controls() -> None:

@@ -59,9 +59,9 @@ class AgentTemplateStore:
         version, raw = await self._store.get_active_version_and_body(AGENT_TEMPLATE_DOCUMENT_KIND, name)
         return version, stored_template_body(raw)
 
-    async def list_newest(self) -> dict[str, tuple[int, AgentTemplateBody]]:
-        """Every template's newest version and body, keyed by name, in one read."""
-        raw = await self._store.list_newest_version_and_body(AGENT_TEMPLATE_DOCUMENT_KIND)
+    async def list_active(self) -> dict[str, tuple[int, AgentTemplateBody]]:
+        """Every template's active version and body, keyed by name, in one read."""
+        raw = await self._store.list_active_version_and_body(AGENT_TEMPLATE_DOCUMENT_KIND)
         return {name: (version, stored_template_body(body)) for name, (version, body) in raw.items()}
 
     async def ownership(self, name: str) -> AgentTemplateOwnership:

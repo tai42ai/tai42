@@ -2,10 +2,10 @@
 
 A key spans three homes, and every op here keeps them in step:
 
-- The api-key IDENTITY record (key hash → ``{user_id, description}`` plus its
+- The api-key IDENTITY record (key hash → ``{user_id, owner_user_id, description}`` plus its
   ``user_id`` → hash reverse lookup) is OWNED by the active identity provider plugin,
   reached ONLY through the ``ApiKeyIdentityProvider`` API (``provision``/``revoke``/
-  ``update_description``/``list_identities``) resolved by
+  ``update_description``/``has_identity``) resolved by
   :mod:`~tai42_skeleton.access_control.management` — this module never imports the
   plugin nor touches ``ac:key:*``.
 - The key's POLICY row (scopes, condition, ``policy_data`` with the key fingerprint and
@@ -37,7 +37,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.management import (
-    _has_identity_record,
+    ApiKeyState,
     _identity_provider,
     api_key_state,
     hold_principal_condition_files,
@@ -62,7 +62,7 @@ class _Unset(Enum):
     """Sentinel marking an ``edit_user_payload`` argument the caller did not supply.
 
     A partial edit leaves such a field at its stored value; only fields given an explicit value
-    (including ``None``/``{}``/``""``) are overwritten, so editing one field never silently
+    (including a ``None`` that clears it) are overwritten, so editing one field never silently
     clears another.
     """
 
@@ -74,6 +74,14 @@ _UNSET = _Unset.UNSET
 
 def _context_key(s: AccessControlSettings, user_id: str) -> str:
     return f"{s.context_prefix}{user_id}"
+
+
+def _orphaned_key_refusal(user_id: str) -> ValueError:
+    """The refusal of a write an orphaned key cannot take, naming its repairs."""
+    return ValueError(
+        f"user id {user_id!r} has an orphaned policy row (its identity record is gone); "
+        "re-import the access_control backup to re-mint it, or revoke it first"
+    )
 
 
 async def _refuse_unmintable_policy(
@@ -179,10 +187,7 @@ async def add_user_api_key(
     # adopts a stale policy.
     state = await api_key_state(user_id)
     if state == "orphaned":
-        raise ValueError(
-            f"user id {user_id!r} has an orphaned policy row (its identity record is gone); "
-            "re-import the access_control backup to re-mint it, or revoke it first"
-        )
+        raise _orphaned_key_refusal(user_id)
     if state in ("live", "account"):
         raise ValueError(
             f"user id {user_id!r} is already in use; to replace its key, revoke the key for "
@@ -238,21 +243,18 @@ async def _edit_principal_policy(
 
 async def edit_user_payload(
     user_id: str,
-    description: str | _Unset = _UNSET,
     scopes: list[str] | _Unset = _UNSET,
     policy_data: dict[str, Any] | _Unset | None = _UNSET,
     condition: TemplatedText | _Unset | None = _UNSET,
 ) -> dict[str, Any] | None:
-    """Partially update an existing key's description and policy in place (never rotates the key).
+    """Partially update an existing key's policy in place (never rotates the key).
 
     Only the arguments the caller actually supplies are written; an argument left at its ``_UNSET``
-    default preserves the stored value, so editing one field never clears another. A field supplied
-    as ``None``/``{}``/``""`` is written verbatim (an explicit clear).
+    default preserves the stored value, so editing one field never clears another. A supplied field
+    replaces the stored value: ``None`` clears ``policy_data`` or ``condition``, and ``{}`` clears
+    ``policy_data``; the server-owned claims in ``policy_data`` are always kept.
 
-    The edit SPLITS by field across the backends: ``description`` — whose single home
-    is the identity record — goes to the provider's ``update_description``; the policy
-    fields go to the PG store. The ``_UNSET`` partial-edit semantics are resolved at
-    this boundary, so neither the store nor the provider ever sees ``_UNSET``.
+    The ``_UNSET`` partial-edit semantics are resolved at this boundary, so the store never sees ``_UNSET``.
 
     Returns the committed policy body on success, or ``None`` if ``user_id`` is not
     provisioned (a falsy sentinel the route's 404 guard tests). Raises ``ValueError``
@@ -268,7 +270,6 @@ async def edit_user_payload(
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written, ahead of
     the empty-policy refusal.
     """
-    provider = _identity_provider()
     store = access_control_store()
 
     # Resolve _UNSET to the fields actually supplied; the store sees only those.
@@ -281,30 +282,32 @@ async def edit_user_payload(
         updates["condition"] = condition.model_dump() if condition is not None else None
 
     if await store.get_principal(user_id) is not None:
-        # Committed and invalidated before the description step, which can raise.
-        policy = await _edit_principal_policy(user_id, updates, condition)
-    else:
-        if isinstance(condition, TemplatedText):
-            await assert_templates_usable(condition_template_refs(condition), ValueError)
-        policy = await store.update_policy_fields(user_id, updates)
-        if policy is not None:
-            # The policy write is committed: invalidate before the description step, which can raise.
-            await policy_version.record_policy_change()
-    # No policy row → not provisioned. The description edit below is never attempted
-    # for a user with no policy (its single existence signal this surface can read).
-    if policy is None:
-        return None
-
-    # Description edit → the provider (its single home). Only a supplied description
-    # reaches the provider; ``update_description`` returning ``False`` for a user
-    # whose policy we just wrote means the row is orphaned (its identity record is
-    # gone), whose only home was that description, so raise loudly rather than silently.
-    if not isinstance(description, _Unset) and not await provider.update_description(user_id, description):
-        raise RuntimeError(
-            f"user id {user_id!r} has an orphaned policy row (its identity record is gone) while its policy "
-            "exists — cannot update the description; re-import the access_control backup to re-mint it, or revoke it"
-        )
+        return await _edit_principal_policy(user_id, updates, condition)
+    if isinstance(condition, TemplatedText):
+        await assert_templates_usable(condition_template_refs(condition), ValueError)
+    policy = await store.update_policy_fields(user_id, updates)
+    if policy is not None:
+        await policy_version.record_policy_change()
     return policy
+
+
+def refuse_undescribable(user_id: str, state: ApiKeyState) -> None:
+    """Raise ``ValueError`` when ``state``, ``user_id``'s own, is a policy row with no identity record to describe.
+
+    An orphaned key's refusal names its repairs; an id no key was minted on is no api key.
+    """
+    if state == "orphaned":
+        raise _orphaned_key_refusal(user_id)
+    if state == "account":
+        raise ValueError(
+            f"user id {user_id!r} is not an api key: no key was minted on it, so it has no key description to edit; "
+            "a principal's display name is changed through the principals door"
+        )
+
+
+async def write_key_description(user_id: str, description: str) -> bool:
+    """Write a key's ``description`` to its identity record; ``False``, nothing written, when it has none."""
+    return await _identity_provider().update_description(user_id, description)
 
 
 async def remint_orphaned_api_key(user_id: str, description: str) -> str:
@@ -387,7 +390,7 @@ async def revoke_api_key(user_id: str) -> bool:
     provider = _identity_provider()
     store = access_control_store()
 
-    if await _has_identity_record(provider, user_id):
+    if await provider.has_identity(user_id):
         await _clear_policy_records(user_id)
         # A concurrent revoke that won the race reached the same outcome, so still report True.
         await provider.revoke(user_id)

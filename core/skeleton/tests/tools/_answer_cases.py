@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, NamedTuple
 
 import httpx
@@ -22,6 +23,7 @@ BLOCK: ImageContent = IMAGE.to_image_content()
 FAILED = CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True)
 RATE_LIMITED = "429 of the upstream"
 TIMED_OUT = "the upstream did not answer"
+NO_FILE = "no-such-directory/picture.png"
 
 
 class Opaque:
@@ -70,9 +72,23 @@ class Named(BaseModel):
     count: int = Field(alias="theCount")
 
 
+class Spelled(bytes, Enum):
+    """An enum of text bytes."""
+
+    HI = b"hi"
+
+
 async def _counting() -> AsyncIterator[int]:
     yield 1
     yield 2
+
+
+def _yielding(*items: Any) -> Iterator[Any]:
+    """A generator of ``items``, raising the one that is an error."""
+    for item in items:
+        if isinstance(item, Exception):
+            raise item
+        yield item
 
 
 def _holding_itself(container: Any) -> Any:
@@ -139,8 +155,8 @@ CASES: dict[str, Callable[[], Any]] = {
     "list_holding_itself": lambda: _holding_itself([]),
     "mapping_holding_itself": lambda: _holding_itself({}),
     "cycle_below": _cycle_below,
-    "deep_254": lambda: nested(254),
-    "deep_255": lambda: nested(255),
+    "deep_251": lambda: nested(251),
+    "deep_252": lambda: nested(252),
     "image": lambda: IMAGE,
     "image_in_a_mapping": lambda: {"img": IMAGE},
     "image_beside_a_mapping": lambda: [IMAGE, {"img": IMAGE}],
@@ -154,6 +170,11 @@ CASES: dict[str, Callable[[], Any]] = {
     "surrogate": lambda: {"k": "a\ud83d"},
     "generator": lambda: (number for number in (1, 2)),
     "async_generator": _counting,
+    "generators_inside": lambda: {"a": _yielding(b"hi", 2), "b": [_yielding(1, 2)]},
+    "generator_raising_a_value_error": lambda: {"a": _yielding(1, ValueError("own"))},
+    "generator_raising_a_key_error": lambda: {"a": _yielding(1, KeyError("own"))},
+    "generator_raising_a_door_error": lambda: {"a": _yielding(1, MissingDoorContextError("a write"))},
+    "image_with_no_file": lambda: {"img": Image(path=NO_FILE)},
     "image_generator": lambda: (item for item in (IMAGE, "t")),
     "failed": lambda: FAILED,
     "run_end": lambda: RunEnd(run_delivery_id="rd-1", result={"k": "v"}),
@@ -168,11 +189,12 @@ CASES: dict[str, Callable[[], Any]] = {
     "secret_image": lambda: {"s": SecretValue(IMAGE)},
     "secret_plain": lambda: {"s": SecretValue("plain")},
     "secret_cycle": lambda: {"s": SecretValue(_holding_itself([]))},
-    "secret_deep": lambda: {"s": SecretValue(nested(254))},
+    "secret_deep": lambda: {"s": SecretValue(nested(251))},
     "bytes_in_a_model_in_a_secret": lambda: {"s": SecretValue(Raw(raw=b"\xff"))},
     "door_error": lambda: _raise(MissingDoorContextError("a write")),
     "cycle_in_a_model": lambda: {"m": Shot(img=_holding_itself({}))},
     "deep_in_a_model": lambda: {"m": Shot(img=nested(300))},
     "deep_across_a_model": lambda: _around_a_model(100),
-    "deep_254_across_a_model": lambda: _around_a_model(53),
+    "deep_251_across_a_model": lambda: _around_a_model(50),
+    "deep_252_across_a_model": lambda: _around_a_model(51),
 }

@@ -30,6 +30,9 @@ dependencies = [
     # Leaf helpers: settings machinery, the curl client, the jq compiler, and the
     # llm/embedding factories the extra-gated modules wire to.
     "tai42-kit>=36.0,<37",
+    # The batch extension reads a tool's own parameters, without the injected ones, as
+    # the server presents them.
+    "fastmcp>=3.4.7,<4",
     # Composed callables for the transformer extensions (batch, chain) present a
     # real, concrete signature via makefun.create_function.
     "makefun>=1.15",

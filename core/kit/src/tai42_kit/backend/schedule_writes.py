@@ -1,7 +1,8 @@
-"""What every schedule write door shares: the cadence check, the stored job kwargs and the stored ownership.
+"""What every schedule write door shares: its checks, the stored job kwargs and the stored ownership.
 
-Each door that writes a schedule (the schedule branch tool, update, and the import the platform's
-restore enters) checks the cadence against the backend's
+Each door that writes a schedule (the schedule branch tool, the write of a schedule at a session or
+an agent, update, and the import the platform's restore enters) checks what it writes, a name and a
+cadence, against the backend's
 :class:`~tai42_contract.backend.schedule_store.ScheduleWriter` before it writes; the writer stores
 the record's target and the schedule door's signal inside the job kwargs it fires with, and the
 record's ownership fields beside them, which every backend reads back through
@@ -12,10 +13,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
+from tai42_contract.backend.errors import UnsupportedScheduleError
 from tai42_contract.backend.schedule_store import ScheduleStore, ScheduleWriter, StoredSchedule
 from tai42_contract.backend.scheduling import (
     SCHEDULE_KIND,
@@ -24,6 +27,7 @@ from tai42_contract.backend.scheduling import (
     OwnedSchedule,
     ScheduleOwnership,
     ScheduleRecord,
+    posix_to_utc_iso,
 )
 
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
@@ -35,12 +39,47 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 
+def check_name_supported(writer: ScheduleWriter, name: str, label: str) -> None:
+    """Raise ``UnsupportedScheduleError`` when ``writer`` cannot hold the name ``name``; ``label`` names the backend."""
+    try:
+        writer.check_name(name)
+    except ValueError as exc:
+        raise UnsupportedScheduleError(f"the {label} backend cannot hold a schedule named {name!r}: {exc}") from exc
+
+
 def check_cadence_supported(writer: ScheduleWriter, cadence: IntervalCadence | CrontabCadence, label: str) -> None:
-    """Raise ``ValueError`` when ``writer``'s scheduler cannot fire ``cadence``; ``label`` names the backend."""
+    """Raise ``UnsupportedScheduleError`` when ``writer`` cannot fire ``cadence``; ``label`` names the backend.
+
+    An interval whose first run is after the year 9999 is refused on every backend: no read can show it as a date.
+    """
+    if isinstance(cadence, IntervalCadence) and not _is_date(datetime.now(UTC).timestamp() + cadence.every):
+        raise UnsupportedScheduleError(
+            f"an interval's first run is in the year 9999 at the latest; got an interval of {cadence.every!r} seconds"
+        )
     try:
         writer.check_cadence(cadence)
     except ValueError as exc:
-        raise ValueError(f"the {label} backend cannot fire this cadence: {exc}") from exc
+        raise UnsupportedScheduleError(f"the {label} backend cannot fire this cadence: {exc}") from exc
+
+
+def check_next_run_supported(next_run_at_ts: float) -> None:
+    """Raise ``UnsupportedScheduleError`` for a next run outside the years 1970 to 9999.
+
+    No read can show a later one as a date, and the schedulers look for due runs from 1970 on.
+    """
+    if next_run_at_ts < 0 or not _is_date(next_run_at_ts):
+        raise UnsupportedScheduleError(
+            f"a schedule's next run is a POSIX timestamp in seconds, in the years 1970 to 9999; got {next_run_at_ts!r}"
+        )
+
+
+def _is_date(ts: float) -> bool:
+    """Whether the reads of a schedule can show ``ts`` as a date."""
+    try:
+        posix_to_utc_iso(ts)
+    except (ValueError, OverflowError, OSError):
+        return False
+    return True
 
 
 def fired_kwargs(record: ScheduleRecord, tool_name_arg: str) -> dict[str, Any]:

@@ -148,8 +148,11 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
     Returns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.
     A reserved ``@``-prefixed name is a loud 400. The profile's DECLARED env is run through the shared
     boundary validator (``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a
-    key the deployment sets to a value other than its stored one, or leaving a manifest ``!ENV`` marker
-    dangling is refused at save time, naming the key.
+    key the deployment sets to a value other than its stored one, holding a value its settings group
+    refuses, or leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key, or the
+    group where it refuses its settings as a whole. What is already stored is not held against the profile:
+    a group that cannot be read under the env stored now refuses only what it names of the settings the
+    profile changes.
     """
     if name.startswith(RESERVED_PROFILE_PREFIX):
         raise BadRequestError(
@@ -158,9 +161,9 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
         )
     require_versioned_store()
     body = SettingsProfileBody(description=description, env=env, secret_keys=secret_keys)
-    # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets,
-    # or leaves a dangling !ENV marker BEFORE it is persisted — the same replace-semantics validation the apply pipeline
-    # runs, so an unappliable profile is never committed.
+    # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets, holds a
+    # value its settings group refuses, or leaves a dangling !ENV marker BEFORE it is persisted — the same
+    # replace-semantics validation the apply pipeline runs, judged against the env stored now.
     with translate_config_invariants(BadRequestError):
         try:
             service = ConfigService.from_app()
@@ -347,8 +350,9 @@ async def _save_previous_version(stored_env: dict[str, str]) -> None:
     the deployment sets later is refused on ``@previous`` as on any profile. The snapshot has
     the shape of every other profile: ``env`` is the band's rows without the secret-marks
     variable, ``secret_keys`` the band's own stored marks, so applying it (:func:`_profile_env`)
-    writes the band back exactly. Never carries env VALUES onto any report — this is a store
-    write, not a response.
+    writes the band back exactly; that apply does not judge the values, so one its settings group
+    refuses is restored too, except one of the settings the validation itself reads. Never
+    carries env VALUES onto any report — this is a store write, not a response.
     """
     store = _profile_store()
     body = SettingsProfileBody(
@@ -402,9 +406,12 @@ async def apply_profile(name: str) -> Any:
     ``fanout`` says what the reload broadcast reached. ``fresh`` is the per-kind new ready lives
     observed since the pre-apply snapshot, capacity evidence never claimed as any target's
     successor. ``refused`` is ``[]``:
-    a refusal (X-band key, a key the deployment sets, dangling ``!ENV``, a bus-reaching key no
-    recycle can carry) aborts upfront with a loud 400 naming the key, before anything is snapshotted, built,
-    or persisted. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
+    a refusal (X-band key, a key the deployment sets, a value its settings group refuses, dangling
+    ``!ENV``, a bus-reaching key no recycle can carry) aborts upfront with a loud 400 naming the key, or
+    the group where it refuses its settings as a whole, before anything is snapshotted, built, or
+    persisted. ``@previous`` is applied without that check of values: it puts back an env that stood
+    before. A bad value of the few settings the server reads to check a write at all, the worker
+    bus's among them, still refuses it. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
     after the roll — when it converged, only the workers whose reload failed at their epoch
     build: the stored config did not build on them and a restart may fail the same way, so the
     roll leaves them running and lists them. ``span_release_error`` is ``null`` when the write
@@ -440,7 +447,9 @@ async def apply_profile(name: str) -> Any:
     with translate_config_invariants(BadRequestError):
         try:
             outcome = await ConfigService.from_app().apply_replace_env(
-                _profile_env(body), save_previous=_save_previous_version
+                _profile_env(body),
+                save_previous=_save_previous_version,
+                judge_setting_values=name != PREVIOUS_PROFILE_NAME,
             )
         except ValueError as exc:
             raise BadRequestError(str(exc)) from exc

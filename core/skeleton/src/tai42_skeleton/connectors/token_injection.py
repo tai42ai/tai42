@@ -535,19 +535,12 @@ def _insufficient_scope(config: TaiMCPConfig, auth: ManagedAuth, scopes: list[st
     )
 
 
-async def _close_session(mcp_client: FastMCPClient, dump: dict, ended_by: BaseException | None, what: str) -> None:
-    """Close the pooled session keyed by ``dump``; a failing close is logged and never replaces the outcome.
-
-    Closing a session that an HTTP refusal ended re-raises that refusal: it is logged at INFO, any
-    other close failure at WARNING.
-    """
+async def _close_session(mcp_client: FastMCPClient, dump: dict, what: str) -> None:
+    """Close the pooled session keyed by ``dump``; a failing close is logged and never replaces the outcome."""
     try:
         await mcp_client.close(config=dump)
-    except Exception as exc:
-        if exc is ended_by:
-            logger.info("closed the pooled MCP session %s; it had ended with HTTP %s", what, mcp_http_status(exc))
-        else:
-            logger.warning("failed to close the pooled MCP session %s", what, exc_info=True)
+    except Exception:
+        logger.warning("failed to close the pooled MCP session %s", what, exc_info=True)
 
 
 async def _on_scope_challenge(
@@ -563,7 +556,7 @@ async def _on_scope_challenge(
     No refresh and no second request (a refresh cannot widen a grant). A store error while noting is
     logged at ERROR and does not change the call's answer.
     """
-    await _close_session(mcp_client, dump, exc, f"of {config.title!r} that carried a scope challenge")
+    await _close_session(mcp_client, dump, f"of {config.title!r} that carried a scope challenge")
     if scopes:
         try:
             await note_scopes_wanted(auth.connection_id, scopes)
@@ -666,7 +659,7 @@ async def with_managed_auth(
         # travels in ``_meta``, the key is unchanged, and closing it would evict the live session.
         superseded = prepare_managed_request(config, auth, transport)[0].model_dump()
         if superseded != prepare_managed_request(config, refreshed, transport)[0].model_dump():
-            await _close_session(mcp_client, superseded, outcome.cause, "superseded by a token rotation")
+            await _close_session(mcp_client, superseded, "superseded by a token rotation")
 
 
 async def call_with_auth(
@@ -694,13 +687,14 @@ async def call_with_auth(
     return await with_managed_auth(config, transport, mcp_client, _call, tool_name=tool_name, connection=connection)
 
 
-async def evict_pooled_sessions(config: TaiMCPConfig, mcp_client: FastMCPClient) -> None:
-    """Close every pooled MCP session of the entry ``config`` names, whoever's credential keyed it.
+async def evict_pooled_sessions(title: str, mcp_client: FastMCPClient) -> None:
+    """Close every pooled MCP session of the entry ``title``, whoever's credential keyed it.
 
     A managed entry serves every principal with their own credential, so the pool holds one session
     per caller; each is the entry's by its title. A probe passes on a throwaway off-pool client, so a
     dead pooled session survives it; closing them forces each caller's next dispatch to build a
-    fresh one. Nothing is resolved. A failed close raises once every session of the entry is dropped
-    and its close attempted; the reload op reports it.
+    fresh one. A session with a call running, or still connecting for one, closes when that call
+    ends. Nothing is resolved. A failed close raises once every session of the entry is dropped and
+    each idle one's close attempted; the reload or deregister op reports it.
     """
-    await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == config.title)
+    await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == title)

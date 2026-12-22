@@ -280,11 +280,20 @@ def backend_tools() -> SimpleNamespace:
 
 
 class _FakeSyncPipeline:
-    """Buffered reads over a :class:`FakeSyncRedis`, answered in order at ``execute``."""
+    """Buffered reads over a :class:`FakeSyncRedis`, answered in order at ``execute``.
+
+    A fake scheduler built over it writes its own store at once.
+    """
 
     def __init__(self, redis: FakeSyncRedis) -> None:
         self._redis = redis
         self._reads: list[tuple[str, str]] = []
+
+    def __enter__(self) -> _FakeSyncPipeline:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._reads.clear()
 
     def hget(self, key: str, field: str) -> _FakeSyncPipeline:
         self._reads.append((key, field))
@@ -366,7 +375,7 @@ def _make_stateful_scheduler(
     the create path does, so an export reads back what an import wrote. When
     ``zset`` is given, the create/cancel/change-time calls maintain it like the
     real scheduler maintains its scheduled-jobs zset. When ``enqueued`` is given,
-    ``enqueue_job`` appends each job it is handed to it.
+    ``run_by_hand`` appends each job it is handed to it.
     """
     times = zset if zset is not None else {}
     run_now = enqueued if enqueued is not None else []
@@ -407,7 +416,7 @@ def _make_stateful_scheduler(
                 raise ValueError("Job not in scheduled jobs queue")
             times[job.id] = date_time.timestamp()
 
-        def enqueue_job(self, job):
+        def run_by_hand(self, job):
             run_now.append(job)
 
     return FakeScheduler
@@ -424,11 +433,13 @@ def scheduler_factory(scheduler_cls: Callable[..., Any]) -> Callable[[Any], Any]
 
 def bind_stored_schedules(monkeypatch: pytest.MonkeyPatch, store: dict[str, FakeScheduledJob]) -> dict[str, float]:
     """Serve ``store`` through a stateful scheduler and a sync Redis sharing one scheduled-jobs zset; returns it."""
-    from tai42_backend_rq import schedule_store
+    from tai42_backend_rq import schedule_store, schedules
     from tai42_backend_rq.settings import rq_settings
 
     zset: dict[str, float] = dict.fromkeys(store, 1.0)
-    monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(store, zset)))
+    build_scheduler = scheduler_factory(_make_stateful_scheduler(store, zset))
+    for module in (schedule_store, schedules):
+        monkeypatch.setattr(module, "scheduler_for", build_scheduler)
     _patch_redis(monkeypatch, FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: zset}))
     return zset
 

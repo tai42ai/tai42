@@ -119,7 +119,7 @@ async def _validate_version_body(
         input_schema_error = _input_schema_authoring_error(body)
         if input_schema_error is not None:
             raise BadRequestError(input_schema_error)
-    write_validator_error = await _write_validator_error(body)
+    write_validator_error = await _write_validator_error(name, body)
     if write_validator_error is not None:
         raise BadRequestError(write_validator_error)
     await assert_blob_references_resolve(
@@ -341,7 +341,7 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     target_body = stored_preset_body(target.body)
     await assert_references_resolve(body_head_references(target_body))
     await _assert_body_binds(target_body, name=name)
-    write_validator_error = await _write_validator_error(target_body)
+    write_validator_error = await _write_validator_error(name, target_body)
     if write_validator_error is not None:
         raise BadRequestError(write_validator_error)
     await assert_blob_references_resolve(

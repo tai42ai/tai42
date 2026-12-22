@@ -137,7 +137,7 @@ def notify(
             help=(
                 "JSON object of per-send form data over --schema — ``values`` prefills properties and "
                 "``options`` supplies a per-send choice list per property, e.g. "
-                '\'{"values":{"name":"Ada"},"options":{"tier":[{"value":"gold"}]}}\'.'
+                '\'{"values":{"name":"Ada"},"options":{"name":[{"value":"Ada"},{"value":"Grace"}]}}\'.'
             ),
         ),
     ] = None,

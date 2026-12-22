@@ -19,8 +19,13 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.call_connection import declare_connection_argument
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
+from tai42_skeleton.tools.binding.handed_callable import handed_callable
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
-from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
+from tai42_skeleton.tools.binding.schema import (
+    _declares_own_output_schema,
+    _declaring_function,
+    _derive_output_schema,
+)
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
 from tai42_skeleton.tools.binding.surface import add_surface_tool
@@ -137,14 +142,15 @@ def combo_layers(
         # not the original tool, so a transformer->wrapper stack is
         # judged against the transformer's composed schema.
         prev_func = curr_func
+        handed = handed_callable(prev_func)
         # Author config is threaded (by keyword) only to a factory that
         # declares a settings schema (registration ties the schema to the
         # ``config`` parameter); a config-agnostic factory keeps its
         # three-argument signature.
         if extension_registry.config_schema(extension) is not None:
-            curr_func = extension_func(curr_func, curr_name, curr_desc, config=ext_config)
+            curr_func = extension_func(handed, curr_name, curr_desc, config=ext_config)
         else:
-            curr_func = extension_func(curr_func, curr_name, curr_desc)
+            curr_func = extension_func(handed, curr_name, curr_desc)
 
         if curr_func.__name__ == prepared.orig_name:
             raise ValueError(
@@ -152,7 +158,9 @@ def combo_layers(
                 "Extensions must return a new name to create a branch."
             )
 
-        _enforce_extension_schema(ext_name, kind, extension_func, prev_func, curr_func, prepared.orig_name)
+        # The extension may have written to the callable it was handed: the check reads one it never held.
+        received = handed_callable(prev_func)
+        _enforce_extension_schema(ext_name, kind, extension_func, received, curr_func, prepared.orig_name)
 
         stack_preserves_output = stack_preserves_output and kind.preserves_output_shape
         stack_pauses = stack_pauses or extension_registry.pauses(extension)
@@ -205,7 +213,9 @@ class _BranchBindingMixin(_ToolBindingBase):
         """
         is_obj = isinstance(func, Tool)
         orig_name = kwargs.pop("name", None) or (func.name if is_obj else func.__name__)
-        orig_desc = kwargs.pop("description", None) or (func.description if is_obj else inspect.getdoc(func))
+        orig_desc = kwargs.pop("description", None) or (
+            func.description if is_obj else inspect.getdoc(func) or inspect.getdoc(_declaring_function(func))
+        )
 
         # The base tool's declared OUTPUT schema, which a shape-preserving branch that declares
         # none of its own inherits. A preset advertises its own; any other base's is

@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from tai42_kit.clients.impl.redis import scan_iter
+from tai42_kit.clients.impl.redis import glob_escape, scan_iter
 from tai42_kit.conversations.pending_reply import seconds_until
 
 from tai42_channel_web.settings import web_settings
@@ -47,16 +47,6 @@ def _entry_throttle_key(client_bucket: str) -> str:
 
 def _code_id(raw_code: str) -> str:
     return hashlib.sha256(raw_code.encode()).hexdigest()
-
-
-def _glob_escape(segment: str) -> str:
-    """Backslash-escape the five Redis glob metacharacters so a SCAN ``MATCH`` treats the segment literally.
-
-    ``_clean_identity`` admits them, and an unescaped one would match a sibling identity's keys.
-    """
-    for ch in ("\\", "*", "?", "[", "]"):
-        segment = segment.replace(ch, "\\" + ch)
-    return segment
 
 
 def _entry_code_ttl(expires_at: datetime) -> int:
@@ -121,13 +111,13 @@ async def get_entry_code(identity: str, code_id: str) -> EntryCode | None:
 
 
 async def list_entry_codes(identity: str) -> list[EntryCode]:
-    """Every live code for a route.
+    """Every live code for a route, oldest first.
 
     SCAN over the identity prefix with the identity glob-escaped, so the ``MATCH`` cannot reach a sibling
     identity's keys; a code whose TTL lapsed between the SCAN and the GET is simply skipped.
     """
     prefix = f"channel:web:entry_code:{identity}:"
-    pattern = f"channel:web:entry_code:{_glob_escape(identity)}:*"
+    pattern = f"channel:web:entry_code:{glob_escape(identity)}:*"
     codes: list[EntryCode] = []
     async with _redis() as redis:
         async for key in scan_iter(redis, pattern):
@@ -136,7 +126,7 @@ async def list_entry_codes(identity: str) -> list[EntryCode]:
             if raw is None:
                 continue
             codes.append(_decode_entry_code(key_str[len(prefix) :], raw))
-    return codes
+    return sorted(codes, key=lambda code: (code.created_at, code.code_id))
 
 
 async def revoke_entry_code(identity: str, code_id: str) -> bool:

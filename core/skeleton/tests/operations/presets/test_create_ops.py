@@ -242,7 +242,7 @@ def test_create_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return ["weather rejects this", "second reason"]
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -260,7 +260,7 @@ def test_create_accepted_when_write_validator_passes(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return []
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -284,7 +284,7 @@ def test_create_write_validator_exception_propagates(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 raise RuntimeError("validator kaput")
 
             instance.app.presets.register_write_validator("weather", validator)

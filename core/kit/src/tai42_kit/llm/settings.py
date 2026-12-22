@@ -40,11 +40,14 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
 
     strategy: Literal["first", "last"] = Field(
         default="last",
-        description="Which messages trimming keeps: the most recent (last) or the earliest (first).",
+        description=(
+            "Which messages trimming keeps: the most recent (last), or the earliest (first) and the current turn, "
+            "which is the newest human message and all after it."
+        ),
     )
     max_tokens: int = Field(
         default=5000,
-        description="Token budget of the history sent to the model; older messages beyond it are dropped.",
+        description="Token budget of the history sent to the model; the strategy says which messages beyond it go.",
     )
     include_system: bool = Field(
         default=True,
@@ -55,7 +58,10 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     )
     allow_partial: bool = Field(
         default=False,
-        description="Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages.",
+        description=(
+            "Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages. "
+            "A message is never cut to none of its text."
+        ),
     )
     end_on: str | Sequence[str] | None = Field(
         default=None,
@@ -66,9 +72,16 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     start_on: str | Sequence[str] | None = Field(
         default=None,
         description=(
-            'Message type or types the kept history must start on, for example "human"; empty sets no constraint.'
+            'Message type or types the kept history must start on, for example "human"; empty sets no constraint. '
+            "Only with the strategy last."
         ),
     )
+
+    @model_validator(mode="after")
+    def _start_on_needs_the_last_strategy(self) -> Self:
+        if self.start_on and self.strategy == "first":
+            raise ValueError("TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last")
+        return self
 
 
 class ContextOverflowSettings(TaiBaseSettings):

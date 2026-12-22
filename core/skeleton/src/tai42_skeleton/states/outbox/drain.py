@@ -179,7 +179,7 @@ def _held_save(row: OutboxRow, state: str, held_by: int) -> HeldPendingSave:
     return HeldPendingSave(
         save_id=str(row.id),
         held_by=str(held_by),
-        subjects=[s.canonical for s in row.subjects if s.state == state],
+        subjects=[subject for written, subject in row.written_subjects() if written == state],
     )
 
 

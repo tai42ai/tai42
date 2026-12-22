@@ -7,10 +7,12 @@ import pytest
 from pydantic import ValidationError
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_kit.clients.testing import client_ctx_yielding
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 _BINDING = {"verifier": "shared_secret", "config": {"header": "X-Token", "secret_env": "WH_SECRET"}}
 
@@ -85,3 +87,12 @@ async def test_redis_reads_reject_wrong_shape_binding(fake_redis, monkeypatch) -
         await manager.get_topic_verifier("events")
     with pytest.raises(ValidationError):
         await manager.all_topic_verifiers()
+
+
+async def test_a_binding_the_store_cannot_read_back_is_refused_and_the_one_standing_stays(manager) -> None:
+    await manager.set_topic_verifier("events", _BINDING)
+    with pytest.raises(
+        UnstorableJsonError, match=r"^the webhook verifier of topic 'events' cannot be stored and read back: "
+    ):
+        await manager.set_topic_verifier("events", {"verifier": "github", "config": {"x": nested_lists(230)}})
+    assert await manager.all_topic_verifiers() == {"events": TopicVerifierBinding.model_validate(_BINDING)}

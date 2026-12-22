@@ -24,10 +24,9 @@ def prometheus_metrics(func, name, description):
         start_time = time.time()
         success = True
         try:
-            if inspect.iscoroutinefunction(func):
-                result = await func(*args, **kwargs)
-            else:
-                result = func(*args, **kwargs)
+            result = func(*args, **kwargs)
+            if inspect.isawaitable(result):
+                result = await result
         except Exception:
             success = False
             raise

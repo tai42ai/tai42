@@ -20,7 +20,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import SubjectCandidates
 
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from . import events, records, scripts, serde, ttl
 from .address import AskAddress
@@ -143,15 +143,15 @@ class _StoreWrites(_StoreWritesBase):
         A park for a run that was taken down (its ``run_killed_key`` mark stands) is refused
         with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, a session's ask whose
         withdrawn mark stands (``withdrawn_key``) with :class:`AskWithdrawnError`, a request
-        holding a non-finite float, which JSON cannot carry, with
-        :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`: nothing of it is
-        written then, and the open slot it reserved is released.
+        whose JSON the store cannot hold and read back (a non-finite float in it, or a value nested
+        too deep) with :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`: nothing of it
+        is written then, and the open slot it reserved is released.
         """
         try:
             state_mapping = self._build_state_mapping(
                 request, continuation_fingerprint, thread_id, to, delivery, run_delivery_id
             )
-        except NonFiniteNumberError:
+        except UnstorableJsonError:
             await self._release_reserved_slot(r, request, to, open_member_reserved)
             raise
         if run_delivery_id is not None and await r.exists(self.run_killed_key(run_delivery_id)):

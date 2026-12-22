@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli
+from .remote_harness import DOWNLOAD_BODIES, data_response, error_response, run_cli
 
 
 def test_traces_get_full_trace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,6 +48,13 @@ def test_traces_get_export_downloads_raw(monkeypatch: pytest.MonkeyPatch) -> Non
     result = run_cli(monkeypatch, handler, ["traces", "get", "trace_abc", "--export"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == {"traceId": "trace_abc"}
+
+
+@pytest.mark.parametrize("body", DOWNLOAD_BODIES.values(), ids=DOWNLOAD_BODIES)
+def test_traces_get_export_writes_the_bytes_the_server_sent(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
+    result = run_cli(monkeypatch, lambda r: httpx.Response(200, content=body), ["traces", "get", "t1", "--export"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == body
 
 
 def test_traces_value_reads_one_resolved_field(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -233,6 +233,9 @@ class _FakePipeline:
     async def get(self, key):
         return await self._fake.get(key)
 
+    async def hgetall(self, key):
+        return await self._fake.hgetall(key)
+
     # -- queued writes (after MULTI) -----------------------------------------
 
     def set(self, key, value) -> _FakePipeline:
@@ -340,6 +343,8 @@ _PRINCIPAL_SELECT = (
     "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals"
 )
 
+# The statement a guarded mutation of a principal takes the principal guard's lock with.
+GUARD_LOCK_SQL = "SELECT pg_advisory_xact_lock(%s)"
 # The statements an owner's write issues, in the store's own words: a share of the principal
 # guard's lock, the named records' lock, and the read of the owners' standing.
 SHARE_LOCK_SQL = "SELECT pg_advisory_xact_lock_shared(%s)"
@@ -380,9 +385,11 @@ class _PgTxn:
             copy.deepcopy(self._pg.routes),
             copy.deepcopy(self._pg.principals),
         )
+        self._pg.open_transactions += 1
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
+        self._pg.open_transactions -= 1
         if exc_type is not None and self._snapshot is not None:
             self._pg.policies, self._pg.routes, self._pg.principals = self._snapshot
         return False
@@ -478,25 +485,31 @@ class _PgCursor:
                     p["condition"] = _unwrap(condition)
                     self.rowcount = 1
         elif norm.startswith("SELECT url, scope_id FROM access_control_routes"):
+            matched = pg.routes
             if "<>" in norm:
                 (public,) = params
-                self._all = [(r["url"], r["scope_id"]) for r in pg.routes if r["scope_id"] != public]
-            else:
-                self._all = [(r["url"], r["scope_id"]) for r in sorted(pg.routes, key=lambda r: r["url"])]
+                matched = [r for r in matched if r["scope_id"] != public]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["url"], r["scope_id"]) for r in matched]
         elif norm.startswith("SELECT url FROM access_control_routes WHERE scope_id"):
             (scope_id,) = params
             # Emulate the real query's ORDER BY faithfully: sort only when the SQL
             # asks for it, so a dropped ORDER BY surfaces instead of being masked.
             matched = [r for r in pg.routes if r["scope_id"] == scope_id]
-            if "ORDER BY url" in norm:
+            if norm.endswith("ORDER BY url"):
                 matched = sorted(matched, key=lambda r: r["url"])
             self._all = [(r["url"],) for r in matched]
         elif norm.startswith("SELECT url, pattern FROM access_control_routes"):
-            self._all = [
-                (r["url"], r["pattern"]) for r in sorted(pg.routes, key=lambda r: r["url"]) if r["pattern"] is not None
-            ]
+            matched = [r for r in pg.routes if r["pattern"] is not None]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["url"], r["pattern"]) for r in matched]
         elif norm.startswith("SELECT pattern, url FROM access_control_routes"):
-            self._all = [(r["pattern"], r["url"]) for r in pg.routes if r["pattern"] is not None]
+            matched = [r for r in pg.routes if r["pattern"] is not None]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["pattern"], r["url"]) for r in matched]
         elif norm.startswith("SELECT scope_id FROM access_control_routes WHERE url"):
             (url,) = params
             row = next((r for r in pg.routes if r["url"] == url), None)
@@ -669,6 +682,7 @@ class FakeAccessControlPg:
         self.routes: list[dict] = []
         self.principals: list[dict] = []
         self.executed: list[str] = []
+        self.open_transactions = 0
         self.fault: tuple[str, Exception] | None = None
         self._policy_seq = 0
         self._route_seq = 0
@@ -873,6 +887,9 @@ class SpyApiKeyProvider(ApiKeyIdentityProvider):
             return False
         self.identities[user_id] = description
         return True
+
+    async def has_identity(self, user_id: str) -> bool:
+        return user_id in self.identities
 
     async def list_identities(self) -> list[tuple[str, str]]:
         return list(self.identities.items())

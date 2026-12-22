@@ -72,17 +72,17 @@ def _decoded(mapping: dict[Any, Any]) -> dict[str, str]:
 
 
 async def _worker_names(r: Any, settings: RqSettings) -> list[str]:
-    """Every registered worker's bare name (RQ's registry set stores ``rq:worker:<name>`` keys)."""
+    """Every registered worker's bare name, sorted (RQ's registry set stores ``rq:worker:<name>`` keys)."""
     members = await r.smembers(settings.rq_workers_key)
     prefix = settings.rq_worker_key("")
-    return [_text(m).removeprefix(prefix) for m in members]
+    return sorted(_text(m).removeprefix(prefix) for m in members)
 
 
 async def _queue_names(r: Any, settings: RqSettings) -> list[str]:
-    """Every registered queue's bare name (RQ's registry set stores ``rq:queue:<name>`` keys)."""
+    """Every registered queue's bare name, sorted (RQ's registry set stores ``rq:queue:<name>`` keys)."""
     members = await r.smembers(settings.rq_queues_key)
     prefix = settings.rq_queue_key("")
-    return [_text(m).removeprefix(prefix) for m in members]
+    return sorted(_text(m).removeprefix(prefix) for m in members)
 
 
 async def _workers(r: Any, settings: RqSettings, worker_name: str | None) -> list[str]:

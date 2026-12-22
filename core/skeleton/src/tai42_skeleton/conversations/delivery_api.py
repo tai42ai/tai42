@@ -43,9 +43,9 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
             "(failed write returned %d)",
             record.message_id,
             record.route_name,
-            failed,
+            failed.code,
         )
-        return failed != -1
+        return failed.code != -1
 
     # ``exclude_none`` omits the ``answer`` field entirely for a silent outcome and for an error
     # owed no line, so the callback body is ``{message_id, thread_id, status}`` with no answer key.
@@ -62,14 +62,7 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
             record.callback_url, body, signature, settings.delivery_callback_timeout_seconds
         )
         if status is not None and 200 <= status < 300:
-            delivered = await store.mark_delivered(record.message_id, [], attempt, time.time(), token)
-            if delivered != 1:
-                logger.warning(
-                    "conversations: api callback for record %s succeeded but the delivered write returned %d; "
-                    "the record's outcome stands as another writer left it",
-                    record.message_id,
-                    delivered,
-                )
+            await _record_callback_delivered(store, record, attempt, token)
             return True
         if attempt >= settings.delivery_max_attempts:
             failed = await store.mark_failed(record.message_id, attempt, time.time(), token, sends=[])
@@ -80,7 +73,7 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
                 record.callback_url,
                 attempt,
                 status,
-                failed,
+                failed.code,
             )
             return True
         backoff = _pkg._backoff_seconds(settings, attempt)
@@ -106,13 +99,38 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
         await asyncio.sleep(backoff)
 
 
+async def _record_callback_delivered(
+    store: ConversationRecordStore, record: ConversationRecord, attempt: int, token: str
+) -> None:
+    """Mark a record whose callback succeeded on ``attempt`` delivered; a write that changed nothing is one WARNING."""
+    delivered = await store.mark_delivered(record.message_id, [], attempt, time.time(), token)
+    if delivered == -1:
+        logger.warning(
+            "conversations: api record %s is gone, its thread was forgotten; its callback had succeeded",
+            record.message_id,
+        )
+    elif delivered != 1:
+        logger.warning(
+            "conversations: api callback for record %s succeeded but the delivered write returned %d; "
+            "the record's outcome stands as another writer left it",
+            record.message_id,
+            delivered,
+        )
+
+
 async def _turn_readable(store: ConversationRecordStore, record: ConversationRecord, token: str) -> bool:
     """Mark a poll-only record delivered; ``False`` where it is gone."""
     # A poll-only api route declares no callback: its answer is served by the poll door
     # (GET /api/conversations/{route}/messages/{message_id}), so delivery is terminal the
     # moment the outcome is written — nothing is POSTed and no send attempt is spent.
     delivered = await store.mark_delivered(record.message_id, [], record.attempts, time.time(), token)
-    if delivered != 1:
+    if delivered == -1:
+        logger.warning(
+            "conversations: api record %s is gone, its thread was forgotten; it is poll-only and its answer was "
+            "not turned readable",
+            record.message_id,
+        )
+    elif delivered != 1:
         logger.warning(
             "conversations: api record %s is poll-only; the delivered write returned %d; the record's "
             "outcome stands as another writer left it",

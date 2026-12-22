@@ -194,11 +194,11 @@ async def _extract_create_api_key(request: Request) -> dict:
 async def _extract_edit_api_key(request: Request) -> dict:
     # A PATCH-style partial edit: only the fields actually PRESENT in the body are
     # collected, so an absent field is preserved by the operation at its stored value
-    # (distinct from an explicit ``null``/``{}``/``""`` that clears an optional gate).
+    # (distinct from an explicit ``null`` that clears an optional gate).
     body = await read_json_object(request)
     updates: dict[str, Any] = {}
     if "description" in body:
-        updates["description"] = _require_str(body, "description")
+        updates["description"] = body["description"]
     if "scopes" in body:
         updates["scopes"] = _require_str_list(body, "scopes")
     if "policy_data" in body:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -125,21 +124,17 @@ async def test_answer_lost_race_is_409(wired, monkeypatch):
     assert resp.status_code == 409
 
 
-async def test_answer_deeply_nested_object_400_not_500(wired):
-    # The human door shares the callback door's serialization guard: a FORM answer
-    # that passes a permissive schema but blows the serializer must 400, not 500.
-    schema = {"type": "object"}  # permissive: validates any object in O(1)
-    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": schema})
+@pytest.mark.parametrize("levels", [230, 3000])
+async def test_an_answer_too_deep_to_store_is_refused_400_naming_why_and_nothing_is_recorded(wired, levels):
+    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": {"type": "object"}})
     await wired.store.add(wired.fake, req, idle_ttl=86400)
-    nested: dict = {}
-    cur = nested
-    for _ in range(3000):
-        cur["a"] = {}
-        cur = cur["a"]
-    body = json.dumps({"answer": nested}).encode()
+    body = b'{"answer":' + b'{"a":' * levels + b"1" + b"}" * levels + b"}"
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
     assert resp.status_code == 400
-    assert response_error(resp) == "answer payload could not be serialized"
+    assert response_error(resp).startswith("the answer of interaction 'p1' cannot be stored and read back: ")
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert (state.status, state.response) == ("pending", None)
 
 
 @pytest.mark.parametrize(("number", "shown"), [("NaN", "nan"), ("Infinity", "inf"), ("-Infinity", "-inf")])

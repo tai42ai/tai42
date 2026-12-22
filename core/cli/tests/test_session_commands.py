@@ -199,6 +199,11 @@ def test_fork_prints_the_new_session_s_id(monkeypatch: pytest.MonkeyPatch) -> No
     assert result.output.strip() == new_id
 
 
+def test_fork_strips_control_characters_from_the_id_it_prints(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, lambda r: data_response(_record(id="s\x07-1\x9b")), ["session", "fork", _ID])
+    assert (result.exit_code, result.stdout) == (0, "s-1\n")
+
+
 def test_input_reads_its_text_from_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 

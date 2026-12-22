@@ -115,3 +115,26 @@ def test_raising_call_counts_error_and_propagates(bind_fake_app):
     after = REGISTRY.get_sample_value(error_sample, labels) or 0.0
 
     assert after - before == 1.0
+
+
+def test_a_failure_of_an_awaitable_a_plain_tool_returns_counts_as_an_error(bind_fake_app):
+    bind_fake_app(FakeTools(tool_title=lambda func: "AwaitedTitle"))
+
+    async def answer() -> None:
+        raise ValueError("boom")
+
+    def tool():
+        return answer()
+
+    wrapped = prometheus_metrics(tool, "prom_awaited_tool", "desc")
+
+    settings = prometheus_settings()
+    labels = {"title": "AwaitedTitle", "name": "prom_awaited_tool", "runtime": settings.prometheus_runtime}
+    error_sample = f"{settings.prometheus_metrics_namespace}_tool_error_count_total"
+
+    before = REGISTRY.get_sample_value(error_sample, labels) or 0.0
+    with pytest.raises(ValueError, match="boom"):
+        asyncio.run(wrapped())
+    after = REGISTRY.get_sample_value(error_sample, labels) or 0.0
+
+    assert after - before == 1.0

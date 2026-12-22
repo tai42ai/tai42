@@ -24,6 +24,22 @@ def test_backup_export_streams_raw_document(monkeypatch: pytest.MonkeyPatch) -> 
     assert json.loads(result.output) == document
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param('{"sections": {"a": "é"}, "errors": {}}\n'.encode("utf-16"), id="not UTF-8"),
+        pytest.param(b'{"sections": {"a": "\\u001b[31m"}, "errors": {}}\n', id="an escaped ANSI sequence"),
+        pytest.param(b'{"sections": {},\n "errors": {}}', id="no final line break"),
+    ],
+)
+def test_backup_export_writes_the_bytes_the_server_sent(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
+    result = run_cli(
+        monkeypatch, lambda r: httpx.Response(200, content=body), ["backup", "export", "--section", "access_control"]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == body
+
+
 def test_backup_export_section_errors_reach_stderr_and_exit_nonzero(monkeypatch: pytest.MonkeyPatch) -> None:
     document = {
         "version": 1,
@@ -45,6 +61,36 @@ def test_backup_export_section_errors_reach_stderr_and_exit_nonzero(monkeypatch:
         "backup section 'templates' failed to export: Template 'logo.png' is not a text template: binary content"
         in result.stderr
     )
+
+
+def test_backup_export_keeps_a_section_errors_line_breaks_and_tabs_on_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = {"version": 1, "sections": {}, "errors": {"templates": "line one\n\tline two\x1b"}}
+    result = run_cli(
+        monkeypatch, lambda r: httpx.Response(200, json=document), ["backup", "export", "--section", "templates"]
+    )
+    assert (result.exit_code, result.stderr) == (
+        1,
+        "backup section 'templates' failed to export: line one\n\tline two\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("terminal", "end", "stdout_end"),
+    [(True, "", "\n"), (True, "\n", "\n"), (False, "", "")],
+    ids=["a terminal", "a terminal, the document's own line break", "redirected"],
+)
+def test_backup_export_starts_the_errors_on_their_own_line_of_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, terminal: bool, end: str, stdout_end: str
+) -> None:
+    body = '{"sections": {}, "errors": {"templates": "store down"}}'
+    monkeypatch.setattr("tai42_cli.commands.backup._stdout_is_terminal", lambda: terminal)
+    result = run_cli(
+        monkeypatch,
+        lambda r: httpx.Response(200, content=(body + end).encode()),
+        ["backup", "export", "--section", "templates"],
+    )
+    assert result.stdout == body + stdout_end
+    assert result.stderr == "backup section 'templates' failed to export: store down\n"
 
 
 def test_backup_export_error_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:

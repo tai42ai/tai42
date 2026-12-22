@@ -29,6 +29,8 @@ _F_TURN_HANDED = "turn_handed"
 # The first status the delivery-status event announces that the record landed in, written by that landing and kept
 # by every later one.
 _F_FIRST_ANNOUNCED = "first_announced_status"
+# The receipt each message of the record took, ``{provider id: "delivered" | "failed"}``; absent while none did.
+_F_RECEIPTS = "receipts"
 
 # Every record-mutating script takes the same key layout: KEYS[1]=record key, then one
 # key per DeliveryStatus (the per-status indexes), then the index the transition moves the
@@ -38,8 +40,8 @@ _F_FIRST_ANNOUNCED = "first_announced_status"
 # key it decides against whether the route still routes.
 _INDEXED_STATUSES = tuple(DeliveryStatus)
 _TARGET_INDEX_KEY = f"KEYS[{2 + len(_INDEXED_STATUSES)}]"
-# The per-status indexes a parked receipt's terminal names, addressed by the shared layout so a
-# script applying a parked receipt threads no extra key.
+# The per-status indexes the verdict of a record's receipts names, addressed by the shared layout so a
+# script that settles a record by it threads no extra key.
 _DELIVERED_INDEX_KEY = f"KEYS[{2 + _INDEXED_STATUSES.index(DeliveryStatus.DELIVERED)}]"
 _FAILED_INDEX_KEY = f"KEYS[{2 + _INDEXED_STATUSES.index(DeliveryStatus.FAILED)}]"
 _THREAD_INDEX_KEY = f"KEYS[{3 + len(_INDEXED_STATUSES)}]"
@@ -47,9 +49,6 @@ _ROUTE_THREADS_KEY = f"KEYS[{4 + len(_INDEXED_STATUSES)}]"
 _ROUTE_ROW_KEY = f"KEYS[{5 + len(_INDEXED_STATUSES)}]"
 _DELETE_THREAD_INDEX_KEY = f"KEYS[{2 + len(_INDEXED_STATUSES)}]"
 _DELETE_ROUTE_THREADS_KEY = f"KEYS[{3 + len(_INDEXED_STATUSES)}]"
-# A provider's receipt names its provider id's receipt flag behind the target index; a grace
-# confirmation names none.
-_RECEIPT_FLAG_KEY = f"KEYS[{3 + len(_INDEXED_STATUSES)}]"
 
 # A live record's index member outlives nothing; a terminal one expires with its row.
 _NO_EXPIRY_SCORE = "+inf"
@@ -118,6 +117,52 @@ local function forget_owned(rk, mid)
       redis.call('DEL', name)
     end
   end
+end
+"""
+
+
+# The record's outcome is the verdict of the receipts of the messages its ``sends`` names; a receipt of
+# any other message of the row (one sent by a worker that lost the delivery lease) is kept and decides
+# nothing. ``record_receipt`` keeps the first report of a message: 'recorded', 'same' (that report again)
+# or 'conflict' (a different one, which writes nothing). ``record_flagged`` takes onto the record the
+# report a message's receipt flag holds, where one stands. ``sent_ids`` lists the provider ids
+# ``sends_json`` names. ``receipt_verdict`` answers 'failed' where any of them is reported failed,
+# 'delivered' where there is at least one and each is reported delivered, else nil.
+_RECEIPTS_LIB = f"""
+local function record_receipts(rk)
+  local raw = redis.call('HGET', rk, '{_F_RECEIPTS}')
+  if not raw then return {{}} end
+  return cjson.decode(raw)
+end
+local function record_receipt(rk, pid, status)
+  local receipts = record_receipts(rk)
+  if receipts[pid] == status then return 'same' end
+  if receipts[pid] then return 'conflict' end
+  receipts[pid] = status
+  redis.call('HSET', rk, '{_F_RECEIPTS}', cjson.encode(receipts))
+  return 'recorded'
+end
+local function record_flagged(rk, flag_key, pid)
+  local status = redis.call('HGET', flag_key, 'status')
+  if status then record_receipt(rk, pid, status) end
+end
+local function sent_ids(sends_json)
+  local ids = {{}}
+  for _, sent in ipairs(cjson.decode(sends_json)) do
+    for _, pid in ipairs(sent['provider_message_ids']) do ids[#ids + 1] = pid end
+  end
+  return ids
+end
+local function receipt_verdict(rk, sends_json)
+  local receipts = record_receipts(rk)
+  local ids = sent_ids(sends_json)
+  local delivered = 0
+  for _, pid in ipairs(ids) do
+    if receipts[pid] == 'failed' then return 'failed' end
+    if receipts[pid] == 'delivered' then delivered = delivered + 1 end
+  end
+  if #ids > 0 and delivered == #ids then return 'delivered' end
+  return nil
 end
 """
 
@@ -461,29 +506,29 @@ end
 """
 
 
-# Move a record to ``provisional``, recording the parts sent with their ids and the grace deadline and
-# releasing the lease: 1 transitioned, 0 already terminal, -1 gone, -3 a foreign live lease.
-# A receipt that arrived during the send is staged on the record's ``pending_receipt`` field;
-# when it is set, this step applies it in the SAME script — straight to the parked terminal,
-# skipping ``provisional`` — and returns 2 (parked receipt was ``delivered``) or 3 (parked
-# receipt was ``failed``). ARGV = sends_json, attempts, grace_deadline, now, token,
-# message_id, index_score, ttl_ms, terminal_index_score.
+# Move a record to ``provisional``, recording the parts sent with their ids and the grace deadline
+# and releasing the lease: 1 transitioned, 0 already terminal, -1 gone, -3 a foreign live lease.
+# Where the receipts taken during the send already decide the record (``receipt_verdict``), this
+# step writes that terminal in the SAME script, skipping ``provisional``, and returns 2 (every
+# message reported ``delivered``) or 3 (one reported ``failed``). ARGV = sends_json, attempts,
+# grace_deadline, now, token, message_id, index_score, ttl_ms, terminal_index_score.
 _PROVISIONAL_LUA = f"""
 -- conversations:record:provisional
 {_OWNED_LIB}
+{_RECEIPTS_LIB}
 {_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
 if status == 'delivered' or status == 'failed' or status == 'shed' then return answer(0) end
 {_foreign_lease_guard("ARGV[4]", "ARGV[5]")}
-local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
-if parked and parked ~= '' then
-  redis.call('HSET', KEYS[1], 'delivery_status', parked, '{_F_SENDS}', ARGV[1],
-    'attempts', ARGV[2], 'updated_at', ARGV[4], 'claim', '', 'grace_deadline', '', 'pending_receipt', '')
+local verdict = receipt_verdict(KEYS[1], ARGV[1])
+if verdict then
+  redis.call('HSET', KEYS[1], 'delivery_status', verdict, '{_F_SENDS}', ARGV[1],
+    'attempts', ARGV[2], 'updated_at', ARGV[4], 'claim', '', 'grace_deadline', '')
   redis.call('PEXPIRE', KEYS[1], ARGV[8])
   refresh_refs(KEYS[1], ARGV[8])
   for i = 2, {1 + len(_INDEXED_STATUSES)} do redis.call('ZREM', KEYS[i], ARGV[6]) end
-  if parked == 'delivered' then
+  if verdict == 'delivered' then
     redis.call('ZADD', {_DELIVERED_INDEX_KEY}, ARGV[9], ARGV[6])
     return landed(2)
   end
@@ -517,59 +562,65 @@ refresh_refs(KEYS[1], ARGV[4])
 return landed(1)
 """
 
-# Terminal failed write from the send path (retries exhausted): 1 transitioned, 0 already
-# failed, -1 gone, -2 the send already completed (delivered/shed/provisional), -3 a foreign
-# live lease. A staged receipt is cleared in the same step and the write returns 2 when it
-# dropped a non-empty ``pending_receipt`` — first terminal wins, the send-side outcome stands.
-# Sets the retention TTL and records the parts already sent (``sends``, the ids of a partially
-# failed reply). ARGV = attempts, now, ttl_ms, token, message_id, index_score, sends_json.
+# Terminal failed write from the send path (retries exhausted): 1 transitioned, 0 already failed, -1
+# gone, -2 the send already completed (delivered/shed/provisional), -3 a foreign live lease. The
+# receipts the record took stay on it. Sets the retention TTL and records the parts already sent
+# (``sends``, the ids of a partially failed reply). The detail is ``receipt_failed`` where a message
+# ``sends`` names is reported failed by receipt. ARGV = attempts, now, ttl_ms, token, message_id,
+# index_score, sends_json.
+FAILED_BY_RECEIPT = "receipt_failed"
 _FAILED_LUA = f"""
 -- conversations:record:failed
 {_OWNED_LIB}
+{_RECEIPTS_LIB}
 {_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
 if status == 'delivered' or status == 'shed' or status == 'provisional' then return answer(-2) end
 if status == 'failed' then return answer(0) end
 {_foreign_lease_guard("ARGV[2]", "ARGV[4]")}
-local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
 redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'attempts', ARGV[1], '{_F_SENDS}', ARGV[7],
-  'updated_at', ARGV[2], 'claim', '', 'grace_deadline', '', 'pending_receipt', '')
+  'updated_at', ARGV[2], 'claim', '', 'grace_deadline', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 refresh_refs(KEYS[1], ARGV[3])
 {_reindex("ARGV[5]", "ARGV[6]")}
-if parked and parked ~= '' then return landed(2) end
+if receipt_verdict(KEYS[1], ARGV[7]) == 'failed' then return landed(1, '{FAILED_BY_RECEIPT}') end
 return landed(1)
 """
 
-# Ingest an out-of-band receipt: 1 transitioned (a ``provisional`` record settled), 2 parked
-# (the send is still in flight — the target is staged on ``pending_receipt`` and applied by the
-# completing ``provisional`` write), 0 idempotent (already in the target state, or re-parked to
-# the same target), -1 gone, -2 conflicting terminal (a real terminal, or a different target
-# already parked — first parked wins), -3 a state that never sent an answer. While the send is in
-# flight the reported id's receipt flag is kept for ``ttl_ms``, whatever the record's verdict: the
-# send that holds for that message may be resumed by another worker until the record leaves
-# ``pending_delivery``. KEYS = the shared layout's record, status indexes and target index, then the
-# receipt flag key (absent for a grace confirmation). ARGV = target_status, now, ttl_ms, message_id,
-# index_score.
+# Ingest an out-of-band receipt for one message of the record, or, with no provider id, the grace
+# confirmation of a ``provisional`` one: 1 transitioned (a ``provisional`` record settled: by a
+# message reported ``failed``, by the last one reported ``delivered``, or by the grace), 2 recorded
+# with the outcome not yet decided (the send is still in flight, or other messages are unreported),
+# 0 idempotent (already in the target state, or this report again), -1 gone, -2 a conflict (the
+# other terminal, or a different report of the same message: the first stands), -3 a state that
+# never sent an answer, or a grace confirmation of a record still being sent, 4 recorded for a
+# message a ``provisional`` record's ``sends`` does not name, which decides nothing. KEYS = the
+# shared layout's record, status indexes and target index. ARGV = target_status, now, ttl_ms,
+# message_id, index_score, provider_message_id ('' for a grace confirmation).
 _RECEIPT_LUA = f"""
 -- conversations:record:receipt
 {_OWNED_LIB}
+{_RECEIPTS_LIB}
 {_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
 local target = ARGV[1]
 if status == target then return answer(0) end
 if status == 'delivered' or status == 'failed' or status == 'shed' then return answer(-2) end
-if status == 'pending_delivery' then
-  if {_RECEIPT_FLAG_KEY} then redis.call('PEXPIRE', {_RECEIPT_FLAG_KEY}, ARGV[3]) end
-  local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
-  if parked == target then return answer(0) end
-  if parked and parked ~= '' then return answer(-2) end
-  redis.call('HSET', KEYS[1], 'pending_receipt', target)
-  return answer(2)
+local pid = ARGV[6]
+if status ~= 'provisional' and (status ~= 'pending_delivery' or pid == '') then return answer(-3) end
+if pid ~= '' then
+  local taken = record_receipt(KEYS[1], pid, target)
+  if taken == 'same' then return answer(0) end
+  if taken == 'conflict' then return answer(-2) end
+  if status == 'pending_delivery' then return answer(2) end
+  local sends = redis.call('HGET', KEYS[1], '{_F_SENDS}')
+  local counted = false
+  for _, sent_id in ipairs(sent_ids(sends)) do counted = counted or sent_id == pid end
+  if not counted then return answer(4) end
+  if receipt_verdict(KEYS[1], sends) ~= target then return answer(2) end
 end
-if status ~= 'provisional' then return answer(-3) end
 redis.call('HSET', KEYS[1], 'delivery_status', target, 'updated_at', ARGV[2],
   'claim', '', 'grace_deadline', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
@@ -578,17 +629,15 @@ refresh_refs(KEYS[1], ARGV[3])
 return landed(1)
 """
 
-# Move an unrecoverable sweep row to the terminal ``failed`` state. The sweep holds no
-# delivery lease, so the token/``attempts`` contract ``mark_failed`` guards on cannot serve a
-# corrupt row; this composes the same reusable fragments without calling ``_FAILED_LUA`` (which
-# refuses a ``provisional`` row). ``-1`` the row is gone (its hash is absent — not merely a
-# missing status field); ``0`` already ``failed``; ``-2`` already ``delivered``/``shed`` (moved
-# on since the index read, its writer answers for it); ``-3`` a DIFFERENT worker holds a live
-# delivery lease, so the row is left to the holder for this pass; otherwise (``pending_delivery``,
-# ``provisional``, ``accepted`` or an unreadable/missing status) HSET ``failed`` and reindex.
-# ``attempts`` is left untouched. A staged receipt on a corrupt row is cleared in the same step
-# and the write returns 2 when it dropped a non-empty ``pending_receipt`` — first terminal wins,
-# the sweep's outcome stands. ARGV = now, ttl_ms, message_id, index_score.
+# Move an unrecoverable sweep row to the terminal ``failed`` state. The sweep holds no delivery
+# lease, so the token/``attempts`` contract ``mark_failed`` guards on cannot serve a corrupt row;
+# this composes the same reusable fragments without calling ``_FAILED_LUA`` (which refuses a
+# ``provisional`` row). ``-1`` the row is gone (its hash is absent — not merely a missing status
+# field); ``0`` already ``failed``; ``-2`` already ``delivered``/``shed`` (moved on since the index
+# read, its writer answers for it); ``-3`` a DIFFERENT worker holds a live delivery lease, so the
+# row is left to the holder for this pass; otherwise (``pending_delivery``, ``provisional``,
+# ``accepted`` or an unreadable/missing status) HSET ``failed`` and reindex. ``attempts`` and the
+# receipts the record took are left untouched. ARGV = now, ttl_ms, message_id, index_score.
 _UNREADABLE_LUA = f"""
 -- conversations:record:unreadable
 {_OWNED_LIB}
@@ -598,13 +647,11 @@ local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if status == 'failed' then return answer(0) end
 if status == 'delivered' or status == 'shed' then return answer(-2) end
 {_foreign_lease_guard("ARGV[1]", "''")}
-local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
 redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'claim', '', 'grace_deadline', '',
-  'updated_at', ARGV[1], 'pending_receipt', '')
+  'updated_at', ARGV[1])
 redis.call('PEXPIRE', KEYS[1], ARGV[2])
 refresh_refs(KEYS[1], ARGV[2])
 {_reindex("ARGV[3]", "ARGV[4]")}
-if parked and parked ~= '' then return landed(2) end
 return landed(1)
 """
 

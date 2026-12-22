@@ -1,4 +1,6 @@
-"""The celery beat's scheduler: RedBeat's, reporting each tick of the beat loop as this process's progress.
+"""The celery beat's scheduler, reporting each tick of the beat loop as this process's progress.
+
+When an entry fires is its base's (:mod:`~tai42_backend_celery.core.entry_firing`).
 
 celery's beat service sleeps for the interval each ``tick`` returns, then ticks again, so that
 interval is the promise for the next tick. RedBeat's ``tick`` extends its Redis lock first, so a
@@ -25,9 +27,10 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from celery.signals import beat_init
-from redbeat import RedBeatScheduler
 from redbeat.schedulers import LUA_EXTEND_TO_SCRIPT, acquire_distributed_beat_lock, get_redis
 from tai42_contract.backend.runtime import ProgressReporter
+
+from tai42_backend_celery.core.entry_firing import EntryFiringScheduler
 
 if TYPE_CHECKING:
     from tai42_backend_celery.core.app import HostedCelery
@@ -93,8 +96,8 @@ def _acquire_lock_reporting(sender: Any = None, **_: Any) -> None:
     scheduler.lock = lock
 
 
-class ProgressReportingScheduler(RedBeatScheduler):
-    """RedBeat's scheduler, reporting each tick of the beat loop as this process's progress."""
+class ProgressReportingScheduler(EntryFiringScheduler):
+    """The schedules' scheduler, reporting each tick of the beat loop as this process's progress."""
 
     def tick(self, *args: Any, **kwargs: Any) -> float:
         """Run RedBeat's tick, then report it through the app's reporter, promising the interval the beat sleeps."""

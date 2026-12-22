@@ -7,6 +7,8 @@ import html
 import json
 import re
 
+import pytest
+
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.form_render import _reactions_attr
 
@@ -861,6 +863,31 @@ def test_a_timed_range_draws_four_controls_in_one_group_in_drawing_order():
     assert _drawn_fields(body) == ["start", "start_time", "end", "end_time"]
     assert 'data-field-row="start_time"' not in body
     assert 'data-field-row="end_time"' not in body
+
+
+_END_BEFORE_START = {
+    "b": {"type": "string"},
+    "end": {"type": "string", "format": "date", "rangeStart": "start"},
+    "end_time": {"type": "string", "format": "time", "timeOf": "end"},
+    "note": {"type": "string"},
+    "start": {"type": "string", "format": "date"},
+    "start_time": {"type": "string", "format": "time", "timeOf": "start"},
+    "a": {"type": "string"},
+}
+
+
+@pytest.mark.parametrize("surface", ["page-less", "one page", "a page with a display block between the ends"])
+def test_a_range_whose_end_is_declared_first_draws_each_control_once(surface: str):
+    pages = None
+    if surface != "page-less":
+        elements: list[dict] = [{"kind": "field", "name": name} for name in _END_BEFORE_START]
+        if surface != "one page":
+            elements.insert(3, {"kind": "heading", "text": "Between"})
+        pages = [{"title": "Dates", "elements": elements}]
+    body = _page(_END_BEFORE_START, pages=pages)
+    group = body.split('<fieldset class="daterange">', 1)[1].split("</fieldset>", 1)[0]
+    assert _drawn_fields(group) == ["start", "start_time", "end", "end_time"]
+    assert _drawn_fields(body) == ["b", "note", "start", "start_time", "end", "end_time", "a"]
 
 
 def test_an_unmerged_timed_range_draws_each_time_after_its_date():

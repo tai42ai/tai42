@@ -6,7 +6,8 @@ runtime state (pending job id, last scheduled timestamp, abort marker). The
 self-rescheduling ``task_scheduler`` enqueues the target when due and defers its
 own replacement. Every state change runs under the per-schedule
 ``schedule_lock`` so deletes, transitions, and flag writes serialize.
-``recover_stalled_schedules`` restarts schedules whose pending job is lost.
+``recover_stalled_schedules`` restarts schedules whose pending job is lost, and so does
+``resume_schedule``.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from croniter import croniter
 
 from tai42_backend_arq import pool
 from tai42_backend_arq.jobs import job_handle
-from tai42_backend_arq.records import parse_cron_or_interval, read_stored_paused
+from tai42_backend_arq.records import next_run_after, parse_cron_or_interval, read_stored_paused
 from tai42_backend_arq.schedule_hashes import read_schedule_hashes
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
@@ -106,6 +107,14 @@ def schedule_lock(redis: Any, schedule_name: str) -> Any:
     return redis.lock(arq_settings().arq_schedule_lock_key(schedule_name), timeout=5, blocking_timeout=20)
 
 
+def _pending_due_ts(data: dict[bytes, bytes]) -> float:
+    """The due time of the pending job a schedule hash names, ``0.0`` where it holds no readable one."""
+    try:
+        return float(data.get(b"last_scheduled_ts", b"0"))
+    except ValueError:
+        return 0.0
+
+
 async def safe_schedule_transition(
     redis: Any,
     schedule_name: str,
@@ -143,29 +152,49 @@ async def safe_schedule_transition(
             # rather than leave the old job live alongside its replacement.
             await request_job_abort(await job_handle(redis, current_job_id))
 
-        next_job_id = uuid.uuid4().hex
-        new_mapping: dict[str, Any] = {
-            "job_id": next_job_id,
-            "last_scheduled_ts": str(last_scheduled_ts),
-        }
-        if mapping_updates:
-            new_mapping.update(mapping_updates)
+        return await _enqueue_pending_job(redis, schedule_name, defer_by, last_scheduled_ts, mapping_updates)
 
-        # Name the replacement id in the hash BEFORE enqueueing the job under it,
-        # so a worker never picks it up while the hash still points at its
-        # predecessor. A crash between the two writes leaves a not-found job the
-        # startup watchdog recovers.
-        await redis.hset(key, mapping=new_mapping)
-        next_job = await redis.enqueue_job(
-            task_scheduler.__qualname__,
-            schedule_name,
-            _job_id=next_job_id,
-            _defer_by=defer_by,
-            _queue_name=arq_settings().queue_name,
+
+async def _enqueue_pending_job(
+    redis: Any,
+    schedule_name: str,
+    defer_by: float,
+    last_scheduled_ts: float,
+    mapping_updates: dict[str, Any] | None = None,
+) -> Any:
+    """Name a new pending job in the schedule's hash, with ``mapping_updates``, and enqueue it.
+
+    The caller holds the schedule's lock. A run already past is due at once: arq keeps a job no longer than
+    a day after its due time, and refuses one older. The queued run ends a recorded recovery failure.
+    """
+    next_job_id = uuid.uuid4().hex
+    # Name the replacement id in the hash BEFORE enqueueing the job under it,
+    # so a worker never picks it up while the hash still points at its
+    # predecessor. A failure between the two writes leaves a not-found job, which
+    # the startup watchdog and a resume replace.
+    await redis.hset(
+        arq_settings().arq_schedule_key(schedule_name),
+        mapping={"job_id": next_job_id, "last_scheduled_ts": str(last_scheduled_ts), **(mapping_updates or {})},
+    )
+    next_job = await redis.enqueue_job(
+        task_scheduler.__qualname__,
+        schedule_name,
+        _job_id=next_job_id,
+        _defer_by=max(defer_by, 0.0),
+        _queue_name=arq_settings().queue_name,
+    )
+    if next_job is None:
+        # arq answers a connection lost during its write as it answers an id already taken.
+        raise RuntimeError(
+            f"Schedule '{schedule_name}': arq did not confirm that its next run (job {next_job_id}) was queued"
         )
-        if next_job is None:
-            raise RuntimeError(f"Schedule '{schedule_name}': job id {next_job_id} already exists; nothing enqueued")
-        return next_job
+    await _clear_recovery_error(redis, schedule_name)
+    return next_job
+
+
+async def _clear_recovery_error(redis: Any, schedule_name: str) -> None:
+    """Drop the watchdog's recorded failure of a schedule that has a live job."""
+    await redis.hdel(arq_settings().arq_schedule_key(schedule_name), "recovery_error", "recovery_failed_at")
 
 
 async def abort_schedule_task(key: str) -> None:
@@ -204,13 +233,52 @@ async def _is_stalled(redis: Any, job_id: str) -> bool:
     return False
 
 
+async def resume_schedule(redis: Any, schedule_name: str) -> bool:
+    """Clear the schedule's ``paused`` flag and leave it with a live job; ``False`` when none is stored.
+
+    A run that came while the schedule was paused is not made up: its waiting job is replaced by one due
+    at the cadence's next run from now. A job that is executing is kept, since it enqueues its own
+    replacement. A lost job is replaced, paused or not, due at the stored next run while that is ahead.
+    """
+    settings = arq_settings()
+    key = settings.arq_schedule_key(schedule_name)
+    async with schedule_lock(redis, schedule_name):
+        data = await redis.hgetall(key)
+        if not data:
+            return False
+        paused = read_stored_paused(schedule_name, data.get(b"paused"), settings.arq_schedule_pattern)
+        job_id = data.get(b"job_id", b"").decode()
+        now = datetime.now(UTC)
+        next_run_ts = _pending_due_ts(data)
+        defer_by = next_run_ts - now.timestamp()
+        passed = defer_by <= 0
+
+        if not await _is_stalled(redis, job_id):
+            if not (paused and passed) or await _is_executing(redis, job_id):
+                await redis.hset(key, "paused", "false")
+                return True
+            await request_job_abort(await job_handle(redis, job_id))
+        if passed:
+            cadence = parse_cron_or_interval(data.get(b"cron_or_interval", b"").decode())
+            defer_by, next_run_ts = next_run_after(cadence, now)
+        await _enqueue_pending_job(redis, schedule_name, defer_by, next_run_ts, {"paused": "false"})
+        return True
+
+
+async def _is_executing(redis: Any, job_id: str) -> bool:
+    """Whether a worker has picked ``job_id`` up and not finished it."""
+    return await (await job_handle(redis, job_id)).status() == JobStatus.in_progress
+
+
 async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
     """Startup watchdog: restart running schedules whose pending job is missing, not found, complete, or expired.
 
+    A restarted schedule runs at its stored next run, or at once where that has passed.
+
     A per-schedule failure is not fatal: it is logged and recorded onto that schedule's
     hash (``recovery_error`` / ``recovery_failed_at``) so it is operator-visible via
-    the schedule read tools, and cleared on any later tick that processes the running
-    schedule without raising and finds it healthy or restarts it.
+    the schedule read tools, and cleared by the next run queued for the schedule or by a later
+    tick that finds the running schedule healthy.
     """
     redis = ctx["redis"]
     settings = arq_settings()
@@ -227,11 +295,13 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
             # The read picks candidates only: a transition may have named a run it has not
             # yet enqueued, so the stall is decided again under the schedule lock.
             if await _is_stalled(redis, data.get(b"job_id", b"").decode("utf-8")):
+                now_ts = datetime.now(UTC).timestamp()
+                next_run_ts = max(_pending_due_ts(data), now_ts)
                 restarted = await safe_schedule_transition(
                     redis,
                     name,
-                    defer_by=0,
-                    last_scheduled_ts=datetime.now(UTC).timestamp(),
+                    defer_by=next_run_ts - now_ts,
+                    last_scheduled_ts=next_run_ts,
                     proceed_if=partial(_is_stalled, redis),
                 )
                 # None: the schedule was deleted, or its run is live under the lock.
@@ -241,7 +311,7 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
 
             # This tick processed the running schedule without raising: a recorded
             # transient error no longer applies, so it stops reading as errored.
-            await redis.hdel(key, "recovery_error", "recovery_failed_at")
+            await _clear_recovery_error(redis, name)
 
         except Exception as exc:
             # One broken schedule must not stop recovery of the rest. The fault is
@@ -263,16 +333,31 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
     logger.info("Watchdog: recovery complete. Restarted %d schedules.", recovered_count)
 
 
+def _next_slot(cron_or_interval: int | float | str, slot: datetime) -> datetime:
+    """The schedule's next run after its run of ``slot``.
+
+    An interval's run up to a minute late is still made; past that, and for a crontab's run already
+    late, the next run is the cadence's first from now.
+    """
+    now = datetime.now(UTC)
+    if isinstance(cron_or_interval, str):
+        next_time = croniter(cron_or_interval, slot).get_next(datetime)
+        return next_time if next_time >= now else croniter(cron_or_interval, now).get_next(datetime)
+    next_time = slot + timedelta(seconds=cron_or_interval)
+    return next_time if next_time >= now - timedelta(seconds=60) else now + timedelta(seconds=cron_or_interval)
+
+
 async def task_scheduler(ctx: dict[str, Any], schedule_name: str) -> Any:
     """Self-rescheduling worker function driving one schedule.
 
     When due it enqueues the target (unless paused), waits for the result, then defers
     its own replacement conditioned on this job still being the recorded pending
-    job. A stale invocation exits without running the target, so a schedule never
-    fires twice. A later pickup of this same job (arq takes it up again after a worker
-    died inside its run, or after a cold stop cancelled it) never fires the target again,
-    since the cut run may already have fired it: it only moves the schedule on to its
-    next run.
+    job. The replacement is due at the schedule's own next time, however long the target
+    ran; one that passed meanwhile follows at once or is passed over (:func:`_next_slot`).
+    A stale invocation exits without running the target, so a schedule never fires twice.
+    A later pickup of this same job (arq takes it up again after a worker died inside its
+    run, or after a cold stop cancelled it) never fires the target again, since the cut run
+    may already have fired it: it only moves the schedule on to its next run.
     """
     settings = arq_settings()
     key = settings.arq_schedule_key(schedule_name)
@@ -300,33 +385,8 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str) -> Any:
 
     cron_or_interval = parse_cron_or_interval(data.get(b"cron_or_interval", b"").decode("utf-8"))
 
-    last_scheduled_ts_str = data.get(b"last_scheduled_ts", b"0").decode("utf-8")
-    try:
-        last_scheduled_ts = float(last_scheduled_ts_str)
-    except ValueError:
-        last_scheduled_ts = 0.0
-
-    now = datetime.now(UTC)
-    now_ts = now.timestamp()
-
-    base_time = now if last_scheduled_ts == 0 else datetime.fromtimestamp(last_scheduled_ts, tz=UTC)
-
-    if isinstance(cron_or_interval, str):
-        next_time = croniter(cron_or_interval, base_time).get_next(datetime)
-        if next_time.timestamp() < now_ts:
-            # Computed slot is in the past (missed runs): realign to the next slot.
-            next_time = croniter(cron_or_interval, now).get_next(datetime)
-    else:
-        # ``parse_cron_or_interval`` yields a number for anything non-crontab.
-        next_ts = base_time.timestamp() + cron_or_interval
-        if next_ts < (now_ts - 60):
-            # More than a minute behind: realign relative to now.
-            next_time = now + timedelta(seconds=cron_or_interval)
-        else:
-            next_time = datetime.fromtimestamp(next_ts, tz=UTC)
-
-    next_run_ts = next_time.timestamp()
-    defer_by = next_run_ts - datetime.now(UTC).timestamp()
+    slot_ts = _pending_due_ts(data)
+    slot = datetime.fromtimestamp(slot_ts, tz=UTC) if slot_ts else datetime.now(UTC)
 
     picked_up_again = ctx["job_try"] > 1
     if picked_up_again:
@@ -345,10 +405,11 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str) -> Any:
             # a raw CancelledError that would read as a cancellation of THIS job.
             return await wait_job_result(job)
     finally:
+        next_run_ts = _next_slot(cron_or_interval, slot).timestamp()
         await safe_schedule_transition(
             ctx["redis"],
             schedule_name,
-            defer_by=defer_by,
+            defer_by=next_run_ts - datetime.now(UTC).timestamp(),
             last_scheduled_ts=next_run_ts,
             proceed_if=partial(_still_names, ctx["job_id"]),
         )

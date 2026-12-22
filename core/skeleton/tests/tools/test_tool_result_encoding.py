@@ -1,22 +1,32 @@
 """A tool result JSON cannot encode is refused with a named error at the shared seam.
 
-``find_lone_surrogate`` is the one pure detector every door shares: it walks a reduced
-JSON-native value and returns the dotted JSON path of the first ``str`` leaf holding a
-lone UTF-16 surrogate — the value ``to_jsonable_python`` passes through but the wire encode
-``str.encode("utf-8")`` refuses. The ``run_tool`` seam calls it after the result is reduced
-and raises a named :class:`ToolResultEncodingError` (tool + path), so every door that flows
-through the seam refuses loudly instead of reaching its encode.
+``find_unencodable_place`` is the one pure detector every door shares: it walks a reduced
+JSON-native value and returns the dotted JSON path of the first place a door cannot write: a
+``str`` holding a lone UTF-16 surrogate — the value ``to_jsonable_python`` passes through but the
+wire encode ``str.encode("utf-8")`` refuses — or a container past the deepest answer. The
+``run_tool`` seam calls it after the result is reduced and raises a named
+:class:`ToolResultEncodingError` (tool + path), so every door that flows through the seam refuses
+loudly instead of reaching its encode.
 """
 
 import asyncio
+import subprocess
+import sys
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import Enum
+from typing import Any, Self
 
+import orjson
 import pytest
 from pydantic import BaseModel
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tests.tools._answer_cases import Spelled
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -24,8 +34,8 @@ from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools.run_value import (
     ToolResultEncodingError,
     UnencodableLeafError,
-    _walk_lone_surrogate,
-    find_lone_surrogate,
+    _walk_unencodable_place,
+    find_unencodable_place,
     serialize_tool_result,
 )
 
@@ -42,50 +52,131 @@ class _SurrogateKeyModel(BaseModel):
     data: dict
 
 
-# -- find_lone_surrogate (the pure detector) --------------------------------
+class _Coordinate(bytes, Enum):
+    """An enum of bytes whose member has a number as its value."""
+
+    P = (b"\x01", 1)
+
+    def __new__(cls, content: bytes, value: int) -> Self:
+        member = bytes.__new__(cls, content)
+        member._value_ = value
+        return member
+
+
+class _LabelledDict(dict, Enum):
+    """A dict whose member has a text as its value."""
+
+    P = ({"k": 1}, "lab")
+
+    def __new__(cls, content: dict[str, int], value: str) -> Self:
+        member = dict.__new__(cls)
+        member._value_ = value
+        return member
+
+    def __init__(self, content: dict[str, int], value: str) -> None:
+        self.update(content)
+
+
+class _LabelledList(list, Enum):
+    """A list whose member has a text as its value."""
+
+    P = ([1, 2], "lab")
+
+    def __new__(cls, content: list[int], value: str) -> Self:
+        member = list.__new__(cls)
+        member._value_ = value
+        return member
+
+    def __init__(self, content: list[int], value: str) -> None:
+        self.extend(content)
+
+
+class _LabelledTuple(tuple, Enum):
+    """A tuple whose member has a text as its value."""
+
+    P = ((1, 2), "lab")
+
+    def __new__(cls, *given: Any) -> Self:
+        # ``Enum`` hands a tuple's member all it was given as one argument.
+        [(content, value)] = given
+        member = tuple.__new__(cls, content)
+        member._value_ = value
+        return member
+
+
+class _LabelledSet(frozenset, Enum):
+    """A frozenset whose member has a text as its value."""
+
+    P = (frozenset({1}), "lab")
+
+    def __new__(cls, content: frozenset[int], value: str) -> Self:
+        member = frozenset.__new__(cls, content)
+        member._value_ = value
+        return member
+
+
+class _Spelling(Enum):
+    """An enum of bytes, mixed with no type."""
+
+    TEXT = b"hi"
+    NO_TEXT = b"\xff"
+
+
+# -- find_unencodable_place (the pure detector) --------------------------------
 
 
 def test_detector_finds_surrogate_in_scalar() -> None:
-    assert find_lone_surrogate(_LONE_SURROGATE) == "$"
+    assert find_unencodable_place(_LONE_SURROGATE) == "$"
 
 
 def test_detector_none_for_clean_value_including_a_real_emoji() -> None:
     # A real multi-byte emoji is a single non-surrogate code point — encodable, not flagged.
-    assert find_lone_surrogate({"a": 1, "b": ["ok", "😀", {"c": "plain"}]}) is None
+    assert find_unencodable_place({"a": 1, "b": ["ok", "😀", {"c": "plain"}]}) is None
 
 
 def test_detector_names_the_path_through_dict_and_list() -> None:
     value = {"items": [{"name": "ok"}, {"name": _LONE_SURROGATE}]}
-    assert find_lone_surrogate(value) == "$.items[1].name"
+    assert find_unencodable_place(value) == "$.items[1].name"
 
 
 def test_detector_short_circuits_on_the_first_hit() -> None:
     # Two offending leaves: the walk returns the FIRST in document order, never the second.
     value = {"a": _LONE_SURROGATE, "b": _LONE_SURROGATE}
-    assert find_lone_surrogate(value) == "$.a"
+    assert find_unencodable_place(value) == "$.a"
 
 
 def test_detector_descends_into_a_secret_and_names_the_field_not_the_value() -> None:
     # A door that reveals the secret later would encode the surrogate; the detector reveals
     # it here and names the FIELD path — never the value.
     value = {"token": SecretValue(_LONE_SURROGATE)}
-    assert find_lone_surrogate(value) == "$.token"
+    assert find_unencodable_place(value) == "$.token"
 
 
 def test_detector_flags_a_surrogate_dict_key_named_ascii_safely() -> None:
     # A KEY holding a surrogate is un-encodable exactly as a value is; it is named via
     # ``ascii()`` so the path itself carries no surrogate and stays encodable.
-    path = find_lone_surrogate({_LONE_SURROGATE: "ok"})
+    path = find_unencodable_place({_LONE_SURROGATE: "ok"})
     assert path == f"$.{_LONE_SURROGATE!a}"
     assert path is not None
     path.encode("utf-8")  # the path is ASCII-safe — no surrogate leaks into it
 
 
 def test_detector_flags_a_surrogate_dict_key_nested_in_a_list() -> None:
-    path = find_lone_surrogate({"items": ["ok", {_LONE_SURROGATE: "v"}]})
+    path = find_unencodable_place({"items": ["ok", {_LONE_SURROGATE: "v"}]})
     assert path == f"$.items[1].{_LONE_SURROGATE!a}"
     assert path is not None
     path.encode("utf-8")
+
+
+def test_detector_names_the_first_container_past_the_deepest_answer() -> None:
+    assert find_unencodable_place(_nested(251, "ok")) is None
+    assert find_unencodable_place(_nested(252, "ok")) == "$" + "[0]" * 251
+
+
+def test_detector_names_a_place_in_a_value_that_holds_itself() -> None:
+    itself: dict[str, object] = {}
+    itself["k"] = itself
+    assert find_unencodable_place(itself) == "$" + ".k" * 251
 
 
 def test_reducer_signals_an_unencodable_model_leaf_with_its_path() -> None:
@@ -98,6 +189,204 @@ def test_reducer_signals_an_unencodable_model_leaf_with_its_path() -> None:
     with pytest.raises(UnencodableLeafError) as nested:
         serialize_tool_result({"payload": _SurrogateKeyModel(data={_LONE_SURROGATE: "v"})})
     assert nested.value.path == "$.payload"
+    assert str(nested.value) == "result leaf at $.payload cannot be JSON-encoded"
+
+
+def test_a_refused_key_is_named_by_itself_after_a_good_sibling() -> None:
+    bad = object()
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result({"o": {"fine": 1, bad: 2}})
+    assert refused.value.path == f"$.o.{bad}"
+
+
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
+        ([1, SecretValue({"a": [0, object()]})], "$[1].a[1]"),
+        (RunEnd(run_delivery_id="rd-1", result={"a": [object()]}), "$.result.a[0]"),
+        ({"a": [b"x", orjson.Fragment(b"1")]}, "$.a[1]"),
+        ([1, orjson.Fragment(b"1")], "$[1]"),
+        ({"a": {frozenset({1}): 1}}, "$.a.frozenset({1})"),
+        ({"a": [_Spelling.NO_TEXT]}, "$.a[0]"),
+    ],
+    ids=[
+        "inside-a-secret",
+        "below-a-run-end",
+        "raw-json-beside-bytes",
+        "raw-json-alone",
+        "a-key-no-encoder-writes",
+        "an-enum-of-no-text",
+    ],
+)
+def test_an_unknown_leaf_is_refused_at_its_place(value: object, path: str) -> None:
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result(value)
+    assert refused.value.path == path
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        (_Coordinate.P, 1),
+        (_LabelledDict.P, "lab"),
+        (_LabelledList.P, "lab"),
+        (_LabelledTuple.P, "lab"),
+        (_LabelledSet.P, "lab"),
+        (Spelled.HI, "hi"),
+        (_Spelling.TEXT, "hi"),
+    ],
+    ids=["bytes", "dict", "list", "tuple", "frozenset", "bytes-as-its-value", "no-mixin"],
+)
+def test_an_enum_member_is_its_value_alone_and_beside_a_walked_one(member: Enum, value: object) -> None:
+    assert serialize_tool_result(member) == value
+    assert serialize_tool_result([member, datetime(2026, 1, 2, tzinfo=UTC)]) == [value, "2026-01-02T00:00:00Z"]
+
+
+def test_an_enum_member_as_a_key_is_its_value() -> None:
+    assert serialize_tool_result({_Coordinate.P: 1}) == {"1": 1}
+
+
+@pytest.mark.parametrize("holding", [deque, lambda items: (item for item in items)], ids=["deque", "generator"])
+def test_bytes_in_an_inner_deque_or_generator_are_base64(holding: Callable[[list[bytes]], object]) -> None:
+    assert serialize_tool_result({"a": holding([b"hi", b"\xff"])}) == {"a": ["aGk=", "/w=="]}
+
+
+@pytest.mark.parametrize("innermost", [[], [1]], ids=["empty", "holding-a-value"])
+def test_the_252nd_container_is_refused_whatever_it_holds(innermost: list[int]) -> None:
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result(_nested(251, innermost))
+    assert refused.value.path == "$" + "[0]" * 251
+
+
+# An encoder given a value it does not survive ends the interpreter, which no test of this process would report.
+def _run_alone(*program: str) -> subprocess.CompletedProcess[str]:
+    """Run the parts of ``program``, in their order, as one program in an interpreter of its own."""
+    return subprocess.run(
+        [sys.executable, "-c", "\n".join(program)],
+        capture_output=True,
+        text=True,
+        timeout=WAIT_TIMEOUT_S,
+        check=False,
+    )
+
+
+_UNREADABLE_MEMBER = """
+from enum import Enum
+
+
+class Unreadable(Enum):
+    P = 1
+
+    @property
+    def value(self):
+        {body}
+"""
+
+_ANSWERING_THE_MEMBER = """
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
+
+try:
+    tool_run_value("probe", [Unreadable.P])
+except ToolResultEncodingError as refusal:
+    print(refusal.json_path)
+"""
+
+_CHECKING_THE_MEMBER = """
+from tai42_skeleton.tools.run_value import find_unencodable_place
+
+print(find_unencodable_place([Unreadable.P]))
+"""
+
+_UNREADABLE_BODIES = pytest.mark.parametrize(
+    "body", ['raise ValueError("own")', "return self"], ids=["raising", "itself"]
+)
+
+
+@_UNREADABLE_BODIES
+def test_a_member_whose_value_cannot_be_read_is_refused_at_its_place(body: str) -> None:
+    done = _run_alone(_UNREADABLE_MEMBER.format(body=body), _ANSWERING_THE_MEMBER)
+    assert (done.returncode, done.stdout.strip()) == (0, "$[0]"), done.stderr
+
+
+@_UNREADABLE_BODIES
+def test_the_check_of_an_answer_survives_a_member_whose_value_cannot_be_read(body: str) -> None:
+    done = _run_alone(_UNREADABLE_MEMBER.format(body=body), _CHECKING_THE_MEMBER)
+    assert (done.returncode, done.stdout.strip()) == (0, "None"), done.stderr
+
+
+# How far an encoder's buffer is filled when the lists begin decides whether their closing overruns it.
+_LISTS_BEHIND_ZEROS = """
+def lists_behind(zeros):
+    value = 0
+    for _ in range(200):
+        value = [value]
+    return [0] * zeros + [value]
+"""
+
+_ANSWERING_THE_LISTS = """
+from tai42_skeleton.tools.run_value import tool_run_value
+
+for zeros in range(200, 340):
+    value = lists_behind(zeros)
+    for _ in range(20):
+        assert tool_run_value("probe", value) == value
+print("answered")
+"""
+
+_SERVING_THE_LISTS = """
+import asyncio
+import json
+import os
+
+os.environ["ACCESS_CONTROL_ENABLE"] = "false"
+
+from fastmcp import Client
+from tai42_contract.app import tai42_app
+
+from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
+from tai42_skeleton.manifest import Manifest
+
+
+async def main(app):
+    async with app.app_context(Manifest.model_validate({})):
+        app.tools.tool(force=True, name="probe")(lists_behind)
+        async with Client(app._fast_mcp) as client:
+            for zeros in range(200, 340):
+                answer = await client.call_tool("probe", {"zeros": zeros})
+                assert json.loads(answer.content[0].text) == lists_behind(zeros)
+
+
+app = build_app()
+app._bus = app._build_bus(WorkerKind.serve)
+with tai42_app.bound(app), execution_identity_scope(INTERNAL_PRINCIPAL):
+    asyncio.run(main(app))
+print("answered")
+"""
+
+
+@pytest.mark.parametrize("program", [_ANSWERING_THE_LISTS, _SERVING_THE_LISTS], ids=["reduction", "mcp-client"])
+def test_lists_nested_deep_behind_other_items_are_answered(program: str) -> None:
+    done = _run_alone(_LISTS_BEHIND_ZEROS, program)
+    assert (done.returncode, done.stdout.strip()) == (0, "answered"), done.stderr
+
+
+# -- what the reduction runs ------------------------------------------------
+
+
+def _refuse_a_call(*_: object, **__: object) -> None:
+    raise AssertionError("this is not needed for the answer")
+
+
+def test_a_walked_answer_builds_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_value, "_child_path", _refuse_a_call)
+    returned = {"rows": [{"at": datetime(2026, 1, 2, tzinfo=UTC), "raw": b"\xfb\xff", "n": [1, {"k": "v"}]}]}
+
+    assert serialize_tool_result(returned) == {
+        "rows": [{"at": "2026-01-02T00:00:00Z", "raw": "+/8=", "n": [1, {"k": "v"}]}]
+    }
 
 
 # -- the run_tool seam ------------------------------------------------------
@@ -248,6 +537,11 @@ _PARITY_CASES: dict[str, object] = {
     "non-str key, clean": {1: "a", (2, 3): "b"},
     "integer beyond 64 bits": {"n": 2**70, "s": _LONE_SURROGATE},
     "integer beyond 64 bits, clean": {"n": 2**70},
+    "depth 251, clean": _nested(251, "ok"),
+    "depth 252, clean": _nested(252, "ok"),
+    "depth 252, the innermost empty": _nested(251, []),
+    "depth 251 round a secret, clean": _nested(250, SecretValue(["ok"])),
+    "depth 252 round a secret, clean": _nested(250, SecretValue([["ok"]])),
     "depth 300": _nested(300, _LONE_SURROGATE),
     "depth 300, clean": _nested(300, "ok"),
     "dataclass leaf holding a surrogate": {"d": _Leaf(_LONE_SURROGATE)},
@@ -261,16 +555,16 @@ _PARITY_CASES: dict[str, object] = {
 @pytest.mark.parametrize("case", sorted(_PARITY_CASES))
 def test_the_encoder_fast_path_answers_exactly_as_the_walk(case: str) -> None:
     value = _PARITY_CASES[case]
-    assert find_lone_surrogate(value) == _walk_lone_surrogate(value, "$")
+    assert find_unencodable_place(value) == _walk_unencodable_place(value, "$", 0)
 
 
 def test_a_clean_result_is_decided_without_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
     walked: list[object] = []
-    monkeypatch.setattr(run_value, "_walk_lone_surrogate", lambda value, path: walked.append(value))
+    monkeypatch.setattr(run_value, "_walk_unencodable_place", lambda value, path, depth: walked.append(value))
 
-    assert find_lone_surrogate({"rows": [{"id": 1, "token": SecretValue("plain")}], "t": ("a", "b")}) is None
+    assert find_unencodable_place({"rows": [{"id": 1, "token": SecretValue("plain")}], "t": ("a", "b")}) is None
     assert walked == []
 
 
 def test_a_failed_encode_runs_the_walk_for_the_path() -> None:
-    assert find_lone_surrogate({"outer": {"in": [0, _LONE_SURROGATE]}}) == "$.outer.in[1]"
+    assert find_unencodable_place({"outer": {"in": [0, _LONE_SURROGATE]}}) == "$.outer.in[1]"

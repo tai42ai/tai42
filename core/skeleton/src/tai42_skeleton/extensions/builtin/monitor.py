@@ -56,7 +56,8 @@ def monitor(func: Callable[..., Any], name: str, description: str) -> Callable[.
             # offload would) so a blocking body cannot starve the event loop this
             # async branch runs on. ``asyncio.to_thread`` copies the current
             # contextvars, so the active trace/monitoring state propagates.
-            return await asyncio.to_thread(func, *args, **kwargs)
+            result = await asyncio.to_thread(func, *args, **kwargs)
+            return await result if inspect.isawaitable(result) else result
 
         writer = get_monitoring().writer
         if writer.current_trace_id() is not None:

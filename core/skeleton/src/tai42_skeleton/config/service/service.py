@@ -429,10 +429,12 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
             changes = {**changes, SECRET_MARKS_ENV_VAR: format_secret_marks(dict.fromkeys(secret_keys))}
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_env_change")
-            await self._apply_env_change_locked(changes, ownership, span)
+            await self._apply_env_change_locked(changes, ownership, span, judge_setting_values=True)
         return await self._reload_and_broadcast(document=None, span_release_error=span.release_error)
 
-    async def apply_derived_env_change(self, derive: Callable[[dict[str, str]], dict[str, str]]) -> ApplyResult:
+    async def apply_derived_env_change(
+        self, derive: Callable[[dict[str, str]], dict[str, str]], *, judge_setting_values: bool = True
+    ) -> ApplyResult:
         """Apply env changes derived from the stored env, read under the write exclusion.
 
         ``derive`` receives the CURRENT stored env and returns the changes, so a write that
@@ -440,19 +442,25 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validate, held-unpick and write steps as :meth:`apply_env_change`, and the reload and
         broadcast run once the exclusion is released. An exception ``derive`` raises propagates
         with nothing written.
+
+        ``judge_setting_values=False`` is for a write that puts back what stood before: a value a
+        loaded settings group refuses is then stored, except one of the settings the validation
+        itself reads. Every other refusal still runs.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_derived_env_change")
-            await self._apply_env_change_locked(derive(self._read_stored_env()), ownership, span)
+            await self._apply_env_change_locked(
+                derive(self._read_stored_env()), ownership, span, judge_setting_values=judge_setting_values
+            )
         return await self._reload_and_broadcast(document=None, span_release_error=span.release_error)
 
     async def _apply_env_change_locked(
-        self, changes: dict[str, str], ownership: DeploymentOwnership, span: WriteSpan
+        self, changes: dict[str, str], ownership: DeploymentOwnership, span: WriteSpan, *, judge_setting_values: bool
     ) -> None:
         """Validate and write env ``changes`` judged by ``ownership``, inside the caller's exclusion ``span``."""
 
         def validate(inputs: _ManifestValidationInputs) -> None:
-            self._validate_env(changes, ownership, inputs)
+            self._validate_env(changes, ownership, inputs, judge_setting_values=judge_setting_values)
 
         validated = await self._env_validation_inputs()
         validate(validated.process)
@@ -470,6 +478,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         prepare: Callable[[dict[str, str]], Awaitable[tuple[dict[str, str], Callable[[dict[str, Any]], None]]]],
         *,
         manifest_pointer: str | None = None,
+        judge_setting_values: bool = True,
     ) -> ApplyResult:
         """Combined env-write + manifest-mutate as ONE consistent unit.
 
@@ -512,6 +521,11 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
 
         ``manifest_pointer`` is the caller's target pointer, named in the orphan report
         when it is known (``set_mcp_secret_env`` supplies it).
+
+        ``judge_setting_values=False`` is for a write whose values code not loaded yet will read (a
+        plugin install or update, imported by the reload after the write): a value a loaded
+        settings group refuses is then stored, a platform setting's included, except one of the
+        settings the validation itself reads. Every other refusal still runs.
         """
         # STEP 0-3 run under the write exclusion: the stored read, the caller's derive,
         # and both persists are one atomic span so a concurrent write cannot read the same
@@ -520,7 +534,11 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_env_and_change")
             persisted = await self._apply_env_and_change_locked(
-                prepare, ownership, span, manifest_pointer=manifest_pointer
+                prepare,
+                ownership,
+                span,
+                manifest_pointer=manifest_pointer,
+                judge_setting_values=judge_setting_values,
             )
         # STEP 4 — lock RELEASED; reload + broadcast (acquires reload_gate) runs outside it.
         return await self._reload_and_broadcast(document=persisted, span_release_error=span.release_error)
@@ -531,7 +549,8 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         ownership: DeploymentOwnership,
         span: WriteSpan,
         *,
-        manifest_pointer: str | None = None,
+        manifest_pointer: str | None,
+        judge_setting_values: bool,
     ) -> dict[str, Any]:
         """STEP 0-3 of :meth:`apply_env_and_change` judged by ``ownership``, the caller holding the exclusion ``span``.
 
@@ -554,7 +573,9 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         mutator(candidate)
 
         def validate(inputs: _ManifestValidationInputs) -> None:
-            self._validate_env_and_manifest(changes, candidate, ownership, inputs)
+            self._validate_env_and_manifest(
+                changes, candidate, ownership, inputs, judge_setting_values=judge_setting_values
+            )
 
         validated = await self._env_validation_inputs()
         validate(validated.process)
@@ -590,7 +611,9 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
             # (``_validate_manifest`` would wrongly reject the just-written store key its
             # os.environ marker resolution cannot see). It binds the combos over the served
             # tools taken by the last await before the transaction.
-            self._validate_env_and_manifest(changes, document, ownership, inputs)
+            self._validate_env_and_manifest(
+                changes, document, ownership, inputs, judge_setting_values=judge_setting_values
+            )
             self._seal_secrets(document, current)
 
         try:

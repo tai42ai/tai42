@@ -9,6 +9,7 @@ section whose exporter failed is absent from the document and named under its
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -20,11 +21,11 @@ from tai42_cli.commands._common import (
     echo_stderr,
     emit_records,
     emit_result,
-    fetch_download,
     parse_json_value,
+    print_download,
     read_text_file,
 )
-from tai42_cli.render import strip_control
+from tai42_cli.render import write_text
 
 app = typer.Typer(
     name="backup",
@@ -46,6 +47,10 @@ def list_sections(ctx: typer.Context) -> None:
     emit_records(ctx_obj, data, route=("GET", "/api/backup/sections"))
 
 
+def _stdout_is_terminal() -> bool:
+    return os.isatty(1)
+
+
 @app.command("export")
 @covers(("POST", "/api/backup/export"))
 def export_backup(
@@ -61,12 +66,13 @@ def export_backup(
     command exits 1.
     """
     ctx_obj = app_context(ctx)
-    document = fetch_download(ctx_obj, "POST", "/api/backup/export", json_body={"sections": list(section)})
-    typer.echo(document)
+    document = print_download(ctx_obj, "POST", "/api/backup/export", json_body={"sections": list(section)})
     errors: dict[str, str] = json.loads(document)["errors"]
+    if errors and _stdout_is_terminal() and not document.endswith(b"\n"):
+        # On a screen the errors follow the document; a redirected document stays the server's bytes.
+        write_text("")
     for name, message in errors.items():
-        # Server text reaches the terminal stripped of control characters, as every rendered value does.
-        echo_stderr(strip_control(f"backup section {name!r} failed to export: {message}"))
+        echo_stderr(f"backup section {name!r} failed to export: {message}")
     if errors:
         raise typer.Exit(code=1)
 

@@ -60,9 +60,9 @@ async def test_the_one_list_s_two_reads_answer_every_template(store: tuple[Agent
         )
     await templates.save_version(names[0], AgentTemplateBody(kind="other", instructions="second"))
     await templates.rollback(names[0], 1)
-    newest = await templates.list_newest()
-    assert (newest[names[0]][0], newest[names[0]][1].kind) == (2, "other")
-    assert newest[names[1]][0] == 1
+    active = await templates.list_active()
+    assert (active[names[0]][0], active[names[0]][1].kind) == (1, "neutral")
+    assert active[names[1]][0] == 1
     owners = dict(await templates.list_ownership())
     assert {owners[name].owner for name in names} == {"p-2"}
 

@@ -20,7 +20,6 @@ from tai42_cli.commands._common import (
     load_json_object_arg,
     read_text_file,
 )
-from tai42_cli.render import strip_control
 
 app = typer.Typer(
     name="templates",
@@ -68,8 +67,7 @@ def get_template(ctx: typer.Context, template_id: Annotated[str, typer.Argument(
     emit_result(ctx_obj, data)
     schema_error = data.get("schema_error")
     if schema_error:
-        # Server text reaches the terminal stripped of control characters, as every rendered value does.
-        echo_stderr(strip_control(f"Error: {schema_error}"))
+        echo_stderr(f"Error: {schema_error}")
         raise typer.Exit(code=1)
 
 

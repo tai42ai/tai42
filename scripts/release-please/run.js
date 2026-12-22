@@ -14,11 +14,14 @@
 // releaseData. Log lines go to stderr.
 //
 // The config's `python-workspace` plugin queries the ranges of this script's
-// own checkout, which the release job checks out at the target branch.
+// own checkout, which the release job checks out at the target branch. The files
+// of a commit too large for GitHub to list whole are read from that checkout
+// too, so it must hold the branch's whole history.
 
 const path = require('node:path');
 const {parseArgs} = require('node:util');
 const {GitHub, Manifest, setLogger} = require('release-please');
+const {completeCommitFiles} = require('./commit-files');
 const {registerPythonWorkspace} = require('./python-workspace');
 
 // The workspace checkout this script belongs to.
@@ -69,19 +72,22 @@ function options(argv) {
 }
 
 // Returns a loader that reads a fresh Manifest from the target branch on each
-// call, over one GitHub client.
-function gitHubManifests(opts) {
+// call, over one GitHub client. `checkout` is a clone of the same repository.
+function gitHubManifests(opts, checkout = WORKSPACE_ROOT) {
   let github;
   return async () => {
-    github ??= await GitHub.create({
-      owner: opts.owner,
-      repo: opts.repo,
-      token: opts.token,
-      defaultBranch: opts.targetBranch,
-      apiUrl: opts.apiUrl,
-      graphqlUrl: opts.graphqlUrl,
-      logger,
-    });
+    github ??= completeCommitFiles(
+      await GitHub.create({
+        owner: opts.owner,
+        repo: opts.repo,
+        token: opts.token,
+        defaultBranch: opts.targetBranch,
+        apiUrl: opts.apiUrl,
+        graphqlUrl: opts.graphqlUrl,
+        logger,
+      }),
+      checkout,
+    );
     return Manifest.fromManifest(github, github.repository.defaultBranch, opts.configFile, opts.manifestFile);
   };
 }
@@ -123,4 +129,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {main};
+module.exports = {gitHubManifests, main};

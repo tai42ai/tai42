@@ -24,6 +24,7 @@ from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR, require_bus_for_sha
 from tai42_skeleton.app.serve_exit import arm_serve_exit
 from tai42_skeleton.app.serving_core import MCP_DOOR
 from tai42_skeleton.authz.execution import deployment_identity_scope
+from tai42_skeleton.cli.inherited_descriptors import keep_descriptors_from_children
 from tai42_skeleton.cli.worker_supervisor import run_workers
 from tai42_skeleton.connectors.meta_log_redactor import register_connector_log_redaction
 from tai42_skeleton.settings.cache import app_args_settings
@@ -64,6 +65,7 @@ def create_app():
     # for the same reason.
     setup_logging(logging_settings())
     _enable_fault_handler()
+    keep_descriptors_from_children()
 
     # This worker is a metrics WRITER (its tool calls increment counters), so the
     # multiproc mmap backend must have frozen — verify before serving. The worker

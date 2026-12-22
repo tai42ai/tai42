@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
+from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.llm.checkpoint import postgres_store
 from tai42_kit.llm.checkpoint.ledger import as_utc
 from tai42_kit.llm.checkpoint.providers import (
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from psycopg import AsyncConnection
     from psycopg.rows import DictRow
     from psycopg_pool import AsyncConnectionPool
+    from pydantic_settings import BaseSettings
 
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
     from tai42_kit.llm.checkpoint.envelope import CheckpointCodec
@@ -117,6 +119,7 @@ class PostgresCheckpointProvider(CheckpointProvider):
     facts: ClassVar[CheckpointProviderFacts] = CheckpointProviderFacts(
         durable=True, retention="sweep", channel_storage="per_version"
     )
+    default_connection: ClassVar[type[BaseSettings] | None] = PostgresConnectionSettings
 
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
         """Open the pool and set up the saver's and the kit's tables.
@@ -128,7 +131,6 @@ class PostgresCheckpointProvider(CheckpointProvider):
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # pyright: ignore[reportMissingImports]
 
         from tai42_kit.clients.impl.postgres import open_dedicated_pool
-        from tai42_kit.clients.settings import PostgresConnectionSettings
         from tai42_kit.llm._langgraph_postgres import LANGGRAPH_CONNECTION_KWARGS, serialised_setup
         from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
         from tai42_kit.llm.settings import llm_checkpoint_connection_options

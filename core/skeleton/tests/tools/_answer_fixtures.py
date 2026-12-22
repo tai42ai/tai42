@@ -1,7 +1,7 @@
 """The test-only tools: ``answer_probe`` gives a named answer, with no schema; ``named_probe``,
-``raw_probe`` and ``encoded_probe`` a model each declares; ``self_calling_probe`` answers what a call of
-itself answers; ``deep_list_probe`` and ``deep_mapping_probe`` a nesting as deep as
-asked, as the list or the object each declares.
+``raw_probe`` and ``encoded_probe`` a model each declares; ``spelled_probe`` a member of the enum it
+declares; ``self_calling_probe`` answers what a call of itself answers; ``deep_list_probe`` and
+``deep_mapping_probe`` a nesting as deep as asked, as the list or the object each declares.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
-from tests.tools._answer_cases import CASES, RUNS, EncodedRaw, Named, Raw, nested, nested_lists
+from tests.tools._answer_cases import CASES, RUNS, EncodedRaw, Named, Raw, Spelled, nested, nested_lists
 
 from .conftest import retry_policy
 
@@ -38,6 +38,12 @@ def raw_probe() -> Raw:
 def encoded_probe() -> EncodedRaw:
     """Answer bytes that are no text."""
     return EncodedRaw(raw=b"\xfb\xff")
+
+
+@tai42_app.tools.tool
+def spelled_probe() -> Spelled:
+    """Answer a member of an enum of bytes."""
+    return Spelled.HI
 
 
 @tai42_app.tools.tool

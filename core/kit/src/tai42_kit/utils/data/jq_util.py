@@ -14,10 +14,11 @@ transport failure. A failure of the pool to run it raises the pool's own error a
 catches ``JqProgramError``, never ``ValueError`` or ``TimeoutError``.
 """
 
+import enum
 import hashlib
-import json
+import uuid
 from collections.abc import Iterable
-from typing import Any, Final
+from typing import Any
 
 from tai42_kit.compute import compute_pool
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqNoOutputError
@@ -30,56 +31,28 @@ from tai42_kit.utils.data.jq_worker import (
     envelope,
     evaluate_cached_job,
 )
+from tai42_kit.utils.json_bytes import json_bytes
 
 __all__ = ["JqSettings", "compile_check", "jq_settings", "run_jq_bounded", "run_jq_first"]
 
-# orjson's own refusals (no ``__cause__``) of input ``json.dumps`` encodes or
-# refuses by its own rules: an int above 64 bits, a dict key that is not an exact
-# ``str``, nesting past orjson's recursion limit. The envelope then goes to
-# ``json.dumps`` whole, so jq gets the same text (or the caller the same error).
-_JSON_DUMPS_FALLBACK: Final = frozenset(
-    {"Integer exceeds 64-bit range", "Dict key must be str", "Recursion limit reached"}
-)
-
 
 def _to_json_base(o: Any) -> Any:
-    """Map what the passthrough options route here to the JSON value ``json.dumps`` gives it."""
-    if isinstance(o, dict):
-        return dict(o)
-    if isinstance(o, (list, tuple)):
-        return list(o)
-    if isinstance(o, str):
+    """The JSON value of a plain ``Enum`` member or a ``UUID``; any other type has none."""
+    if isinstance(o, enum.Enum):
+        return o.value
+    if isinstance(o, uuid.UUID):
         return str(o)
-    if isinstance(o, int):
-        return int(o)
-    if isinstance(o, float):
-        return float(o)
     raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
 
 
 def _envelope_text(document: Any) -> str:
     """The envelope as JSON text for jq's ``input_text``.
 
-    Every value and key gives the jq result ``json.dumps`` text gives, or the same
-    ``TypeError`` text, except in an all-``str``-key envelope: a non-finite float
-    reaches jq as ``null``, and a plain ``Enum`` member or a ``UUID`` encodes as its
-    value or string where ``json.dumps`` refuses it.
+    Every value and key gives the jq result ``json.dumps`` text gives, or the same ``TypeError`` text, except
+    that a non-finite float reaches jq as ``null``, a plain ``Enum`` member or a ``UUID`` as its value or string,
+    and a lone surrogate is refused with a ``TypeError``.
     """
-    import orjson
-
-    # No ``OPT_NON_STR_KEYS``: its key texts differ from ``json.dumps``', so any key
-    # that is not an exact ``str`` takes the fallback below. The passthrough options
-    # route datetimes, dataclasses and every container/scalar subclass to
-    # ``_to_json_base``.
-    option = orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS | orjson.OPT_PASSTHROUGH_SUBCLASS
-    try:
-        return orjson.dumps(document, default=_to_json_base, option=option).decode()
-    except orjson.JSONEncodeError as exc:
-        if isinstance(exc.__cause__, TypeError):
-            raise exc.__cause__ from None
-        if exc.__cause__ is None and str(exc) in _JSON_DUMPS_FALLBACK:
-            return json.dumps(document)
-        raise
+    return json_bytes(document, default=_to_json_base, any_int=True).decode()
 
 
 def _digest(expression: str, prelude: str, variables: tuple[str, ...]) -> str:

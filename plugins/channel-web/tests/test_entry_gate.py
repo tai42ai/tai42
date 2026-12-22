@@ -112,6 +112,14 @@ async def test_list_escapes_a_glob_metachar_identity(fake_redis: FakeRedis):
     assert [code.code_id for code in listed] == [star_code]
 
 
+async def test_list_is_ordered_oldest_first_whatever_the_scan_order(fake_redis: FakeRedis):
+    for code_id, created_at in (("b", "2026-03-01"), ("d", "2026-01-01"), ("c", "2026-02-01"), ("a", "2026-02-01")):
+        fake_redis.store[f"channel:web:entry_code:{IDENTITY}:{code_id}"] = json.dumps(
+            {"label": None, "created_at": f"{created_at}T00:00:00+00:00", "expires_at": None}
+        )
+    assert [code.code_id for code in await list_entry_codes(IDENTITY)] == ["d", "a", "c", "b"]
+
+
 async def test_throttle_allows_up_to_the_cap_then_refuses(fake_redis: FakeRedis):
     bucket = "net-1.2.3.4"
     key = f"channel:web:entry_throttle:{bucket}"

@@ -7,7 +7,7 @@ from jsonschema import Draft202012Validator
 from tai42_contract.states import RecordValidation
 from tai42_contract.states.errors import SchemaValidationError, ValueValidationError
 
-from tai42_kit.states.record_validation import RecordValidator, document_reasons
+from tai42_kit.states.record_validation import RecordValidator, document_reasons, validate_document
 from tai42_kit.states.templates import compose_effective_schema, validate_template
 
 _NOT_FETCHED = "it names a schema outside this one, and no schema is fetched"
@@ -309,3 +309,19 @@ async def test_record_validator_over_a_composed_effective_schema_with_trace() ->
     result = validator.validate({"n": 1, "box": {"tag": 5}})
     assert result.fits is False
     assert [r.path for r in result.reasons] == ["$.box.tag"]
+
+
+def test_a_document_too_deep_for_a_schema_that_refers_to_itself_is_a_misfit() -> None:
+    schema = {"type": "object", "properties": {"next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}}
+    document: dict = {}
+    for _ in range(600):
+        document = {"next": document}
+    validator = Draft202012Validator(schema)
+
+    [reason] = document_reasons(validator, document)
+    assert (reason.path, reason.message) == ("$", "it nests too deeply to check against the schema")
+    with pytest.raises(ValueValidationError) as caught:
+        validate_document(validator, document, where="s/k")
+    assert str(caught.value) == (
+        "s/k: record invalid under the state schema at $: it nests too deeply to check against the schema"
+    )

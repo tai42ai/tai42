@@ -34,8 +34,8 @@ All transient runtime state (NOT a backup section) and all Redis-backed:
 
 The outbound-order keys:
 
-- Receipt flag: ``conversations:receipt:{channel}:{provider_message_id}`` → the receipt status and
-  the provider's error detail, written by the receipt door before the id resolves.
+- Receipt flag: ``conversations:receipt:{channel}:{provider_message_id}`` → a hash of the receipt
+  ``status`` and the provider's ``errors`` detail, written by the receipt door before the id resolves.
 - Last-outbound marker: ``conversations:order:{sha256}`` → the last provider id sent to one
   participant conversation and its send time (the hash folds the channel, our identity and the
   participant address), which the next send there holds for.

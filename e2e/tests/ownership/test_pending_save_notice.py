@@ -97,5 +97,6 @@ async def test_a_failed_and_a_discarded_save_s_notices_are_about_its_run_and_rea
     await root.delete(f"/api/state-pending-saves/{save['id']}")
     discarded = await _read_by_its_run_and_administrators(stack, person, other, run_id, _DISCARDED)
     assert discarded["message"] == (
-        f"Pending state save {save['id']} was discarded; its writes and calls will never be applied."
+        f"Pending state save {save['id']} was discarded: "
+        "what it had not applied is dropped, records already applied stay."
     )

@@ -121,7 +121,8 @@ async def test_a_discard_drops_a_failed_save_for_good_and_tells_the_operators(
     # The save names the run it was staged in, which the runs index does not hold: no reader of its own.
     assert notified == [
         (
-            f"Pending state save {row_id} was discarded; its writes and calls will never be applied.",
+            f"Pending state save {row_id} was discarded: "
+            "what it had not applied is dropped, records already applied stay.",
             NotificationSubject.run(bed.state, principal=None, key=None),
         )
     ]

@@ -26,7 +26,6 @@ from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 from pydantic import BaseModel, Field
-from pydantic_core import PydanticSerializationError
 from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     AnswerFormat,
@@ -80,7 +79,7 @@ from tai42_skeleton.operations.response_models.interactions import (
     InteractionWindow,
     PendingInteractionListing,
 )
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 
 class InteractionAnswer(BaseModel):
@@ -144,11 +143,9 @@ async def _claim_storable_answer(
 ) -> bool:
     """Call ``record_answer`` and return its claim result; an answer the store cannot hold is a 400.
 
-    A pathological answer (a deeply-nested JSON object that parsed fine but exceeds the serializer's
-    depth, or a non-finite number JSON cannot carry) raises when the response is serialized, at the
-    top of ``record_answer`` before any Redis write, so nothing is left half-written. It raises a
-    :class:`BadRequestError`: the ``NonFiniteNumberError`` text for a non-finite number, else
-    ``answer payload could not be serialized``.
+    An answer the store cannot hold and read back (a value nested too deep, or a non-finite number)
+    raises ``UnstorableJsonError`` at the top of ``record_answer``, before any Redis write, so nothing
+    is left half-written; here it is a :class:`BadRequestError` of the same text.
 
     ``continuation_horizon`` / ``continuation_first_attempt_at_ms`` are threaded to
     ``record_answer`` so an async park's durable continuation-due record is enqueued
@@ -165,10 +162,8 @@ async def _claim_storable_answer(
             continuation_horizon=continuation_horizon,
             continuation_first_attempt_at_ms=continuation_first_attempt_at_ms,
         )
-    except NonFiniteNumberError as exc:
+    except UnstorableJsonError as exc:
         raise BadRequestError(str(exc)) from exc
-    except (PydanticSerializationError, RecursionError) as exc:
-        raise BadRequestError("answer payload could not be serialized") from exc
 
 
 async def _held_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:

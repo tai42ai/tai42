@@ -23,8 +23,8 @@ store leans on:
 * the record upsert-lock (``ON CONFLICT DO UPDATE SET state = EXCLUDED.state RETURNING …
   (xmax = 0) AS inserted``) reports ``inserted`` true only on a fresh row and leaves an
   existing row's ``updated_at`` untouched, exactly as the no-op update does;
-* ``data @> %s::jsonb`` containment, keyset tuple comparison over the four subject columns,
-  ``jsonb_object_keys`` field counts, ``ON CONFLICT DO NOTHING`` on the op ledger and on the
+* ``data::jsonb @> %s::jsonb`` containment, keyset tuple comparison over the four subject columns,
+  ``json_object_keys`` field counts, ``ON CONFLICT DO NOTHING`` on the op ledger and on the
   record and alias restores, and the ``make_interval`` retention predicates are all modeled.
 
 The primary keys are enforced (a re-insert without ``ON CONFLICT`` raises a real
@@ -43,7 +43,7 @@ from typing import Any
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
@@ -78,9 +78,9 @@ _DECL_COLS = (
 
 
 def _unwrap(value: Any) -> Any:
-    """The stored Python value behind a psycopg ``Jsonb`` wrapper (the store wraps every
-    jsonb parameter); a plain value passes through."""
-    return value.obj if isinstance(value, Jsonb) else value
+    """The stored Python value behind a psycopg ``Json`` or ``Jsonb`` wrapper (the store wraps
+    every json and jsonb parameter); a plain value passes through."""
+    return value.obj if isinstance(value, (Json, Jsonb)) else value
 
 
 def _contains(data: Any, needle: Any) -> bool:
@@ -458,14 +458,18 @@ def _lock_decl_for_guard(cur, pg, norm, params):
     )
 
 
-@_on(r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s GROUP BY subject_kind$")
+@_on(
+    r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s "
+    r"GROUP BY subject_kind( ORDER BY subject_kind)?$"
+)
 def _per_kind_counts(cur, pg, norm, params):
     (state,) = params
     counts: dict[str, int] = {}
     for rec in pg.records.values():
         if rec["state"] == state:
             counts[rec["subject_kind"]] = counts.get(rec["subject_kind"], 0) + 1
-    cur._all = [{"subject_kind": k, "n": n} for k, n in counts.items()]
+    rows = sorted(counts.items()) if "ORDER BY subject_kind" in norm else counts.items()
+    cur._all = [{"subject_kind": k, "n": n} for k, n in rows]
 
 
 @_on(r"SELECT name FROM state_declarations WHERE name = %s FOR (UPDATE|SHARE)$")
@@ -625,7 +629,7 @@ def _count_for_targets(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT key, count\(\*\) AS n FROM state_records, jsonb_object_keys\(data\) AS key WHERE state = %s "
+    r"SELECT key, count\(\*\) AS n FROM state_records, json_object_keys\(data\) AS key WHERE state = %s "
     r"GROUP BY key$"
 )
 def _field_stats_keys(cur, pg, norm, params):
@@ -940,7 +944,7 @@ def _upsert_record_data(cur, pg, norm, params):
 
 @_on(
     r"INSERT INTO state_records \(state, target_kind, target_name, subject_kind, subject_key, data, updated_at\) "
-    r"VALUES \(%s, %s, %s, %s, %s, '\{\}'::jsonb, clock_timestamp\(\)\) ON CONFLICT"
+    r"VALUES \(%s, %s, %s, %s, %s, '\{\}', clock_timestamp\(\)\) ON CONFLICT"
 )
 def _upsert_record_lock(cur, pg, norm, params):
     # apply_ops upsert-lock: fresh row gets '{}' + new stamp (inserted=True); an existing
@@ -1232,7 +1236,7 @@ def _list_subjects_kind(cur, pg, norm, params):
     r"SELECT target_kind, target_name, subject_kind, subject_key, extract\(epoch FROM updated_at\)::float8 "
     r"AS updated_at FROM state_records WHERE state = %s "
     r"AND \(target_kind, target_name, subject_kind, subject_key\) > \(%s, %s, %s, %s\) "
-    r"AND data @> %s::jsonb ORDER BY target_kind, target_name, subject_kind, subject_key LIMIT %s$"
+    r"AND data::jsonb @> %s::jsonb ORDER BY target_kind, target_name, subject_kind, subject_key LIMIT %s$"
 )
 def _search_records(cur, pg, norm, params):
     state, t0, t1, t2, t3, containment, limit = params

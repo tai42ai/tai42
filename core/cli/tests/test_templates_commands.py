@@ -152,6 +152,12 @@ def test_templates_get_with_a_schema_error_prints_the_entry_then_the_error_and_e
     assert result.stderr.strip() == "Error: template error: unexpected '}'"
 
 
+def test_templates_get_keeps_a_schema_errors_line_breaks_and_tabs_on_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = {"id": "prompts/broken.md", "schema": None, "schema_error": "line one\n\tline two\x1b"}
+    result = run_cli(monkeypatch, lambda r: data_response(entry), ["templates", "get", "prompts/broken.md"])
+    assert (result.exit_code, result.stderr) == (1, "Error: line one\n\tline two\n")
+
+
 @pytest.mark.parametrize(
     ("status", "body"),
     [

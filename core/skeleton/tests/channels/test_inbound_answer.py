@@ -850,8 +850,7 @@ async def test_400_bridge_policy_keeps_correlation_bridges_and_sends_no_notice(w
     # A bridge-policy ask treats an unmatched reply as a DIGRESSION: the correlation is KEPT
     # (the ask stays parked), NO participant notice is sent, and the reply is handed to the
     # conversation as a fresh routed turn through the STANDARD target-agnostic accept door
-    # (a tool route and an agent route are dispatched identically — accept's tool-route
-    # dispatch is covered in test_turn.py). The operator event still fires, tagged bridge.
+    # (a tool route and an agent route are dispatched identically). The operator event still fires, tagged bridge.
     store = FakeStore(_entry(on_mismatch=AnswerMismatchPolicy.BRIDGE))
     _stub_forward(monkeypatch, httpx.Response(400, json={"error": "not a valid choice", "retry_in_place": True}))
 

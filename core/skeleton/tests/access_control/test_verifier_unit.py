@@ -107,6 +107,9 @@ class _MintProvider(ApiKeyIdentityProvider):
     async def update_description(self, user_id: str, description: str) -> bool:  # pragma: no cover - unused
         return False
 
+    async def has_identity(self, user_id: str) -> bool:  # pragma: no cover - unused
+        raise NotImplementedError
+
     async def list_identities(self) -> list[tuple[str, str]]:  # pragma: no cover - unused
         return []
 
@@ -351,6 +354,16 @@ async def test_public_exact_and_protected_pattern_both_resolve(monkeypatch):
     pg = FakeAccessControlPg()
     pg.add_route("/mixed", "public")
     pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
+    _wire(monkeypatch, pg)
+    v = _verifier(settings)
+    assert set(await v.resolve_resource_ids("/mixed")) == {"public", "protected"}
+
+
+async def test_every_row_of_one_pattern_resolves(monkeypatch):
+    settings = AccessControlSettings()
+    pg = FakeAccessControlPg()
+    pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
+    pg.add_route("/public-template", "public", pattern=r"^/mixed$")
     _wire(monkeypatch, pg)
     v = _verifier(settings)
     assert set(await v.resolve_resource_ids("/mixed")) == {"public", "protected"}

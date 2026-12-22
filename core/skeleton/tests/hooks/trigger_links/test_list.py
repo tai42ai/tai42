@@ -36,6 +36,27 @@ async def test_list_returns_records_and_prefix_no_token_multipage(store) -> None
         assert row.token_hash_prefix == hash_api_key(tokens[row.record.name])[:12]
 
 
+async def test_list_is_ordered_by_name_whatever_the_scan_order(store, monkeypatch) -> None:
+    for name in ("b", "c", "a"):
+        await create_trigger_link(
+            topic="t",
+            name=name,
+            ttl_seconds=None,
+            tool_kwargs=None,
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+            require_api_key=False,
+            ownership={"owner": "bob", "visibility": "private", "shared_with": None, "enabled": True},
+        )
+    scanned = [store.settings.trigger_name_key(name) for name in ("c", "a", "b")]
+
+    async def scan(cursor=0, match=None, count=None):
+        return 0, scanned
+
+    monkeypatch.setattr(store.redis, "scan", scan)
+    assert [row.record.name for row in await list_trigger_links()] == ["a", "b", "c"]
+
+
 async def test_list_skips_permanent_orphan_warns_but_nil_race_silent(store, caplog) -> None:
     # A live link.
     await create_trigger_link(

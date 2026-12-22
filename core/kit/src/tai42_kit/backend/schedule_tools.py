@@ -6,7 +6,8 @@ run now, exists, delete, share, unshare, the write of a schedule at a session or
 pair, and registers the schedule's
 owned kind over the same store. Each tool has one argument list and one reply on every backend; a
 status reply is ``{"status": ..., "name": name}``. What a store cannot represent is refused here,
-before any write: a paused schedule on a store that holds none, a cadence its scheduler cannot fire.
+before any write: a name it cannot hold, a cadence its scheduler cannot fire, a next run that
+is no date, a paused schedule on a store that holds none.
 
 Every tool that names a schedule asks the one ownership check of it: the list answers the
 caller's reach, a get is a read, run now a use, and every write — update, pause, resume, delete,
@@ -46,6 +47,8 @@ from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
+    check_name_supported,
+    check_next_run_supported,
     owned_schedule,
     owned_stored_schedule,
     written_ownership,
@@ -155,6 +158,10 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             return None
         return stored
 
+    async def stored_by_name() -> list[StoredSchedule]:
+        """Every stored schedule by name: a store promises no order."""
+        return sorted(await store.read_all(), key=lambda stored: stored.name)
+
     async def owner_wrote[T](name: str, act: OwnershipAct, write: Callable[[OwnedSchedule], Awaitable[T]]) -> T | None:
         """``write`` made as the owner's ``act`` on the schedule ``name`` under its lock; ``None`` where not reached."""
 
@@ -174,14 +181,15 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_list_schedules() -> list[dict[str, Any]]:
-        """List every schedule in the caller's reach, paused or not.
+        """List every schedule in the caller's reach, paused or not, by name.
 
         Each row carries the schedule's ``name``, the ``target_kind`` and ``target_name`` it fires, its ``cadence``,
         ``paused``, its ownership fields (``enabled``, ``owner``, ``visibility``,
         ``shared_with``), its next run (``next_run_at_ts`` and ``next_run_at_iso``, ``None`` when
-        it has none) and its last scheduling ``error`` — never its arguments.
+        it has none) and its last scheduling ``error`` — never its arguments. A paused schedule's next
+        run is the one it makes if resumed before then.
         """
-        keyed = [(stored, owned_schedule(stored)) for stored in await store.read_all()]
+        keyed = [(stored, owned_schedule(stored)) for stored in await stored_by_name()]
         reached = await tai42_app.ownership.in_reach(keyed, feature=SCHEDULE_FEATURE)
         return [listing_row(stored).model_dump(mode="json") for stored, _ in reached]
 
@@ -212,11 +220,13 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         - ``new_schedule``: seconds (int/float), a 5-field crontab string, or a cadence dict; the
           new cadence. Omitted, the cadence is kept.
         - ``next_run_in_ms``: the next run, in milliseconds from now.
-        - ``next_run_at_ts``: the next run, as a POSIX timestamp. Ignored when ``next_run_in_ms``
-          is given.
+        - ``next_run_at_ts``: the next run, as a POSIX timestamp in seconds. Ignored when
+          ``next_run_in_ms`` is given.
 
-        A new cadence without a next run takes its next run from the backend's own rule for a new
-        cadence. Replies ``{"status": "updated", "name", "previous_schedule", "new_schedule",
+        A next run already past is due at once; one before 1970 or after the year 9999 is refused.
+
+        A new cadence without a next run first runs at its next time from now: one interval on, or the
+        crontab's next match. Replies ``{"status": "updated", "name", "previous_schedule", "new_schedule",
         "next_run_at_ts", "next_run_at_iso"}``; ``{"status": "skipped", "name", "message"}`` when
         nothing is given; ``{"status": "not_found", "name"}`` when no schedule of that name is the
         caller's own.
@@ -232,6 +242,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             check_cadence_supported(store, cadence, label)
         if next_run_in_ms is not None:
             next_run_at_ts = datetime.now(UTC).timestamp() + next_run_in_ms / 1000.0
+        if next_run_at_ts is not None:
+            check_next_run_supported(next_run_at_ts)
         updated = await owner_wrote(
             name, OwnershipAct.EDIT, lambda _: store.update(name, cadence=cadence, next_run_at_ts=next_run_at_ts)
         )
@@ -251,7 +263,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_resume_schedule(name: str) -> dict[str, Any]:
-        """Resume a paused schedule, so it fires on its cadence again.
+        """Resume a paused schedule, so it fires on its cadence again; the runs it missed are not made up.
 
         Replies ``{"status": "resumed", "name"}``, or ``not_found`` when no schedule of that name
         is the caller's own. On a backend that holds no paused schedule, no stored schedule is
@@ -280,8 +292,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_run_schedule_now(name: str) -> dict[str, Any]:
-        """Run a schedule at once; its cadence is kept. The run is a use of the schedule.
+        """Run a schedule once at once, its cadence and its next run kept, a paused one staying paused.
 
+        The run is a use of the schedule.
         Replies ``{"status": "queued", "name"}``, or ``not_found`` when no schedule of that name is
         in the caller's reach; a disabled schedule is refused ``schedule <name> is disabled``.
         """
@@ -355,6 +368,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         a name already stored is its owner's edit, its ownership kept.
         """
         assert_platform_schedule_write()
+        check_name_supported(store, name, label)
         record_cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(cadence)
         check_cadence_supported(store, record_cadence, label)
         async with written_ownership(store, name) as ownership:
@@ -372,7 +386,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_export_schedules() -> list[dict[str, Any]]:
-        """Export every schedule as a ``ScheduleRecord`` dump that ``backend_import_schedules`` takes back.
+        """Export every schedule, by name, as a ``ScheduleRecord`` dump that ``backend_import_schedules`` takes back.
 
         Each record carries the schedule's ``name``, the ``target_kind`` and ``target_name`` it fires, its ``args`` and
         ``kwargs``, its ``cadence``, ``paused`` and its ``ownership`` — its definition, never its
@@ -381,7 +395,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         """
         assert_platform_schedule_export()
         records: list[dict[str, Any]] = []
-        for stored in await store.read_all():
+        for stored in await stored_by_name():
             target_kind, target_name, kwargs = split_fired_target(stored.name, stored.kwargs, settings().tool_name_arg)
             record = ScheduleRecord(
                 name=stored.name,
@@ -413,9 +427,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         stored is left untouched and its row's index listed in ``skipped_existing``; under
         ``overwrite`` it is replaced. A new name is created under both.
 
-        A record the backend cannot represent is refused as an error row before any write: a
-        cadence its scheduler cannot fire, and a paused record on a backend that holds no paused
-        schedule (counted in ``skipped`` too). A record that fails validation, whose arguments have
+        A record the backend cannot represent is refused as an error row before any write: a name
+        its store cannot hold, a cadence its scheduler cannot fire, and a paused record on a backend
+        that holds no paused schedule (counted in ``skipped`` too). A record that fails validation, whose arguments have
         no faithful JSON form, or whose write fails is an error row with its reason; the other
         records still import.
 
@@ -434,6 +448,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
                 owned_schedule(record)
                 job_args, job_kwargs = job_arguments(record.args, record.kwargs)
                 record = record.model_copy(update={"args": job_args, "kwargs": job_kwargs})
+                check_name_supported(store, record.name, label)
                 check_cadence_supported(store, record.cadence, label)
                 if record.paused and not store.holds_paused:
                     skipped += 1

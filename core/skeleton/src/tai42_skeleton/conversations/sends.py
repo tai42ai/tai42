@@ -211,6 +211,25 @@ def _log_placement(record: ConversationRecord, placement: SendPlacement) -> None
         )
 
 
+def _log_early_receipts(record: ConversationRecord, placement: SendPlacement) -> None:
+    """One line per message of ``record`` the channel reported before the send returned."""
+    for provider_message_id, status in placement.receipts.items():
+        if status is DeliveryStatus.FAILED:
+            logger.error(
+                "conversations: %s: the channel reported message %r FAILED before the send returned; the record is "
+                "written %s",
+                _who(record),
+                provider_message_id,
+                placement.detail,
+            )
+        else:
+            logger.info(
+                "conversations: %s: the channel reported message %r delivered before the send returned",
+                _who(record),
+                provider_message_id,
+            )
+
+
 async def _complete(
     store: ConversationRecordStore,
     begun: ConversationRecord,
@@ -260,6 +279,7 @@ async def _complete(
         )
         return
     _log_placement(completed, result)
+    _log_early_receipts(completed, result)
     if result.code in (0, 1) and result.detail == DeliveryStatus.PROVISIONAL.value:
         from tai42_skeleton.conversations import delivery as _pkg
 

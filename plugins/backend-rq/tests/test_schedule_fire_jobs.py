@@ -16,9 +16,10 @@ import pytest
 from rq import Queue, SimpleWorker
 from rq.job import Job, JobStatus
 from rq.registry import FailedJobRegistry
-from tai42_contract.backend import CrontabCadence, IntervalCadence, StoredSchedule
+from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
 from tai42_contract.sessions import HandedInput
 from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_INPUT_ARG,
@@ -27,8 +28,10 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_TARGET_KIND_ARG,
 )
 
-from tai42_backend_rq import fire_scheduler, schedules
+from tai42_backend_rq import fire_scheduler, schedule_store, schedules
+from tai42_backend_rq.fire_scheduler import latest_fire_id
 from tai42_backend_rq.job_loop import PrivateLoopJob
+from tai42_backend_rq.schedule_store import RqScheduleStore
 from tai42_backend_rq.schedules import apply_normalized_schedule, scheduler_for
 from tai42_backend_rq.settings import rq_settings
 from tai42_backend_rq.tasks import tool_execution
@@ -96,8 +99,9 @@ def _schedule(conn: Any) -> Job:
 
 
 def _fire(conn: Any) -> None:
-    """Move the schedule's due fire onto its queue, as a pass of the beat does."""
+    """Make the schedule due, then move its fire onto its queue, as a pass of the beat does."""
     scheduler = scheduler_for(conn)
+    conn.zadd(scheduler.scheduled_jobs_key, {_SCHEDULE: fire_scheduler.datetime.now(UTC).timestamp()})
     scheduler.enqueue_job(scheduler.job_class.fetch(_SCHEDULE, connection=conn))
 
 
@@ -186,12 +190,11 @@ def test_two_fires_of_one_schedule_are_two_jobs_delivering_two_inputs(
 
 def _failing_schedule(conn: Any, **cadence: Any) -> None:
     """A schedule whose every fire fails, on ``cadence`` (``interval`` seconds or a ``cron_string``)."""
-    scheduler = scheduler_for(conn)
     if "cron_string" in cadence:
         cron = CrontabCadence.model_validate({"expression": cadence["cron_string"]})
-        asyncio.run(apply_normalized_schedule(scheduler, cron, "json.loads", ["{"], {}, _SCHEDULE))
+        asyncio.run(apply_normalized_schedule(conn, cron, "json.loads", ["{"], {}, _SCHEDULE))
         return
-    scheduler.schedule(
+    scheduler_for(conn).schedule(
         scheduled_time=datetime.now(UTC) - timedelta(seconds=1),
         func="json.loads",
         args=["{"],
@@ -298,3 +301,73 @@ def test_a_cron_schedule_s_first_run_is_its_re_arm_from_the_same_instant(
     re_armed, _ = _re_armed(rq_server)
 
     assert first_run == re_armed
+
+
+# --- the store's run by hand and its new cadence, over the real scheduler ---------------
+
+
+@pytest.fixture
+def store(rq_server: Any, monkeypatch: pytest.MonkeyPatch) -> RqScheduleStore:
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(rq_server))
+    return RqScheduleStore()
+
+
+async def _written(store: RqScheduleStore, cadence: IntervalCadence | CrontabCadence) -> None:
+    await store.write(
+        ScheduleRecord(
+            name=_SCHEDULE,
+            target_kind="tool",
+            target_name="echo",
+            cadence=cadence,
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "cadence", [IntervalCadence(every=3600), CrontabCadence(minute="0")], ids=["interval", "crontab"]
+)
+@pytest.mark.parametrize("next_run_set", [False, True], ids=["on-the-cadence", "next-run-set"])
+async def test_a_run_by_hand_queues_one_job_and_keeps_the_next_run(
+    rq_server: Any, store: RqScheduleStore, cadence: IntervalCadence | CrontabCadence, next_run_set: bool
+) -> None:
+    await _written(store, cadence)
+    if next_run_set:
+        await store.update(
+            _SCHEDULE, cadence=None, next_run_at_ts=(datetime.now(UTC) + timedelta(seconds=90)).timestamp()
+        )
+    else:
+        # Off what a re-arm from now would give, for either cadence.
+        rq_server.zincrby(scheduler_for(rq_server).scheduled_jobs_key, -7, _SCHEDULE)
+    before = _next_run(rq_server)
+
+    assert await store.run_now(_SCHEDULE) is True
+
+    (fire_id,) = _queue(rq_server).job_ids
+    assert _next_run(rq_server) == before
+    assert latest_fire_id(rq_server, _SCHEDULE) == fire_id
+
+
+async def test_a_run_by_hand_of_an_overdue_schedule_keeps_its_failure_one_interval(
+    rq_server: Any, store: RqScheduleStore
+) -> None:
+    await _written(store, IntervalCadence(every=60))
+    await store.update(_SCHEDULE, cadence=None, next_run_at_ts=(datetime.now(UTC) - timedelta(hours=1)).timestamp())
+    await store.run_now(_SCHEDULE)
+    (fire_id,) = _queue(rq_server).job_ids
+    assert Job.fetch(fire_id, connection=rq_server).failure_ttl == 60
+
+
+# rq-scheduler 0.14.0 reads the clock through the deprecated ``datetime.utcnow``.
+@pytest.mark.filterwarnings("ignore:datetime.datetime.utcnow:DeprecationWarning")
+async def test_a_new_interval_alone_first_runs_one_interval_on(rq_server: Any, store: RqScheduleStore) -> None:
+    await _written(store, CrontabCadence(minute="0"))
+    before = datetime.now(UTC)
+
+    assert await store.update(_SCHEDULE, cadence=IntervalCadence(every=7200), next_run_at_ts=None) is True
+
+    ahead = (_next_run(rq_server) - before).total_seconds()
+    assert 7199 <= ahead <= 7205
+    scheduler_for(rq_server).enqueue_jobs()
+    assert _queue(rq_server).job_ids == []

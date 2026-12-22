@@ -16,14 +16,19 @@ BOTH packages are importable — keeps that table honest:
   key reds here. Any other hand-written ``columns=`` is allowed only where the route
   yields no single-list table (an opaque body, a multi-list envelope, a locally
   reshaped payload).
+* **Tables printed with ``print_records``** — a command that shapes its rows itself prints
+  without ``emit_records``; each field its columns show is one its route's rows send, a
+  computed column standing for the fields ``_PRINTED_TABLES`` declares.
 """
 
 from __future__ import annotations
 
 import ast
+import importlib
 import importlib.util
 from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -133,13 +138,14 @@ def _renders_via_emit_result(func: ast.FunctionDef) -> bool:
     )
 
 
-def _command_functions() -> list[tuple[str, ast.FunctionDef]]:
+def _command_functions(renderer: str = "emit_records") -> list[tuple[str, ast.FunctionDef]]:
+    """Every function of the command modules that calls ``renderer``, labelled by its module and name."""
     functions: list[tuple[str, ast.FunctionDef]] = []
     for path in sorted(_COMMANDS_DIR.glob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and any(
-                isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "emit_records"
+                isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == renderer
                 for sub in ast.walk(node)
             ):
                 functions.append((f"{path.name}::{node.name}", node))
@@ -199,6 +205,66 @@ def test_no_silent_hand_fallback_where_a_model_exists() -> None:
         for fallback in _hand_fallbacks(func, _route_columns.ROUTE_TABLE_SHAPES)
     ]
     assert not offenders, f"silent hand-fallback where a response model could derive the columns: {offenders}"
+
+
+class _PrintedTable(NamedTuple):
+    """Where the rows of a ``print_records`` table come from: the keys of the route's body that hold
+    them, and the row fields each computed column is computed from."""
+
+    row_keys: tuple[str, ...]
+    computed: dict[str, tuple[str, ...]]
+
+
+_PRINTED_TABLES = {
+    "agents.py::list_agents": _PrintedTable(("items",), {"active_version": ("version",)}),
+    "fleet.py::list_workers": _PrintedTable(
+        ("workers",),
+        {
+            "gen": ("generation",),
+            "state": ("state", "stale"),
+            "seen-since": ("beat_at",),
+            "last-op": ("last_op",),
+        },
+    ),
+    "mcp.py::list_mcp_advertised_tools": _PrintedTable(("tools",), {}),
+    "session.py::list_sessions": _PrintedTable(("items",), {"origin_key": ("origin",)}),
+}
+
+
+def _printing_commands() -> dict[str, ast.FunctionDef]:
+    """The commands that call ``print_records`` themselves, not through ``emit_records``."""
+    functions = dict(_command_functions("print_records"))
+    del functions["_common.py::emit_records"]
+    return functions
+
+
+def _printed_columns(label: str, func: ast.FunctionDef) -> tuple[str, ...]:
+    """The columns of the one ``print_records`` call of ``func``, a literal or a constant of its module."""
+    (columns,) = [
+        node.args[1]
+        for node in ast.walk(func)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print_records"
+    ]
+    if isinstance(columns, ast.Name):
+        module = importlib.import_module(f"tai42_cli.commands.{label.partition('.py::')[0]}")
+        return tuple(getattr(module, columns.id))
+    return _column_names(columns)
+
+
+def test_every_command_that_calls_print_records_declares_its_table() -> None:
+    assert _printing_commands().keys() == _PRINTED_TABLES.keys()
+
+
+@pytest.mark.parametrize("label", _PRINTED_TABLES)
+def test_every_column_of_a_printed_table_is_a_field_its_route_sends(label: str) -> None:
+    func, table = _printing_commands()[label], _PRINTED_TABLES[label]
+    ((method, path),) = _covers_routes(func)
+    gen = _load_generator()
+    (model,) = [m.response_model for m in gen.load_api_routes() if m.path == path and method in m.methods]
+    body = gen._body_fields(model)
+    sent = {field for key in table.row_keys for field in gen._row_columns(gen._list_element(body[key].annotation))}
+    shown = {field for column in _printed_columns(label, func) for field in table.computed.get(column, (column,))}
+    assert shown <= sent, f"{label} shows fields {method} {path} does not send: {sorted(shown - sent)}"
 
 
 @pytest.mark.parametrize(

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from tai42_contract.conversations import ConversationRoute, door_channel
@@ -31,7 +31,7 @@ from tai42_skeleton.conversations.record_send_scripts import (
     _END_SEND_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import decode_landing
-from tai42_skeleton.conversations.record_write import RecordWriteMixin
+from tai42_skeleton.conversations.record_write import RecordWriteMixin, decode_receipts
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -54,11 +54,12 @@ class SendPlacement:
     ``code`` is 1 placed in its thread, 0 recorded while its route was gone (no thread index
     written), -1 removed or gone (``detail`` is ``gone``, ``forgotten`` or ``person_closed``), -2
     the row was no longer ``sending`` (``detail`` is its status). On 1 and 0 ``detail`` is the
-    status written.
+    status written. ``receipts`` is each sent message's report a completion took onto the record.
     """
 
     code: int
     detail: str
+    receipts: dict[str, DeliveryStatus] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -170,7 +171,8 @@ class RecordSendMixin(RecordWriteMixin):
     async def complete_send_record(self, record: ConversationRecord, *, route: ConversationRoute) -> SendPlacement:
         """Complete a ``sending`` record from its outcome: ``record`` carries the outcome's fields and ``sends``.
 
-        Moves it to ``provisional`` (or ``delivered`` when it already carries an ask reply), writes
+        Moves it to ``provisional``, or to a terminal: ``delivered`` when it already carries an ask reply,
+        else what the receipts its sent ids already took decide. Writes
         keyspace 3 and the message refs of its sent ids and places it in its thread. ``route`` is
         the route it was begun on, whose in-flight set holds it; a landing in a route-keyed thread
         stamps the writer of the door that route gives the outcome's thread.
@@ -187,6 +189,7 @@ class RecordSendMixin(RecordWriteMixin):
         keys.extend(
             self.settings.keyspace.message_ref_key(channel, our_identity, record.client_address, pid) for pid in ids
         )
+        keys.extend(self.settings.keyspace.receipt_flag_key(channel, pid) for pid in ids)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
@@ -211,10 +214,11 @@ class RecordSendMixin(RecordWriteMixin):
                     thread_door(route, record.thread_id) or "",
                     self.settings.keyspace.writer_prefixes(),
                     self.settings.keyspace.receipt_flag_prefixes(),
+                    json.dumps(ids),
                 )
             )
         await self._announce_landed(record.message_id, landing)
-        return SendPlacement(code=landing.code, detail=landing.detail)
+        return SendPlacement(code=landing.code, detail=landing.detail, receipts=decode_receipts(landing.row))
 
     async def end_send_record(self, record: ConversationRecord, *, status: SendEndStatus, error: str) -> SendPlacement:
         """End a ``sending`` record that gave no outcome as ``status`` with ``error``, in its begin thread.

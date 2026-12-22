@@ -12,7 +12,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
@@ -161,8 +161,8 @@ class _DeclarationStore(_StoreBase):
                 (
                     name,
                     description,
-                    Jsonb(schema),
-                    Jsonb(effective),
+                    Json(schema),
+                    Json(effective),
                     Jsonb(list(subject_kinds)),
                     default_subject_kind,
                     retention_days,
@@ -199,8 +199,8 @@ class _DeclarationStore(_StoreBase):
                 (
                     name,
                     description,
-                    Jsonb(schema),
-                    Jsonb(effective_schema),
+                    Json(schema),
+                    Json(effective_schema),
                     Jsonb(list(subject_kinds)),
                     default_subject_kind,
                     retention_days,
@@ -268,7 +268,7 @@ class _DeclarationStore(_StoreBase):
 
         A top-level key is present in ``data`` only while it holds data, so a per-key count
         IS the count of records holding that field; ``per_kind`` counts records by subject
-        kind.
+        kind, by kind name.
         """
         async with (
             _pool(_settings()) as pool,
@@ -279,13 +279,14 @@ class _DeclarationStore(_StoreBase):
             count_row = await cur.fetchone()
             records = 0 if count_row is None else int(count_row["n"])
             await cur.execute(
-                "SELECT key, count(*) AS n FROM state_records, jsonb_object_keys(data) AS key "
+                "SELECT key, count(*) AS n FROM state_records, json_object_keys(data) AS key "
                 "WHERE state = %s GROUP BY key",
                 (state,),
             )
             per_field = {row["key"]: int(row["n"]) for row in await cur.fetchall()}
             await cur.execute(
-                "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s GROUP BY subject_kind",
+                "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s "
+                "GROUP BY subject_kind ORDER BY subject_kind",
                 (state,),
             )
             per_kind = {row["subject_kind"]: int(row["n"]) for row in await cur.fetchall()}

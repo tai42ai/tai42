@@ -82,6 +82,12 @@ class ToolsFacet(_Facet):
             key, arguments, offload_sync=offload_sync, continues_chain=continues_chain, extras=extras
         )
 
+    def checked_return(self, name: str, returned: Any, check: Callable[[Any], None]) -> Any:
+        """``returned``, what the wrapped tool ``name`` returned, as an extension hands it on once ``check`` read it."""
+        from tai42_skeleton.tools.binding.in_process_run import checked_return
+
+        return checked_return(name, returned, check)
+
     def extras(self) -> Mapping[str, Any]:
         """The ambient door ``extras`` the current run was started with (empty when none)."""
         from tai42_contract.tools import current_extras

@@ -576,7 +576,9 @@ def retry_state_pending_save(
 def discard_state_pending_save(
     ctx: typer.Context,
     save_id: Annotated[str, typer.Argument(metavar="ID", help="The failed pending save's, or held writes', id.")],
-    yes: Annotated[bool, typer.Option("--yes", help="Confirm: its writes and calls are never applied.")] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", help="Confirm: what it has not applied is dropped, records already applied stay.")
+    ] = False,
 ) -> None:
     """Discard a failed pending save, releasing its subjects, or writes held for a reply's outcome, for good."""
     if not yes:

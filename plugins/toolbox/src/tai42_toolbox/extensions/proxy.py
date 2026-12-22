@@ -38,9 +38,8 @@ def proxy(func, name, description):
         proxies = kwargs.pop("proxies", None)
         cfg = await build_route(proxies)
         with route(cfg):
-            if inspect.iscoroutinefunction(func):
-                return await func(*args, **kwargs)
-            return func(*args, **kwargs)
+            result = func(*args, **kwargs)
+            return await result if inspect.isawaitable(result) else result
 
     sig = inspect.signature(func)
     proxies_param = inspect.Parameter(

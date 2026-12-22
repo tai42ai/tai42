@@ -1,8 +1,8 @@
 """Record models for the generic versioned-document store.
 
 The store is a first-class persistence primitive: append-only versions over an
-opaque JSONB ``body``, plus an active-version pointer, discriminated by ``kind``.
-It knows nothing about what any ``kind`` stores — presets, AC policies, authored
+opaque JSON ``body``, read back as it was written, plus an active-version pointer,
+discriminated by ``kind``. It knows nothing about what any ``kind`` stores — presets, AC policies, authored
 agents are all typed VIEWS on top. Identity is ``(kind, name)`` throughout.
 """
 

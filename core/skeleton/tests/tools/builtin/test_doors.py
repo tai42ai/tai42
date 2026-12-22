@@ -329,7 +329,7 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
     ac_settings = AccessControlSettings()
     redis = ACFakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key('run-key')}": {
+            redis_identity_settings().record_key(hash_api_key("run-key")): {
                 "user_id": "runner",
                 "description": "d",
                 "owner_user_id": "owner1",
@@ -379,7 +379,7 @@ async def test_a_minted_key_s_event_tool_reaches_the_thread_its_http_message_ope
     # thread its caller principal keys, and the event tool under the same key addresses it.
     redis = ACFakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key('run-key')}": {
+            redis_identity_settings().record_key(hash_api_key("run-key")): {
                 "user_id": "runner",
                 "description": "d",
                 "owner_user_id": "owner1",

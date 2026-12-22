@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -263,6 +264,59 @@ async def test_a_failed_terminal_whose_outcome_holds_a_non_finite_float_records_
     assert data["status"] == "failed"
     assert data["error"] == "the outcome of tool 'alpha' holds a number JSON cannot carry (nan)"
     assert "outcome" not in data
+
+
+class _Colour(Enum):
+    """An enum whose member is no JSON value."""
+
+    RED = "red"
+
+
+async def test_a_failed_terminal_whose_outcome_holds_an_object_json_has_no_form_for_records_why_and_no_outcome(wired):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": {"colour": _Colour.RED}})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == "the outcome of tool 'alpha' has no JSON: Object of type _Colour is not JSON serializable"
+    assert "outcome" not in data
+
+
+class _Unprintable:
+    """An object that has no text."""
+
+    def __repr__(self) -> str:
+        raise ValueError("no text")
+
+
+_NUMBER_OF_TOO_MANY_DIGITS = 10**5000
+
+
+@pytest.mark.parametrize(
+    ("held", "reason"),
+    [
+        pytest.param(
+            _Unprintable(),
+            "the outcome of tool 'alpha' has no JSON: Object of type _Unprintable is not JSON serializable",
+            id="an-object",
+        ),
+        pytest.param(
+            _NUMBER_OF_TOO_MANY_DIGITS, "the outcome of tool 'alpha' has no JSON: Exceeds the limit", id="a-number"
+        ),
+        pytest.param({_NUMBER_OF_TOO_MANY_DIGITS: "\ud800"}, "Exceeds the limit", id="a-key-above-a-lone-surrogate"),
+    ],
+)
+async def test_a_failed_terminal_whose_outcome_has_no_text_records_why_and_no_outcome(wired, caplog, held, reason):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": held})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"].startswith(reason)
+    assert "outcome" not in data
+    assert "tool run failed: <dict whose repr raised ValueError>" in caplog.text
 
 
 async def test_unknown_tool_is_rejected_404_before_a_record_is_created(wired):

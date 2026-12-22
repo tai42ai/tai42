@@ -178,7 +178,9 @@ def _render_steps_body(
         ordered = element_drawing_order(elements, properties)
         names = field_names_of(ordered)
         merged = _drawable_date_ranges(names, field_by_name)
-        skipped = set(merged.values())
+        grouped_times = {start: _page_times(start, end, names, properties) for start, end in merged.items()}
+        # A group stands at its START, and any of its other members may be declared before it.
+        skipped = {*merged.values(), *(time for times in grouped_times.values() for time in times.values())}
         rendered: list[str] = []
         for element in ordered:
             if element.get("kind") != "field":
@@ -188,9 +190,7 @@ def _render_steps_body(
             if name in skipped:
                 continue
             if name in merged:
-                times = _page_times(name, merged[name], names, properties)
-                skipped.update(times.values())
-                drawn_times = {date_name: control(time_name) for date_name, time_name in times.items()}
+                drawn_times = {date_name: control(time_name) for date_name, time_name in grouped_times[name].items()}
                 group = date_range_group(name, merged[name], field_by_name, values, field_wording, drawn_times)
                 rendered.append(_field_row(name, field_by_name[name][0], group))
             else:

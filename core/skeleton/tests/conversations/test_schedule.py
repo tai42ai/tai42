@@ -44,6 +44,7 @@ from .conftest import (
     sent,
     serve_tool,
 )
+from .delivery_harness import pass_delivery_lease
 from .fake_record_redis import FakeRecordRedis
 
 _PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("turn_probe", default="default")
@@ -181,6 +182,7 @@ async def test_redrive_resumes_a_stranded_pending_record(conversations_env, monk
         updated_at=now,
     )
     await create_record(_store(), record)
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.redrive_pending()
     await _settle()

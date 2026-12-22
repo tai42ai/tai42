@@ -2,8 +2,8 @@
 
 The encoder, references, the run-trace opener, the OpenTelemetry writer, and the row preview.
 
-Everything here except ``encode_payload`` is importable without the ``monitoring`` extra;
-``encode_payload`` (orjson) is imported on first access.
+Everything here is importable without the ``monitoring`` extra; ``encode_payload`` is imported on first
+access, so a caller that records nothing loads no encoder.
 """
 
 from __future__ import annotations

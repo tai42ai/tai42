@@ -178,6 +178,7 @@ def test_control_characters_are_stripped_and_a_texts_line_breaks_and_tabs_kept()
     result = {"call_id": "c1", "name": "read", "ok": True, "result": "\x9bx", "error": None}
     assert _printed(_frame("tool.result", result)) == '#1 tool.result read ok\n"x"\n'
     assert _printed(_frame("later\x1b.event", {})) == "#1 later.event {}\n"
+    assert _printed(_frame("session.failed", {"cau\x07se\x9b": "v\x07"})) == "#1 session.failed cause=v\n"
 
 
 def test_deltas_grow_one_line_and_an_equal_final_is_not_printed_again() -> None:

@@ -18,6 +18,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
+from pydantic import BaseModel
 from tai42_contract.errors import ErrorKind
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import ClientToolError, ToolRetryPolicy
@@ -26,6 +27,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.tools import RunResultAnswer
 from tai42_skeleton.operations.tools import run_tool as run_tool_at_the_door
+from tai42_skeleton.tools.binding.in_process_run import preset_return
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.mcp_surface import clean_server
@@ -44,6 +47,8 @@ _BASE = "answering"
 _PRESET = "answering_preset"
 _LONE = "a\ud83d"
 _IMAGE = Image(data=b"image-bytes", format="png")
+_RESULT = ToolResult(structured_content={"k": "v"})
+_FAILED = CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True)
 
 #: A policy that fires an attempt again on the failure an encoder raises of a value it cannot render.
 _RETRIES_BAD_INPUT: ToolRetryPolicy = retry_policy(retryable=(ErrorKind.BAD_INPUT,))
@@ -304,6 +309,52 @@ def test_a_branch_over_a_preset_gets_the_presets_mapped_value_over_one_run_of_th
         assert len(runs) == 1
 
     _over(lambda: {"k": "v"}, body, output_map=".k", extensions=[["exta"]])
+
+
+class _Reply(BaseModel):
+    """A model a tool returns."""
+
+    k: str
+
+
+async def _handed_to_an_extension(returned: Any) -> Any:
+    preset = await app.tools.get_tool(_PRESET)
+    assert isinstance(preset, PresetTool)
+    return await preset_return(preset, returned)
+
+
+@pytest.mark.parametrize(
+    ("returned", "handed"),
+    [
+        (_Reply(k="v"), {"k": "v"}),
+        ([_IMAGE, _Reply(k="v")], [_IMAGE, {"k": "v"}]),
+        (_RESULT, _RESULT),
+        (_FAILED, _FAILED),
+    ],
+    ids=["a-model", "a-media-beside-a-model", "a-tool-result", "a-failed-call"],
+)
+def test_a_schema_checked_return_reaches_an_extension_as_the_json_the_schema_read(returned: Any, handed: Any) -> None:
+    async def body(_runs: list[int]) -> None:
+        assert await _handed_to_an_extension(returned) == handed
+
+    _over(lambda: None, body, output_schema={})
+
+
+def test_a_mapped_tool_result_reaches_an_extension_as_the_mapped_value() -> None:
+    async def body(_runs: list[int]) -> None:
+        assert await _handed_to_an_extension(_RESULT) == {"mapped": "v"}
+
+    _over(lambda: None, body, output_map="{mapped: .k}")
+
+
+def test_a_return_no_stage_reads_reaches_an_extension_as_it_is() -> None:
+    returned = {"k": (item for item in (1, 2))}
+
+    async def body(_runs: list[int]) -> None:
+        assert await _handed_to_an_extension(returned) is returned
+        assert list(returned["k"]) == [1, 2]
+
+    _over(lambda: None, body)
 
 
 @pytest.mark.usefixtures("sleeps")

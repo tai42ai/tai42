@@ -19,6 +19,7 @@ from tai42_contract.sessions import SessionInput, SessionRecord, SessionState
 from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.limits import effective_limits
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import (
     InputAccepted,
@@ -28,7 +29,10 @@ from tai42_skeleton.operations.response_models.sessions import (
     StopAccepted,
 )
 from tai42_skeleton.operations.sessions.input_seam import InputDoorNotHeldError, deliver_input, ended_refusal
-from tai42_skeleton.operations.sessions.session_open import refuse_beyond_calling_session
+from tai42_skeleton.operations.sessions.session_open import (
+    refuse_beyond_calling_session,
+    refuse_environment_beyond_reach,
+)
 from tai42_skeleton.operations.sessions.session_views import (
     caller,
     not_yours,
@@ -229,7 +233,8 @@ async def close_session(session_id: str, force: bool = False) -> dict[str, Any]:
 async def move_session_version(session_id: str, version: int | None = None) -> dict[str, Any]:
     """Move the session to ``version`` of its template (the active one without one).
 
-    Refused while a turn runs or waits or work is open, and once the session has ended.
+    Refused while a turn runs or waits or work is open, once the session has ended, and for a version of another kind
+    than the session's.
     """
     record = await reached_session(session_id)
     refuse_busy(record)
@@ -243,8 +248,14 @@ async def move_session_version(session_id: str, version: int | None = None) -> d
     if version not in known:
         raise NotFoundError(f"agent {record.agent} has no version {version}")
     target = await template_at(record.agent, version)
+    if target.kind != record.kind:
+        raise BadRequestError(
+            f"version {version} of agent {record.agent} is of kind {target.kind}; this session runs kind {record.kind}"
+        )
     await reached_build_sources(target)
     await refuse_beyond_calling_session(target)
+    limits = await effective_limits(caller())
+    refuse_environment_beyond_reach(target, limits.values.environment_reach)
     return await session_view(await _command(session_id, "agent_version", {"version": version}))
 
 

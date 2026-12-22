@@ -48,7 +48,7 @@ def reference_refusal(missing: Sequence[RegistryReference]) -> str:
 
 async def _agent_template_names() -> set[str]:
     """The names of the agent templates the store holds."""
-    return set(await agent_template_store().list_newest())
+    return set(await agent_template_store().list_active())
 
 
 async def _unresolved_names(refs: list[RegistryReference]) -> set[RegistryReference]:

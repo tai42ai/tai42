@@ -33,6 +33,7 @@ from .conftest import (
     echo,
     serve_tool,
 )
+from .delivery_harness import pass_delivery_lease
 
 
 async def test_accept_channel_happy_path(conversations_env, monkeypatch):
@@ -395,6 +396,7 @@ async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(conv
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
+    pass_delivery_lease(monkeypatch)
     await delivery_module.sweep_stalled_deliveries()
     await _settle()
 

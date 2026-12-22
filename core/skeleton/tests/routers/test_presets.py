@@ -879,6 +879,29 @@ def test_emit_rollback_baked_key_change_emits(versioning_pg, emit):
     asyncio.run(run())
 
 
+def test_emit_reordered_output_fields_emit(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            fields = {"city": {"type": "string"}, "units": {"type": "string"}}
+            reordered = {"type": "object", "properties": dict(reversed(fields.items()))}
+            await _create_versioned("wv", output_schema={"type": "object", "properties": fields})
+            for emitted in (["tool"], []):  # the reorder, then the same version again
+                emit.clear()
+                resp = await router.save_version(
+                    json_request("POST", "/api/presets/wv/versions", name="wv", body={"output_schema": reordered})
+                )
+                assert resp.status_code == 200
+                assert emit == emitted
+            emit.clear()
+            resp = await router.rollback_preset(
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+            )
+            assert resp.status_code == 200
+            assert emit == ["tool"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.usefixtures("as_the_platform")
 def test_emit_rollback_extensions_only_change_emits(versioning_pg, emit):
     async def run():

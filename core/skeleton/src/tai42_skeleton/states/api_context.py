@@ -11,8 +11,8 @@ carrying per-door copies that drift.
 
 The three live doors (the synchronous run-tool door, the MCP edge, the model-call door) wrap their
 run in :func:`live_door_scope` — the run attribution and the subject context, both read from the
-identity the door bound; the run-tool door and the MCP edge refuse an un-encodable failed outcome
-through :func:`unencodable_outcome`.
+identity the door bound; the run-tool door and the MCP edge refuse a failed outcome holding a lone
+surrogate or nested past the deepest answer through :func:`unencodable_outcome`.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.states.context import current_state_context, state_context
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_lone_surrogate
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_unencodable_place
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -98,13 +98,14 @@ def live_door_scope(door: str, subject: StateSubject | None, *, attribute: bool)
 
 
 def unencodable_outcome(tool_name: str, outcome: Any) -> ToolResultEncodingError | None:
-    """The refusal for a failed outcome no JSON encoder can render, or ``None`` when it encodes.
+    """The refusal for a failed ``outcome`` holding a lone UTF-16 surrogate or nested too deep, else ``None``.
 
-    A lone UTF-16 surrogate passes ``json.dumps`` but breaks the utf-8 wire encode; the refusal
-    names the tool and the offending JSON path, and the finding is logged at WARNING. Each door
-    raises it through its own error.
+    A surrogate passes ``json.dumps`` but breaks the utf-8 wire encode; too deep is past the deepest
+    answer, which an outcome that holds itself always is. The contract promises the rest: an outcome is
+    a plain JSON mapping. The refusal names the tool and the offending JSON path, and the finding is
+    logged at WARNING. Each door raises it through its own error.
     """
-    offending_path = find_lone_surrogate(outcome)
+    offending_path = find_unencodable_place(outcome)
     if offending_path is None:
         return None
     logger.warning("tool %r failed with an outcome that cannot be JSON-encoded at %s", tool_name, offending_path)

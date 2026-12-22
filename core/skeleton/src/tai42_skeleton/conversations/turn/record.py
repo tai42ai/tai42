@@ -32,6 +32,7 @@ from tai42_skeleton.conversations.turn.outcome import (
     _ToolOutcome,
     failure_line,
 )
+from tai42_skeleton.conversations.turn_sender import answers_participant_turn
 from tai42_skeleton.runs.recorded_values import failure_text
 
 
@@ -209,7 +210,7 @@ def _outcome_fields(
     outcome: _ResolvedOutcome | _SilentOutcome | _FailedOutcome,
     route: ConversationRoute | None,
     *,
-    inbound_kind: Literal["message", "event"],
+    participant_sent: bool,
     target_action: TargetAction | None,
     target: TurnTarget | None,
     unseen_pending: list[str] | None,
@@ -220,13 +221,13 @@ def _outcome_fields(
     turn's late completion alike. An answer goes to ``pending_delivery``. A silent outcome (a
     designed no-reply, or a parked target's reply still pending) sends nothing. A failed outcome is
     ``error`` with its detail kept on the record; the line it delivers is :func:`failure_line` on
-    ``route`` and who sent the turn (``inbound_kind``) — a line goes to ``pending_delivery`` behind
-    any leading parts, and no line sends nothing exactly as a silent outcome does (an ``error``
-    marker with no answer on the api door). ``target_action`` states what the turn's visit did with
-    the route's target (``None`` where that is not known or the record is not a turn); the turn's
-    facts follow (:func:`_turn_fields`).
+    ``route`` and whether the participant sent the turn (``participant_sent``) — a line goes to
+    ``pending_delivery`` behind any leading parts, and no line sends nothing exactly as a silent
+    outcome does (an ``error`` marker with no answer on the api door). ``target_action`` states
+    what the turn's visit did with the route's target (``None`` where that is not known or the record
+    is not a turn); the turn's facts follow (:func:`_turn_fields`).
     """
-    return _outcome_text_fields(door, outcome, route, inbound_kind=inbound_kind) | _turn_fields(
+    return _outcome_text_fields(door, outcome, route, participant_sent=participant_sent) | _turn_fields(
         target_action, target, unseen_pending
     )
 
@@ -253,7 +254,7 @@ def _outcome_text_fields(
     outcome: _ResolvedOutcome | _SilentOutcome | _FailedOutcome,
     route: ConversationRoute | None,
     *,
-    inbound_kind: Literal["message", "event"],
+    participant_sent: bool,
 ) -> dict[str, Any]:
     """The answer and delivery fields of :func:`_outcome_fields`, per outcome kind."""
     if isinstance(outcome, _SilentOutcome):
@@ -266,7 +267,7 @@ def _outcome_text_fields(
         )
     if isinstance(outcome, _FailedOutcome):
         error = failure_text(outcome.error)
-        line = failure_line(route, outcome, inbound_kind=inbound_kind)
+        line = failure_line(route, outcome, participant_sent=participant_sent)
         if line is None:
             if outcome.leading_parts:
                 raise RuntimeError("conversations: a failure that owes no line carries parts to deliver ahead of it")
@@ -348,7 +349,7 @@ def _outcome_record(
         intake.door,
         outcome,
         route,
-        inbound_kind=intake.inbound_kind,
+        participant_sent=answers_participant_turn(intake),
         target_action=target_action,
         target=target,
         unseen_pending=unseen_pending,

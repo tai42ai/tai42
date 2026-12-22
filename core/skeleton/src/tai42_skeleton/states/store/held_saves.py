@@ -22,8 +22,9 @@ class HeldUnderLock:
     """The saves with unapplied records on a state, read under its declaration's lock.
 
     ``saves`` are those the caller's drain counted and that are still outstanding, ``records`` the documents
-    they write, and ``uncounted`` the ids of every other one: written after that drain, or held for the reply of the
-    turn that asks, which its drain passes over.
+    they were staged with (a save held for a reply's outcome has none), and ``uncounted`` the ids of
+    every other one: written after that drain, or held for the reply of the turn that asks, which its drain
+    passes over.
     """
 
     saves: list[HeldPendingSave]

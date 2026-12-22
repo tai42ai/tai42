@@ -233,7 +233,7 @@ def test_the_write_validator_answers_before_the_extractor_is_called(versioning_p
             # The module's tools register against the booted manifest, which names it.
             from tests.presets import _ref_fixtures
 
-            async def validator(body: Any) -> list[str]:
+            async def validator(name: str, body: Any) -> list[str]:
                 return [] if isinstance(body.fixed_kwargs.get("plan", {}), dict) else ["plan must be an object"]
 
             instance.app.presets.register_write_validator("strict_refs_tool", validator)

@@ -286,27 +286,51 @@ async def test_a_cancelled_caller_whose_calls_end_is_not_recorded_leaves_the_ans
     assert not await _owed(platform, question)
 
 
-@pytest.mark.parametrize("to", ["user", "caller"])
-async def test_updates_that_always_fail_close_the_call_at_its_bound_and_its_door_hears_of_a_call_that_recorded_no_end(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch, to: str
+async def test_updates_that_always_fail_end_a_call_that_recorded_no_end_as_failed_and_its_door_hears_of_it_once(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent = sent_to_doors(platform)
     updates_out_of_reach(monkeypatch, None)
-    question = await _own_call_paused_on_a(platform, to)
+    question = await _own_call_paused_on_a(platform, "caller")
     platform.stores.script(answer("own done"))
-    answering = platform.answer if to == "user" else platform.resume
-    async with _waiting(platform, chained=to == "caller"):
+    async with _waiting(platform, chained=True):
         with pytest.raises(ConnectionError, match="state store"):
-            await answering(question, "blue")
+            await platform.resume(question, "blue")
+    assert len(await platform.live_steps("n")) == 1
     assert await _owed(platform, question)
 
     for _attempt in range(2):
         await platform.let_resume_lapse(question)
         await platform.redeliver_due()
 
-    gave_up = [("own", "failed", {"tai42:resume_abandoned": True})]
-    assert sent == (gave_up if to == "caller" else [])
+    assert sent == [("own", "failed", {"tai42:resume_abandoned": True})]
     assert await platform.live_steps("n") == []
+    assert not await _owed(platform, question)
+
+
+async def test_a_recorded_end_whose_updates_still_fail_at_its_bound_stays_owed_and_reaches_its_door_once_they_land(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent, updated_from = sent_to_doors(platform), updates_out_of_reach(monkeypatch, 3)
+    question = await _own_call_paused_on_a(platform, "user")
+    platform.stores.script(answer("own done"))
+    repeated = _a_repeated_request(platform)
+    with pytest.raises(ConnectionError, match="state store"):
+        await platform.answer(question, "blue")
+    assert await platform.live_steps("n") == []
+
+    for _attempt in range(2):
+        await platform.let_resume_lapse(question)
+        await platform.redeliver_due()
+    assert sent == []
+    assert await _owed(platform, question)
+
+    await platform.let_give_up_retry(question)
+    await platform.redeliver_due()
+
+    assert sent == [("own", "succeeded", "own done")]
+    assert updated_from == ["own done"] * 4
+    assert repeated.sent == []
     assert not await _owed(platform, question)
 
 

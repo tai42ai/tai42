@@ -188,8 +188,12 @@ concept: https://docs.tai42.ai/concepts/worker-bus
 ## Schedules
 
 Recurring runs live in per-schedule Redis hashes (`arq:schedule:{name}`)
-driven by a self-rescheduling `task_scheduler` job; a startup watchdog
-restarts schedules whose pending job was lost. The schedule tools
+driven by a self-rescheduling `task_scheduler` job. The job waits for the run it
+started: an interval's runs that come meanwhile start one after another when it ends;
+once the next of them is more than a minute late they are passed over, as a crontab's
+are. A startup watchdog restarts schedules whose pending job was lost, at their next
+run or at once where that has passed; a resume restarts such a schedule too, making
+up no run. The schedule tools
 (`backend_list_schedules` — the contract's `ScheduleListRow`: `name` / `tool` /
 `cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, the schedule's
 ownership fields `enabled` / `owner` / `visibility` / `shared_with` /

@@ -5887,7 +5887,6 @@ anthropic = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5917,7 +5916,6 @@ google = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5929,14 +5927,12 @@ huggingface = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
     { name = "sentence-transformers" },
 ]
 jq = [
     { name = "jq" },
-    { name = "orjson" },
 ]
 jwt = [
     { name = "joserfc" },
@@ -5963,7 +5959,6 @@ langgraph-checkpoint-sqlite = [
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
     { name = "langgraph-checkpoint-sqlite" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5974,7 +5969,6 @@ llm = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5986,7 +5980,6 @@ mistral = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6004,7 +5997,6 @@ ollama = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6023,7 +6015,6 @@ typesafe = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6038,7 +6029,6 @@ xai = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6083,9 +6073,7 @@ requires-dist = [
     { name = "opentelemetry-api", marker = "extra == 'monitoring'", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'monitoring'", specifier = ">=1.44,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'monitoring'", specifier = ">=1.44,<2" },
-    { name = "orjson", marker = "extra == 'jq'", specifier = ">=3.11" },
     { name = "orjson", marker = "extra == 'langgraph-checkpoint-postgres'", specifier = ">=3.11.8,<4" },
-    { name = "orjson", marker = "extra == 'llm'", specifier = ">=3.11,<4" },
     { name = "orjson", marker = "extra == 'monitoring'", specifier = ">=3.11" },
     { name = "orjson", marker = "extra == 'postgres'", specifier = ">=3.11.8,<4" },
     { name = "pebble", specifier = ">=5.2.3,<6" },
@@ -6301,7 +6289,6 @@ dependencies = [
     { name = "makefun" },
     { name = "mcp" },
     { name = "openapi-spec-validator" },
-    { name = "orjson" },
     { name = "packaging" },
     { name = "pip" },
     { name = "prometheus-client" },
@@ -6399,7 +6386,6 @@ requires-dist = [
     { name = "odfpy", marker = "extra == 'files'", specifier = ">=1.4" },
     { name = "openapi-spec-validator", specifier = ">=0.9" },
     { name = "openpyxl", marker = "extra == 'files'", specifier = ">=3.1" },
-    { name = "orjson", specifier = ">=3.11.8,<4" },
     { name = "packaging", specifier = ">=24" },
     { name = "pandas", marker = "extra == 'files'", specifier = ">=3.1.0" },
     { name = "pip", specifier = ">=26.3" },
@@ -6580,6 +6566,7 @@ name = "tai42-toolbox"
 version = "7.0.14"
 source = { editable = "plugins/toolbox" }
 dependencies = [
+    { name = "fastmcp" },
     { name = "makefun" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -6627,6 +6614,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastmcp", specifier = ">=3.4.7,<4" },
     { name = "makefun", specifier = ">=1.15" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.24" },
     { name = "pydantic", specifier = ">=2.12" },

@@ -137,6 +137,15 @@ class FixturePgApiKeyProvider(ApiKeyIdentityProvider):
             await cur.execute(f"UPDATE {_TABLE} SET description = %s WHERE user_id = %s", (description, user_id))
             return cur.rowcount > 0
 
+    async def has_identity(self, user_id: str) -> bool:
+        async with (
+            client_ctx(PostgresClient, self._pg()) as pool,
+            pool.connection() as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(f"SELECT 1 FROM {_TABLE} WHERE user_id = %s", (user_id,))
+            return await cur.fetchone() is not None
+
     async def list_identities(self) -> list[tuple[str, str]]:
         async with (
             client_ctx(PostgresClient, self._pg()) as pool,

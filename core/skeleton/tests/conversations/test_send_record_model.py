@@ -184,6 +184,16 @@ def test_sends_pair_each_part_with_its_ids():
     assert record.sends[0].provider_message_ids == ["SM1"]
 
 
+def test_the_owner_reads_a_count_of_attempts_only_where_one_is_taken():
+    assert _send().view()["attempts"] is None
+    asked = _send(sent_by="ask", ask=_ask()).view()
+    assert asked["attempts"] is None
+    assert isinstance(asked["ask"], dict)
+    assert asked["ask"]["attempts"] == 1
+    assert _operator(attempts=2).view()["attempts"] == 2
+    assert _operator().view()["attempts"] == 0
+
+
 def test_caller_view_carries_the_send_fields_and_withholds_sends():
     record = _send(
         sent_by="ask",

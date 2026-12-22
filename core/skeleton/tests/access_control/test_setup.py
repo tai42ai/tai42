@@ -545,7 +545,7 @@ async def test_setup_clears_the_key_an_undo_could_not_revoke_and_mints_it_for_it
         raise ConnectionError("redis down")
 
     async def bump_as_the_store_goes_down() -> None:
-        monkeypatch.setattr(provider, "list_identities", down)
+        monkeypatch.setattr(provider, "has_identity", down)
         await down()
 
     with monkeypatch.context() as outage:
@@ -557,7 +557,7 @@ async def test_setup_clears_the_key_an_undo_could_not_revoke_and_mints_it_for_it
     assert pg.principal("owner") is None
     assert pg.policy_body("owner-key")["policy_data"][OWNER_USER_ID_CLAIM] == "owner"
 
-    monkeypatch.setattr(provider, "list_identities", SpyApiKeyProvider.list_identities.__get__(provider))
+    monkeypatch.setattr(provider, "has_identity", SpyApiKeyProvider.has_identity.__get__(provider))
     result = await setup_deployment(
         setup_token=SETUP_TOKEN, owner_user_id="owner-2", owner_display_name="Owner", key_user_id="owner-key"
     )

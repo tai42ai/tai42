@@ -50,22 +50,22 @@ async def template_view(name: str) -> dict[str, Any]:
 
 @operation(summary="List the agents", tags=["agents"], response_model=AgentTemplateListing)
 async def list_agents() -> dict[str, Any]:
-    """The agent templates in the caller's reach, each with its kind, newest version and ownership fields."""
+    """The agent templates in the caller's reach, each with its kind, active version and ownership fields."""
     if not component_store_configured(SKELETON_COMPONENT):
         return {"items": [], "total": 0}
     store = agent_template_store()
-    newest = await store.list_newest()
+    active = await store.list_active()
     ownership = await store.list_ownership()
     reached = await templates_in_reach(ownership)
     items = [
         {
             "name": name,
-            "kind": newest[name][1].kind,
-            "version": newest[name][0],
+            "kind": active[name][1].kind,
+            "version": active[name][0],
             **record.model_dump(include=_OWNERSHIP_FIELDS),
         }
         for name, record in ownership
-        if name in reached and name in newest
+        if name in reached and name in active
     ]
     return {"items": items, "total": len(items)}
 

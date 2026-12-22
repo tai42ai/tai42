@@ -54,6 +54,13 @@ def test_an_interval_must_be_positive(every: float) -> None:
         IntervalCadence(every=every)
 
 
+def test_an_interval_must_be_finite() -> None:
+    with pytest.raises(ValidationError):
+        IntervalCadence(every=float("inf"))
+    with pytest.raises(ValidationError):
+        SCHEDULE_CADENCE_ADAPTER.validate_json('{"kind": "interval", "every": 1e400}')
+
+
 def test_a_five_field_expression_maps_in_order() -> None:
     cadence = CrontabCadence.model_validate({"expression": "*/5 1 2 3 4"})
     assert cadence.model_dump() == {

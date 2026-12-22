@@ -11,15 +11,20 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.channels import ChannelNotification, SendOutcome
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_contract.monitoring import MonitoringLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels import send_receipts
+from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.channels.settings import ChannelsSettings
 
+from .._fakes.addressing_channels import NotifyRecordingChannel
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.recording_monitoring import RecordingMonitoring
+from ..conversations.conftest import LuaEnv, _channel_route, lua_env
 
 
 @pytest.fixture
@@ -128,6 +133,90 @@ async def test_ttl_expiry_drops_the_index_entry(kv: FakeRedis, recording_monitor
     hit = await send_receipts.record_send_receipt("whatsapp", "wamid-4", DeliveryReceipt.DELIVERED)
     assert hit is False
     assert recording_monitoring.writer.events == []
+
+
+class _EarlyReceiptChannel(NotifyRecordingChannel):
+    """A receipt channel whose provider reports its one message FAILED before the send returns."""
+
+    confirms_delivery_by_receipt = True
+
+    def __init__(self, conversations: LuaEnv) -> None:
+        super().__init__(["wamid-1"])
+        self._store = conversations.store
+
+    async def notify(self, notification: ChannelNotification) -> SendOutcome:
+        await self._store.signal_receipt("twilio", "wamid-1", DeliveryReceipt.FAILED, errors=[{"code": 131026}])
+        return await super().notify(notification)
+
+
+@pytest.mark.usefixtures(lua_env.__name__)
+@pytest.mark.parametrize("routed", [True, False])
+async def test_an_early_failed_receipt_for_a_notify_user_send_reaches_its_trace(
+    routed: bool,
+    lua_env: LuaEnv,
+    sink_redis: FakeRedis,
+    recording_monitoring: RecordingMonitoring,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if routed:
+        await lua_env.manager.put_route(_channel_route())
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    recording_monitoring.writer.next_span_id = "span-7"
+    channel = _EarlyReceiptChannel(lua_env)
+    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
+
+    await notify_user(ChannelNotification(message="news", recipient="+15550002222"), channel="twilio")
+
+    (event,) = recording_monitoring.writer.events
+    assert event["name"] == "delivery_receipt"
+    assert event["level"] is MonitoringLevel.ERROR
+    assert event["trace_context"].trace_id == "trace-1"
+    assert event["trace_context"].parent_span_id == "span-7"
+    assert event["input"] == {"provider_message_id": "wamid-1", "status": "failed", "errors": [{"code": 131026}]}
+
+
+@pytest.mark.usefixtures(lua_env.__name__)
+async def test_an_early_receipt_that_cannot_be_read_never_fails_the_accepted_send(
+    lua_env: LuaEnv,
+    sink_redis: FakeRedis,
+    recording_monitoring: RecordingMonitoring,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    channel = _EarlyReceiptChannel(lua_env)
+    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
+
+    async def _down(_ids: list) -> list:
+        raise ConnectionError("conversations redis down")
+
+    monkeypatch.setattr(lua_env.store, "receipt_flags", _down)
+
+    with caplog.at_level("WARNING"):
+        sent = await notify_user(ChannelNotification(message="news", recipient="+15550002222"), channel="twilio")
+
+    assert sent == ["wamid-1"]
+    assert recording_monitoring.writer.events == []
+    assert any("wamid-1" in message and "early delivery receipt" in message for message in caplog.messages)
+
+
+async def test_a_receipt_channel_with_no_conversations_store_sends_and_warns_of_nothing(
+    sink_redis: FakeRedis,
+    recording_monitoring: RecordingMonitoring,
+    kv: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    channel = NotifyRecordingChannel(["wamid-1"])
+    monkeypatch.setattr(channel, "confirms_delivery_by_receipt", True, raising=False)
+    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
+
+    with caplog.at_level("WARNING", logger=notify_module.logger.name):
+        sent = await notify_user(ChannelNotification(message="news", recipient="+15550002222"), channel="twilio")
+
+    assert sent == ["wamid-1"]
+    assert caplog.messages == []
 
 
 async def test_channel_qualifies_the_index_key(kv: FakeRedis, recording_monitoring: RecordingMonitoring) -> None:

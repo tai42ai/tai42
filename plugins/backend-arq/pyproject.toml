@@ -38,7 +38,7 @@ dependencies = [
     "arq~=0.28.0",
     # Crontab iteration for the Redis-hash scheduler.
     "croniter~=6.2.2",
-    # Job/schedule payload (de)serialization.
+    # Reads the stored job and schedule payloads.
     "orjson~=3.11.8",
     # CLI arg parsing for the worker launch (same option surface as `arq worker`).
     "click>=8",

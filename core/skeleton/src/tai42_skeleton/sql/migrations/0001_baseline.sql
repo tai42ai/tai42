@@ -138,11 +138,12 @@ ON CONFLICT (id) DO NOTHING;
 -- entry (or by a credential-less listing that answered), replaced by the next
 -- such listing, deleted with the item's entries at the uninstall. Every worker
 -- binds the entry's tools from it with no request to the server
--- (connectors.store.listing_store).
+-- (connectors.store.listing_store). `tools` is JSON: it reads back with its members in the
+-- order the server listed them. Its check refuses a NUL character or a lone surrogate.
 CREATE TABLE IF NOT EXISTS managed_entry_listings (
     title         TEXT         NOT NULL,
     connector_id  TEXT         NOT NULL,
-    tools         JSONB        NOT NULL,
+    tools         JSON         NOT NULL CHECK ((tools::jsonb) IS NOT NULL),
     listed_at     TIMESTAMPTZ  NOT NULL,
     PRIMARY KEY (title)
 );
@@ -151,7 +152,7 @@ CREATE TABLE IF NOT EXISTS managed_entry_listings (
 -- Versioned-document store — the generic versioning primitive
 -- ============================================================
 -- A `kind`-discriminated, body-opaque persistence primitive: append-only
--- version rows over an opaque JSONB body, an active-version pointer, and
+-- version rows over an opaque JSON body, an active-version pointer, and
 -- rollback. The store knows NOTHING about what any `kind` holds — presets
 -- (`kind='preset'`), AC policies (`kind='ac_policy'`), authored agents, and any
 -- future kind are typed VIEWS layered on top. Identity is `(kind, name)`
@@ -168,7 +169,7 @@ CREATE TABLE IF NOT EXISTS managed_entry_listings (
 -- created again after a soft delete, and repeated soft deletes each leave their
 -- own ghost) — a plain full unique would wrongly reject the recreate.
 -- `ownership` is the ownership fields of a document of an owned kind (one record
--- shared by every version), opaque JSONB like `body`; NULL for a kind whose
+-- shared by every version), opaque like `body`; NULL for a kind whose
 -- documents have no owner.
 CREATE TABLE IF NOT EXISTS versioned_documents (
     id             BIGSERIAL    NOT NULL,
@@ -186,7 +187,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS versioned_documents_active_name_unique
 -- ------------------------------------------------------------
 -- versioned_document_versions — immutable, append-only version rows. A version
 -- is written once and never changes (`version`, `body`, `tags`, `created_at`).
--- `body` is the opaque JSONB the store never inspects; `tags` is the generic
+-- `body` is the opaque JSON the store never inspects: it reads back as it was
+-- written, the order of an object's members included. Its check refuses a NUL
+-- character or a lone surrogate. `tags` is the generic
 -- per-version grouping label (kind-agnostic, no product meaning). The FK
 -- `ON DELETE CASCADE` removes a document's whole version set with it on a hard
 -- delete of the active row. `UNIQUE (document_id, version)` keeps the append
@@ -197,7 +200,7 @@ CREATE TABLE IF NOT EXISTS versioned_document_versions (
     id          BIGSERIAL    NOT NULL,
     document_id BIGINT       NOT NULL REFERENCES versioned_documents (id) ON DELETE CASCADE,
     version     INTEGER      NOT NULL,
-    body        JSONB        NOT NULL,
+    body        JSON         NOT NULL CHECK ((body::jsonb) IS NOT NULL),
     tags        TEXT[]       NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     PRIMARY KEY (id),
@@ -422,7 +425,7 @@ CREATE INDEX IF NOT EXISTS session_commands_pending_idx
 -- these rules. Two live counter surfaces stay in Redis and are NOT tables here:
 -- the plain-Redis `ac:policy_version` cache-buster and the plain-Redis `ac:context:*`
 -- per-user live-counter hashes; and the api-key IDENTITY record (key hash ->
--- `{user_id, description}`) is owned by the identity provider's own storage.
+-- `{user_id, owner_user_id, description}`) is owned by the identity provider's own storage.
 -- Single-tenant: no tenant column (each user runs their own full stack).
 
 -- ------------------------------------------------------------

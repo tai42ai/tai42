@@ -59,6 +59,7 @@ from .delivery_harness import (
     forget_record_before,
     leftover_deliveries_cancelled,
     no_grace_timers,
+    pass_delivery_lease,
     stored_record,
 )
 from .fake_record_redis import FakeRecordRedis
@@ -158,6 +159,7 @@ async def test_a_partial_send_resumes_at_the_first_unsent_chunk(monkeypatch, del
 
     # The dead worker's lease lapses, and the sweep's re-drive picks the record up.
     expire_delivery_claim(delivery_redis, "m-part")
+    pass_delivery_lease(monkeypatch)
     resuming = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, resuming)
     await delivery_module.sweep_stalled_deliveries()
@@ -814,6 +816,7 @@ async def test_a_send_in_flight_holds_the_record_against_a_racing_sweep(monkeypa
 
     sweeper = ScriptedSendChannel("sweeper")
     _wire_channel(monkeypatch, sweeper)
+    pass_delivery_lease(monkeypatch)
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()
 
@@ -869,11 +872,13 @@ async def test_a_worker_that_lost_its_lease_cannot_terminalise_the_record(monkey
     assert delivery_claim(delivery_redis, "m-stale")[0] == "worker-2"
 
 
-async def test_a_mid_send_receipt_is_parked_and_applied_when_the_send_completes(monkeypatch, delivery_redis, store):
+async def test_a_mid_send_receipt_is_recorded_and_the_last_chunks_receipt_settles_the_record(
+    monkeypatch, delivery_redis, store
+):
     """A provider posts chunk one's DELIVERED callback while chunks two and three are still
-    going out — a sub-second window Twilio routinely hits. The receipt is PARKED on the
-    in-flight record (the door acks, no raise) and applied by the completing send, never
-    truncating the rest of the answer."""
+    going out — a sub-second window Twilio routinely hits. The receipt is recorded on the
+    in-flight record (the door acks, no raise), never truncating the rest of the answer, and
+    the record is delivered once every chunk is reported delivered."""
     await create_record(store, answered_channel_record("m-early", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
     assert await store.claim_delivery("m-early", time.time(), "worker-1", 120) == 1
 
@@ -882,10 +887,9 @@ async def test_a_mid_send_receipt_is_parked_and_applied_when_the_send_completes(
         # for chunk one actually lands in.
         if len(channel.sends) == 2:
             await delivery_module.record_delivery_status("twilio", "w1-1", DeliveryReceipt.DELIVERED)
-            # The receipt is staged, not applied — the send is still in flight.
-            staged = await stored_record(store, "m-early")
-            assert staged.delivery_status is DeliveryStatus.PENDING_DELIVERY
-            assert staged.pending_receipt is DeliveryStatus.DELIVERED
+            sending = await stored_record(store, "m-early")
+            assert sending.delivery_status is DeliveryStatus.PENDING_DELIVERY
+            assert sending.receipts == {"w1-1": DeliveryStatus.DELIVERED}
 
     channel = ScriptedSendChannel("w1", watch=_receipt_arrives)
     _wire_channel(monkeypatch, channel)
@@ -893,10 +897,13 @@ async def test_a_mid_send_receipt_is_parked_and_applied_when_the_send_completes(
 
     assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"]
     record = await stored_record(store, "m-early")
-    # The completing provisional write applied the parked receipt straight to delivered,
-    # skipping provisional entirely, and cleared the staged field.
-    assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert record.pending_receipt is None
+    assert record.delivery_status is DeliveryStatus.PROVISIONAL
+    assert record.receipts == {"w1-1": DeliveryStatus.DELIVERED}
+
+    await delivery_module.record_delivery_status("twilio", "w1-2", DeliveryReceipt.DELIVERED)
+    assert (await stored_record(store, "m-early")).delivery_status is DeliveryStatus.PROVISIONAL
+    await delivery_module.record_delivery_status("twilio", "w1-3", DeliveryReceipt.DELIVERED)
+    assert (await stored_record(store, "m-early")).delivery_status is DeliveryStatus.DELIVERED
 
 
 async def test_a_stale_failed_write_cannot_undo_a_completed_send(monkeypatch, delivery_redis, store):
@@ -907,7 +914,7 @@ async def test_a_stale_failed_write_cannot_undo_a_completed_send(monkeypatch, de
     await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-done"), "worker-2")
     assert (await stored_record(store, "m-done")).delivery_status is DeliveryStatus.PROVISIONAL
 
-    assert await store.mark_failed("m-done", 1, time.time(), "worker-1", sends=[]) == -2
+    assert (await store.mark_failed("m-done", 1, time.time(), "worker-1", sends=[])).code == -2
     assert (await stored_record(store, "m-done")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
@@ -994,6 +1001,23 @@ async def test_a_resumed_send_forgotten_at_its_attempt_is_not_taken_for_unsent(m
 
     assert channel.sends == []
     assert any("m-forgotten is gone" in message and "after 1/2 chunk(s)" in message for message in caplog.messages)
+
+
+async def test_a_record_forgotten_after_its_full_send_is_logged_gone(monkeypatch, store, caplog):
+    channel = ScriptedSendChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-forgotten", "aaaaaaaaaabbbbbbbbbb"))
+    caplog.clear()
+    forget_record_before(monkeypatch, "m-forgotten", "mark_provisional")
+
+    assert await delivery_module.deliver("m-forgotten") is True
+
+    assert len(channel.sends) == 2
+    assert await store.get_record("m-forgotten") is None
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "conversations: record m-forgotten is gone, its thread was forgotten; it was sent in full and its send ledger "
+        "is left to expire"
+    ]
 
 
 async def test_a_transient_ledger_read_error_leaves_the_record_deliverable(monkeypatch, delivery_redis, store):

@@ -32,6 +32,7 @@ from tai42_skeleton.hooks.trigger_links import (
     as_str,
     redis_hooks_manager,
     scan_all_keys,
+    trigger_link_json,
     validate_link_name,
 )
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
@@ -248,7 +249,7 @@ async def restore_trigger_link(*, name: str, token_hash: str, record: dict, scan
             token_hash,
             # Store the VALIDATED body, so a field coerced under validation cannot be
             # re-coerced differently at a read.
-            json.dumps(model.model_dump()),
+            trigger_link_json(model),
             str(ttl),
         )
     outcome = as_str(result)

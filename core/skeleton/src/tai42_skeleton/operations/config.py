@@ -243,9 +243,13 @@ async def write_env(env: dict[str, str], secret_keys: list[str] | None = None) -
     ``roll_deferred_to`` names that member, ``recycle`` ``null`` and ``awaiting_respawn`` empty.
     A change that cannot take effect is refused with a 400 before anything is written, naming
     the key, under any spelling of its name: a key that locates the worker bus (a bus URL or the
-    bus namespace), a deployment / boot-identity (X-band) key no editor may set, and a key the
+    bus namespace), a deployment / boot-identity (X-band) key no editor may set, a key the
     deployment sets (set it in the deployment's environment and restart; removing its stored
-    copy is allowed).
+    copy is allowed), and a value its settings group refuses. A fault the group finds in its
+    settings as a whole is named by the group. What was already stored is not held against a write:
+    a group that could not be read before it refuses only what it names of the settings this write
+    changes. The few settings the server reads to check a write at all, the worker bus's among them,
+    refuse every write while a bad value is stored there, until it is mended.
 
     ``secret_keys`` (when not ``None``) replaces the operator's secret marks in the same write;
     the marks variable itself is never accepted as an ``env`` key.

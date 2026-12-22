@@ -18,6 +18,7 @@ deployment host with no server, through the handler the server package registers
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -38,7 +39,7 @@ from tai42_cli.commands._common import (
     seg,
 )
 from tai42_cli.context import AppContext
-from tai42_cli.render import print_json
+from tai42_cli.render import one_line, print_json, write_text
 
 app = typer.Typer(
     name="marketplace",
@@ -218,44 +219,44 @@ def _refuse_missing_env(preview: Any, supplied: set[str]) -> None:
         return
     missing = [name for name in preview.get("missing_env") or [] if name not in supplied]
     if missing:
-        echo_stderr(f"missing required env (supply with --env): {', '.join(missing)}")
+        echo_stderr(one_line(f"missing required env (supply with --env): {', '.join(missing)}"))
         raise typer.Exit(code=1)
 
 
-def _render_preview_table(preview: dict[str, Any]) -> None:
-    """Print an install preview as human lines: routes, collisions, public routes, delivery, env.
+def _preview_lines(preview: dict[str, Any]) -> Iterator[str]:
+    """An install preview as human lines: routes, collisions, public routes, delivery, env; every route is visible.
 
-    Stdout stays data; every route is visible.
+    A value's own line breaks never start a line, so no name reads as a line of the preview.
     """
     delivery = preview.get("delivery")
     if delivery is not None:
-        typer.echo(f"delivery: {delivery}")
+        yield one_line(f"delivery: {delivery}")
     required_env = preview.get("required_env") or []
     if required_env:
-        typer.echo("required env:")
+        yield "required env:"
         for entry in required_env:
             mark = "secret" if entry.get("secret") else "plain"
-            typer.echo(f"  {entry.get('name')} [{mark}]")
+            yield "  " + one_line(f"{entry.get('name')} [{mark}]")
     missing_env = preview.get("missing_env") or []
     if missing_env:
-        typer.echo(f"missing env (supply with --env): {', '.join(missing_env)}")
+        yield one_line(f"missing env (supply with --env): {', '.join(missing_env)}")
     for item in preview.get("items", []):
-        typer.echo(f"item {item.get('item')} (base {item.get('base')}):")
+        yield one_line(f"item {item.get('item')} (base {item.get('base')}):")
         for route in item.get("routes", []):
             flag = "public" if route.get("public") else "authed"
             methods = ",".join(route.get("methods", []))
-            typer.echo(f"  {methods} {route.get('full_path')} [{flag}]")
+            yield "  " + one_line(f"{methods} {route.get('full_path')} [{flag}]")
     for collision in preview.get("collisions", []):
         methods = ",".join(collision.get("methods", []))
-        typer.echo(
+        yield one_line(
             f"collision: {methods} {collision.get('full_path')} clashes with "
             f"{collision.get('conflict_owner')} {collision.get('conflict_path')} — remap the item base"
         )
     if preview.get("requires_public_acceptance"):
-        typer.echo("public routes answer WITHOUT authentication; pass --accept-public-routes to install:")
+        yield "public routes answer WITHOUT authentication; pass --accept-public-routes to install:"
         for row in preview.get("new_public_routes", []):
             methods = ",".join(row.get("methods", []))
-            typer.echo(f"  {methods} {row.get('full_path')}")
+            yield "  " + one_line(f"{methods} {row.get('full_path')}")
 
 
 def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any]) -> None:
@@ -269,7 +270,8 @@ def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any]) -> None:
     if ctx_obj.json_output:
         print_json(preview)
     else:
-        _render_preview_table(preview)
+        for line in _preview_lines(preview):
+            write_text(line)
     if isinstance(preview, dict) and preview.get("collisions"):
         raise typer.Exit(code=1)
 
@@ -400,7 +402,7 @@ def install(
     emit_result(ctx_obj, data)
     if from_address and not ctx_obj.json_output:
         # An item installed from an address and the connector it ships share one name, the answer's ``ref``.
-        typer.echo(f"Next: tai connections connect {data['ref']}")
+        write_text(one_line(f"Next: tai connections connect {data['ref']}"))
 
 
 class OfflineUninstallHandler(Protocol):
@@ -654,7 +656,7 @@ def init(
     spec_file.write_text(spec_file.read_text(encoding="utf-8") + item, encoding="utf-8")
     shipped = f" with a {with_connector} connector" if with_connector else ""
     echo_stderr(f"scaffolded {kind} plugin{shipped} at {dest} ({len(written)} files)")
-    typer.echo(str(dest))
+    write_text(str(dest))
 
 
 @app.command("schema")

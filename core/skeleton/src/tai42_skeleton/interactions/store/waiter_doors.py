@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.interactions import RunDoor
 
-from tai42_skeleton.utils.finite_json import finite_model_json
+from tai42_skeleton.utils.finite_json import readable_model_json
 
 from . import records, serde
 from .writes_base import _StoreWritesBase
@@ -27,6 +27,9 @@ class _StoreWaiterDoors(_StoreWritesBase):
 
         A door standing there already is the one that stays, its life only lengthened. One MULTI under a WATCH of the
         record, so a merge, a drop or a lapse meanwhile is read again.
+
+        A door the store cannot hold and read back raises
+        :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`: nothing is written then.
         """
         key = self.waiter_door_key(chain_key)
         async with r.pipeline() as pipe:
@@ -36,7 +39,7 @@ class _StoreWaiterDoors(_StoreWritesBase):
                     standing = await self._stored_door(pipe, chain_key)
                     pipe.multi()
                     if standing is None:
-                        stored = finite_model_json(door, f"the door of the run that waits on {chain_key!r}")
+                        stored = readable_model_json(door, f"the door of the run that waits on {chain_key!r}")
                         pipe.hset(key, "door", stored)
                     self._queue_waiter_door_life(pipe, chain_key, standing or door, ttl_seconds)
                     await pipe.execute()

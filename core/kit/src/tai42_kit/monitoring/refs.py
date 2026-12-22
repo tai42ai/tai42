@@ -38,8 +38,7 @@ _UNAVAILABLE = "(not yet available or lost)"
 class PayloadRefValue:
     """The producer-side reference the encoder renders as ``{"$tai42_ref": {…}}``.
 
-    A plain class, not a dataclass: orjson encodes a dataclass itself and would never hand
-    it to the encoder's ``default``. Immutable by convention.
+    A plain class, not a dataclass: the encoder writes a dataclass as its fields. Immutable by convention.
     """
 
     __slots__ = ("ref",)

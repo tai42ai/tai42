@@ -318,12 +318,12 @@ class BaseHooksManager(ABC):
 
     @abstractmethod
     async def list_hooks(self) -> dict[str, HookParams]:
-        """Return every registered hook, keyed by name."""
+        """Return every registered hook, keyed by name, in name order."""
         ...
 
     @abstractmethod
     async def list_hooks_by_topic(self, topic: str) -> dict[str, HookParams]:
-        """Return the hooks bound to ``topic``, keyed by name."""
+        """Return the hooks bound to ``topic``, keyed by name, in name order."""
         ...
 
     # -- Per-topic webhook-verifier bindings ---------------------------------

@@ -52,8 +52,8 @@ class _EmptyStore:
     async def fetch_route(self, path: str) -> str | None:
         return None
 
-    async def fetch_dynamic_patterns(self) -> dict[str, str]:
-        return {}
+    async def fetch_dynamic_patterns(self) -> list[tuple[str, str]]:
+        return []
 
 
 @asynccontextmanager

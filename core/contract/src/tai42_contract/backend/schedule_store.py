@@ -3,7 +3,7 @@
 A backend implements :class:`ScheduleStore` over its own schedule storage; the platform's
 schedule tools (list, get, update, pause, resume, run now, exists, delete, export, import)
 read and write through it. Its :class:`ScheduleWriter` part is what every write door needs
-(the schedule branch tool included): the one writer and the cadences it honours. A read hands
+(the schedule branch tool included): the one writer, and the names and cadences it honours. A read hands
 back a :class:`StoredSchedule`: the definition as stored, the fired target's kind and name still
 inside its ``kwargs``.
 """
@@ -29,10 +29,10 @@ class StoredSchedule(BaseModel):
 
     ``kwargs`` are the stored job kwargs: the fired target's name under the backend's tool-name
     argument, its kind, a tool's arguments and the reserved stamps. ``next_run_at_ts`` is the next run's
-    POSIX timestamp, ``None`` when the store records no next run. ``ownership`` is the
-    schedule's ownership fields as its store holds them. ``error`` is the store's last
-    scheduling failure for the schedule, when it records one: a refused fire
-    (:meth:`ScheduleStore.set_fire_error`) among them.
+    POSIX timestamp, ``None`` when the store records no next run; for a paused schedule it is the
+    run it makes if resumed before then. ``ownership`` is the schedule's ownership fields as its store
+    holds them. ``error`` is the store's last scheduling failure for the schedule, when it records
+    one: a refused fire (:meth:`ScheduleStore.set_fire_error`) among them.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -50,8 +50,13 @@ class StoredSchedule(BaseModel):
 class ScheduleWriter(Protocol):
     """A backend's schedule writer: the one write every schedule write door goes through.
 
-    Every write door calls :meth:`check_cadence` on a cadence before it writes.
+    Every write door calls :meth:`check_name` on a name and :meth:`check_cadence` on a cadence before
+    it writes them.
     """
+
+    def check_name(self, name: str) -> None:
+        """Raise ``ValueError`` giving the reason when the backend cannot hold a schedule named ``name``."""
+        ...
 
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` giving the reason when the backend's scheduler cannot fire ``cadence``."""
@@ -100,11 +105,19 @@ class ScheduleStore(ScheduleWriter, Protocol):
         ...
 
     async def set_paused(self, name: str, paused: bool) -> bool:
-        """Pause or resume the schedule ``name``; ``False`` when none is stored."""
+        """Pause or resume the schedule ``name``; ``False`` when none is stored.
+
+        A paused schedule's runs are passed over, and resuming it makes none of them up: a next run
+        that came while it was paused moves to the cadence's next time from now, one still to come is
+        kept.
+        """
         ...
 
     async def run_now(self, name: str) -> bool:
-        """Make the schedule ``name`` run at once, its recurrence kept; ``False`` when none is stored."""
+        """Make the schedule ``name`` run once at once, its cadence and its next run kept, a paused one staying paused.
+
+        ``False`` when none is stored.
+        """
         ...
 
     async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
@@ -133,6 +146,7 @@ class ScheduleStore(ScheduleWriter, Protocol):
 
         ``cadence``, when given, replaces its cadence; ``next_run_at_ts``, when given, moves its
         next run to that POSIX timestamp. At least one is given. A new cadence without a
-        ``next_run_at_ts`` takes its next run from the store's own rule for a new cadence.
+        ``next_run_at_ts`` first runs at its next time from now: one interval on, or the crontab's
+        next match.
         """
         ...

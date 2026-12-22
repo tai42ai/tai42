@@ -428,7 +428,7 @@ async def test_a_save_setting_a_value_that_is_no_templated_text_is_refused_namin
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, _bus = _service(store)
 
-    with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a valid value: "):
+    with pytest.raises(ValueError, match=f"^{PROMPT_ENV}: Input should be a valid dictionary"):
         await service.apply_env_change({PROMPT_ENV: _MALFORMED})
 
     assert store.env_writes == []
@@ -441,7 +441,7 @@ async def test_a_save_setting_a_malformed_templated_text_is_refused_naming_the_r
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, _bus = _service(store)
 
-    refusal = f"setting {PROMPT_ENV} is not a valid value: content: Input should be a valid string"
+    refusal = f"{PROMPT_ENV}: content: Input should be a valid string"
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
         await service.apply_env_change({PROMPT_ENV: '{"content": 7, "kwargs": {"token": "s3cr3t"}}'})
 
@@ -456,12 +456,15 @@ async def test_a_save_setting_a_model_value_its_type_refuses_is_refused_naming_e
     service, admin, _bus = _service(store)
 
     raw = json.dumps({"child": {"prompt": {"id": "x/a", "content": "x/hidden"}}, "label": ["x/label"]})
-    with pytest.raises(ValueError, match=f"^setting {SHAPE_ENV} is not a valid value: ") as refused:
+    with pytest.raises(ValueError, match=SHAPE_ENV) as refused:
         await service.apply_env_change({SHAPE_ENV: raw})
 
     text = str(refused.value)
-    assert "label: Input should be a valid string" in text
-    assert "child.prompt: Value error, a templated text takes 'content' or 'id', not both" in text
+    pair, label = text.splitlines()
+    assert label == f"{SHAPE_ENV}: label: Input should be a valid string"
+    assert pair.startswith(
+        f"{SHAPE_ENV}: child.prompt: Value error, a templated text takes 'content' or 'id', not both"
+    )
     assert "x/label" not in text
     assert store.env_writes == []
     assert admin.calls == 0

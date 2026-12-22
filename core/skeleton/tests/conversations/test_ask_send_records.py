@@ -29,6 +29,7 @@ from tai42_kit.time_testing import park_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._fakes.addressing_channels import AddressingChannel
 
+from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
@@ -61,7 +62,7 @@ from .._fakes.principal_rows import principal_rows
 from .._interactions_store import configure_interactions_store
 from .._refused_characters import refused_characters
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
-from .conftest import LuaEnv, _channel_route, create_record, keys_naming
+from .conftest import LuaEnv, _channel_route, create_record, keys_naming, past_deadline
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
@@ -250,8 +251,40 @@ async def test_an_ask_is_one_ask_record_completed_from_its_outcome_with_its_ask_
     assert record.message_id == sending.message_id
     assert record.delivery_status is DeliveryStatus.PROVISIONAL
     assert [sent.provider_message_ids for sent in record.sends] == [["ask-1"]]
-    assert record.ask == AskSend(interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=1)
+    assert record.ask == AskSend(
+        interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=1, timed_out_attempts=[]
+    )
     assert record.thread_id == route_thread_id("line", _ADDRESS)
+
+
+async def test_a_stranded_ask_never_claims_a_count_of_attempts(lua_env, interactions, monkeypatch):
+    """An attempt went out and its end was never written: the count is unknown, while sending, settled and answered."""
+
+    async def _stopped(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(sends_module, "_complete", _stopped)
+    channel = _AskChannel("ok")
+    await _ask(lua_env, interactions, channel)
+    assert channel.calls == 1
+
+    seen = [await _the_record(lua_env)]
+    await past_deadline(lua_env, seen[0].message_id)
+    await lua_env.store.settle_due_sends()
+    seen.append(await _the_record(lua_env))
+    assert (await _claim_over_the_channel(interactions, "yes")).status_code == 200
+    seen.append(await _the_record(lua_env))
+
+    assert [record.delivery_status for record in seen] == [
+        DeliveryStatus.SENDING,
+        DeliveryStatus.OUTCOME_UNKNOWN,
+        DeliveryStatus.DELIVERED,
+    ]
+    for record in seen:
+        ask = record.view()["ask"]
+        assert isinstance(ask, dict)
+        assert (ask["attempts"], ask["timed_out_attempts"]) == (None, None)
+        assert record.view()["attempts"] is None
 
 
 async def test_an_ask_whose_every_attempt_raises_ends_one_failed_record(lua_env, interactions):
@@ -390,7 +423,9 @@ async def test_an_ask_past_its_timeout_whose_question_is_gone_ends_failed_with_n
     assert record.delivery_status is DeliveryStatus.FAILED
     assert record.error == "no delivery attempt went out: the question was answered or gone first"
     assert record.sends == []
-    assert record.ask == AskSend(interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=0)
+    assert record.ask == AskSend(
+        interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=0, timed_out_attempts=[]
+    )
 
 
 async def test_an_ask_past_its_timeout_answered_first_ends_failed_with_nothing_sent(lua_env, interactions):

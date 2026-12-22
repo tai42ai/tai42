@@ -64,10 +64,10 @@ def test_redbeat_schedule_key_is_double_colon() -> None:
     assert CelerySettings().redbeat_schedule_key == "redbeat::schedule"
 
 
-def test_redbeat_task_key_prefixes_once() -> None:
+def test_each_schedule_name_has_a_redbeat_key_of_its_own() -> None:
     settings = CelerySettings()
     assert settings.redbeat_task_key("job") == "redbeat:job"
-    assert settings.redbeat_task_key("redbeat:job") == "redbeat:job"
+    assert settings.redbeat_task_key("redbeat:job") == "redbeat:redbeat:job"
 
 
 def test_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:

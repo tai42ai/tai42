@@ -27,9 +27,13 @@ def capped_repr(value: object) -> str:
     """``value``'s repr, clipped to :data:`FAILED_OUTCOME_DETAIL_LIMIT` with an explicit truncation marker.
 
     Never silently: a clipped value that read as a whole one would make a recorded detail lie about
-    the payload it came from.
+    the payload it came from. A value whose repr raises is named by its type and the error's.
     """
-    text = repr(value)
+    try:
+        text = repr(value)
+    except Exception as exc:
+        # The detail of a failure must never replace the failure it records.
+        return f"<{type(value).__name__} whose repr raised {type(exc).__name__}>"
     if len(text) <= FAILED_OUTCOME_DETAIL_LIMIT:
         return text
     return text[:FAILED_OUTCOME_DETAIL_LIMIT] + FAILED_OUTCOME_DETAIL_ELLIPSIS

@@ -349,6 +349,20 @@ def test_wrapper_enables_the_fault_handler(
     assert enabled == [{"file": mcp_app.sys.stderr, "all_threads": True}]
 
 
+def test_wrapper_keeps_its_descriptors_from_the_processes_it_starts(
+    patch_app_seam, root_logger_restored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAI_TRANSPORT", "http")
+    monkeypatch.delenv("TAI_STATELESS_HTTP", raising=False)
+    patch_app_seam(_FakeApp(_FakeInnerApp()))
+    with socket.socket() as handed_over:
+        handed_over.set_inheritable(True)
+
+        mcp_app.create_app()
+
+        assert not handed_over.get_inheritable()
+
+
 def test_wrapper_arms_the_serve_exit_once_the_app_is_built(
     patch_app_seam,
     root_logger_restored,

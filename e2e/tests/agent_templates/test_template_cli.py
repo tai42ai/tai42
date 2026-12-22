@@ -97,7 +97,7 @@ async def test_the_tables_print_the_active_version_one_version_and_the_versions_
     assert (first["version"], first["instructions"], first["is_current"]) == ("1", "Answer in one line.", "false")
 
     listed = table_rows(tai.text("list"))
-    assert list(listed[0]) == ["name", "kind", "newest_version", "owner", "visibility", "enabled"]
+    assert list(listed[0]) == ["name", "kind", "active_version", "owner", "visibility", "enabled"]
     (row,) = [row for row in listed if row["name"] == name]
     assert list(row.values()) == [name, FAKE_KIND, "2", tai.owner, "private", "true"]
 

@@ -1,28 +1,32 @@
 """The refusals a template's create, new version and validate share, and the body a save stores.
 
+A rollback shares the environment's refusal with them.
+
 The kind is one registry fact (a plugin not installed and a kind no manifest row names read the
 same); a ``tools`` entry is a tool name or a pattern ending in ``*``, a literal name must name a
 tool and a pattern may match nothing; a template's ``network`` is refused here only above the
 deployment ceiling; an environment naming an image the kind takes none of is refused, then one
-naming an image or a package beyond the acting person's environment reach, and an image outside
-the deployment's images; a stored folder's name is one path segment, one per template member; a
-stored folder carries none of the members a save resolves, a skill names exactly one of its
-``source`` or an installed skill's ``item``, and a kind folder names its ``source`` and no
-``item``; ``kind_settings`` is validated by the kind's schema and stored as given; then every
-stored folder is resolved and pinned.
+naming an image or a package beyond the acting person's environment reach, and an image outside the
+deployment's images; a stored folder's name is one path segment, one per template member; a stored
+folder carries none of the members a save resolves, a skill names exactly one of its ``source`` or
+an installed skill's ``item``, and a kind folder names its ``source`` and no ``item``;
+``kind_settings`` is validated by the kind's schema and stored as given; then every stored folder
+is resolved and pinned.
 """
 
 from __future__ import annotations
 
 from pydantic import ValidationError
-from tai42_contract.sessions import AgentTemplateBody, is_tool_pattern, tools_entry_refusal
+from tai42_contract.sessions import AgentTemplateBody, TemplateEnvironment, is_tool_pattern, tools_entry_refusal
 from tai42_contract.storage import is_name_segment
 from tai42_kit.model_refusals import refusals_text
 
+from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
+from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, effective_limits
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
-from tai42_skeleton.sessions.environment_reach import refuse_environment_beyond_reach
+from tai42_skeleton.sessions.environment_reach import environment_refusal, environment_sets_anything
 from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
 from tai42_skeleton.sessions.template_folders import TemplateFolder, template_folders
@@ -88,6 +92,22 @@ def _refuse_kind_settings(installed: InstalledKind, body: AgentTemplateBody) -> 
         ) from exc
 
 
+async def refuse_environment_beyond_acting_reach(kind: str, environment: TemplateEnvironment) -> None:
+    """Refuse an ``environment`` the acting person may not set on a template of ``kind`` now, naming ``environment``.
+
+    One that sets nothing passes with no principal acting; one that sets anything raises
+    :class:`OperationFailedError` there.
+    """
+    if not environment_sets_anything(environment):
+        return
+    principal_id = acting_principal()
+    if principal_id is None:
+        raise OperationFailedError(NO_PRINCIPAL_ACTS)
+    refusal = environment_refusal(kind, environment, (await effective_limits(principal_id)).values.environment_reach)
+    if refusal is not None:
+        raise BadRequestError(refusal, extra={"field": "environment"})
+
+
 async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
     """``body`` as a save stores it, its stored folders resolved and pinned, once every refusal above passes.
 
@@ -103,11 +123,11 @@ async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
     refusal = None if body.network is None else ceiling_refusal(body.network)
     if refusal is not None:
         raise BadRequestError(refusal, extra={"field": "network"})
-    await refuse_environment_beyond_reach(body.kind, body.environment)
+    await refuse_environment_beyond_acting_reach(body.kind, body.environment)
     _refuse_folder_names(body)
     _refuse_folder_members(body)
     _refuse_kind_settings(installed, body)
     return await pinned_template(body)
 
 
-__all__ = ["checked_template"]
+__all__ = ["checked_template", "refuse_environment_beyond_acting_reach"]

@@ -31,6 +31,7 @@ from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ResolvedO
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.route_reply import _reply_parts, _tool_reply, rebuild_late_reply_turn
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
+from tai42_skeleton.conversations.turn_sender import participant_sent_turn
 from tai42_skeleton.interactions.authorization import assert_delivery_authorized
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 from tai42_skeleton.runs.recorded_values import named_error_text
@@ -288,7 +289,7 @@ async def _mint_completion(
             route.door,
             outcome,
             route,
-            inbound_kind=inbound_kind,
+            participant_sent=participant_sent_turn(inbound_kind=inbound_kind, engine_originated=False),
             target_action=None,
             target=target,
             unseen_pending=None,

@@ -36,6 +36,18 @@ _OUTPUT_SCHEMA_CONFIG = {
     },
 }
 
+# What ``e2e_bytes`` answers on the wire: its bytes in base64, checked as the caller reads them.
+_BASE64_OUTPUT_CONFIG = {
+    "name": "output_schema",
+    "config": {
+        "schema": {
+            "type": "object",
+            "properties": {"raw": {"type": "string", "pattern": "^/w==$"}},
+            "required": ["raw"],
+        }
+    },
+}
+
 
 def build_extensions_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(1), no backend — the home of the tool-extension coverage specs
@@ -64,6 +76,8 @@ def build_extensions_stack(res: StackResources, variants: Variants) -> StackConf
                     # cache over a tool whose hints are typing names: the branch runs
                     # by name (the in-process run_tool door), not only over MCP.
                     "e2e_typed_echo": [["cache"]],
+                    # cache over a tool that yields: a repeat call answers the same items.
+                    "e2e_yielding": [["cache"]],
                     # chain: transform e2e_echo's output with jq into e2e_record's args;
                     # monitor: suppressed under the call's run span; output_schema:
                     # echo's string result violates the bound schema (validate-and-raise half).
@@ -71,6 +85,8 @@ def build_extensions_stack(res: StackResources, variants: Variants) -> StackConf
                     # output_schema: worker_info's dict result satisfies the bound
                     # schema, so its branch is the advertise-and-pass half.
                     "e2e_worker_info": [[_OUTPUT_SCHEMA_CONFIG]],
+                    # output_schema over bytes: the schema is checked on the answer's own form.
+                    "e2e_bytes": [[_BASE64_OUTPUT_CONFIG]],
                     # ask_external: drive the human-in-the-loop external ask off the
                     # link the wrapped tool builds from the callback url.
                     "e2e_external_link": [["ask_external"]],

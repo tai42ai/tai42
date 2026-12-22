@@ -29,12 +29,13 @@ async def register_conversation_completion_tools() -> None:
 
 
 async def redrive_pending_conversations() -> None:
-    """Resume every unfinished conversation record on boot, so nothing is stranded across a restart.
+    """Resume on boot the conversation records a stopped process left stranded.
 
-    Intake re-drive must run FIRST: it gives every stranded ``accepted`` record a terminal
-    outcome, which is work the delivery re-drive then picks up. No-op with no backend. The
-    periodic sweep is established separately (post-swap), so it starts once the swap has
-    retired the previous generation's sweep, rather than while this handler runs during the
+    The intake re-drive settles the stranded ``accepted`` records and sends the replies they owe.
+    The delivery re-drive resumes the records whose delivery a stopped process left; a reply minted
+    less than a delivery lease ago is left to its minting worker and the periodic sweep. No-op
+    with no backend. The sweep is established separately (post-swap), so it starts once the swap
+    has retired the previous generation's sweep, rather than while this handler runs during the
     generation's build at reload.
     """
     if not get_conversations_manager().durable:
@@ -50,8 +51,8 @@ def start_conversations_delivery_sweep() -> None:
 
     Run at boot and after every epoch swap, both ON the serving loop, so the sweep task
     attaches to the loop its deliveries run on and retires with its generation. The sweep
-    is what recovers a record whose worker died holding a still-live lease. No-op with no
-    backend.
+    is what recovers a record whose worker died holding a still-live lease, or before its
+    first claim. No-op with no backend.
     """
     if not get_conversations_manager().durable:
         return

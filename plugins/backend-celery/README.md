@@ -231,8 +231,9 @@ works anywhere.
 (`tai42_contract.backend.scheduling`: an interval with `kind: "interval"`,
 `every` seconds and `relative`, which this backend honours, or a five-field
 crontab with `kind: "crontab"`). The backend maps the cadence to RedBeat's own
-stored shape, so RedBeat's entries are unchanged. Beat must run with the RedBeat
-scheduler, which `launch("beat")` configures automatically.
+stored shape, so RedBeat's entries are unchanged. A schedule name starting with
+`:` is refused: RedBeat keeps its own keys under such names. Beat must run with
+the RedBeat scheduler, which `launch("beat")` configures automatically.
 
 Worker fork safety: every child the worker process forks (the pool children and
 the `-B` beat child among them) evicts the monitoring vendor client through the
@@ -292,6 +293,10 @@ keyed by task id, each carrying its due time as `next_run_at_ts` and
 narrows the call to one worker. `backend_list_failed_tasks` raises
 `UnsupportedBackendTool` — Celery keeps no queryable failed-task index.
 
+Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
+`beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
+nor change them, and refuse a new schedule of such a name.
+
 Schedule tools (RedBeat): `backend_list_schedules` (the contract's
 `ScheduleListRow`: `name` / `tool` / `cadence` / `paused` / `next_run_at_ts` /
 `next_run_at_iso` / `error`, the schedule's ownership fields `enabled` / `owner` /
@@ -334,7 +339,7 @@ Settings are read from the `CELERY_` environment group (see `CelerySettings`):
 | `CELERY_BROKER_RETRY_ON_TIMEOUT` | `false` | A Redis broker: with `…_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once |
 | `CELERY_BROKER_SOCKET_TIMEOUT` | — | A Redis broker: seconds a command may wait on its socket; kombu's default when unset |
 | `CELERY_BROKER_SOCKET_CONNECT_TIMEOUT` | — | A Redis broker: seconds a connect may take; kombu's default when unset |
-| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat scheduler ticks |
+| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat scheduler ticks. A schedule made for, or moved to, a time nearer than the beat's current sleep can run up to this much late |
 | `CELERY_QUEUE_NAME` | `celery` | The Celery queue the host sends to, beat fires on, and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<CELERY_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one broker set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
 | `CELERY_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg name the dispatch injects the target tool into |
 | `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker (`task_time_limit`), and how long a `sync_task` branch waits for the result. The run is cut shortly before it, to handle its own failure. |

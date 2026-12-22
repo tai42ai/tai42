@@ -60,7 +60,7 @@ class IntervalCadence(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["interval"] = "interval"
-    every: float = Field(gt=0, description="The interval in seconds.")
+    every: float = Field(gt=0, allow_inf_nan=False, description="The interval in seconds.")
     relative: bool = False
 
 

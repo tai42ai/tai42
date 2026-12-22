@@ -184,3 +184,10 @@ def test_help_names_the_act(monkeypatch: pytest.MonkeyPatch, verb: str, text: st
     assert result.exit_code == 0, result.output
     assert text in visible(result.output)
     assert requests == []
+
+
+def test_the_next_line_s_ref_is_stripped_of_control_characters(monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, _ = _recording({**_INSTALLED, "ref": "team\x07_tools\x9b"})
+    result = run_cli(monkeypatch, handler, ["marketplace", "install", _ADDRESS])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[-1] == f"{_NEXT} team_tools"

@@ -65,6 +65,11 @@ def test_the_store_takes_a_cadence_arq_fires(cadence: IntervalCadence | CrontabC
     ArqScheduleStore().check_cadence(cadence)
 
 
+@pytest.mark.parametrize("name", ["my schedule", "team:nightly", ":lock"])
+def test_the_store_takes_every_name(name: str) -> None:
+    ArqScheduleStore().check_name(name)
+
+
 async def test_write_stores_an_interval_schedule_naming_the_tool(redis: Any) -> None:
     await ArqScheduleStore().write(_record(IntervalCadence(every=60)))
 

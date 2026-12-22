@@ -332,7 +332,7 @@ def _seed_access_control(venv_bin: Path, db_name: str, infra: Infra) -> None:
         "hashed=hashlib.sha256(('sk-'+secrets.token_urlsafe(24)).encode()).hexdigest()\n"
         "rc=redis.Redis.from_url(p['redis'],decode_responses=True)\n"
         "try:\n"
-        "    rc.hset('ac:key:'+hashed,mapping={'user_id':'root','description':'boot-gate'})\n"
+        "    rc.hset('ac:key:'+hashed,mapping={'user_id':'root','description':'boot-gate','owner_user_id':'root'})\n"
         "    rc.set('ac:management:key:root',hashed)\n"
         "finally:\n"
         "    rc.close()\n"

@@ -230,7 +230,9 @@ class AppInteractions(Protocol):
         Reads the ambient run's subject candidates and returns the union over its subject keys,
         de-duplicated, each a :class:`~tai42_contract.interactions.ParkedEntry` with its id, status
         (``asking``/``running``/``finished``/``failed``) and the question/answer fields a
-        state-backed entry carries. The same rows a door-contract jq reads as ``$parked``.
+        state-backed entry carries. Oldest first, to the millisecond, ties by id: an ask by its
+        ``created_at``, a waiting outcome by when its run ended, an entry with neither last. The same rows a
+        door-contract jq reads as ``$parked``.
         """
         ...
 

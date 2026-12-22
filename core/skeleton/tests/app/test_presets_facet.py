@@ -66,7 +66,7 @@ def test_create_runs_write_validator_like_http_door(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return ["weather rejects this"]
 
             instance.app.presets.register_write_validator("weather", validator)

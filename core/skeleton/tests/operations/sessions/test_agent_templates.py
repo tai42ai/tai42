@@ -42,11 +42,11 @@ from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, EffectiveLimits,
 from tai42_skeleton.operations.limits.usage import usage_of
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.sessions import template_ownership as ownership_ops
-from tai42_skeleton.operations.sessions import template_reads, template_writes
+from tai42_skeleton.operations.sessions import template_reads, template_validation, template_writes
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
-from tai42_skeleton.sessions import environment_reach, kind_registry
+from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.ownership import FILE_FEATURE, StoredFileOwnership
 
@@ -101,7 +101,7 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         )
 
     monkeypatch.setattr(template_writes, "effective_limits", _effective)
-    monkeypatch.setattr(environment_reach, "effective_limits", _effective)
+    monkeypatch.setattr(template_validation, "effective_limits", _effective)
     return figures
 
 
@@ -842,14 +842,14 @@ def test_the_one_list_is_the_callers_reach_with_each_entry_s_fields() -> None:
     _in_app(body)
 
 
-def test_the_one_list_names_the_newest_version_and_its_kind_after_a_rollback() -> None:
+def test_the_one_list_names_the_active_version_and_its_kind_after_a_rollback() -> None:
     async def body() -> None:
         kind_registry.register_agent_kind(NeutralKind("other"), kind_item("other"))
         await _create("alice", "assistant")
         await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields(kind="other")))
         await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
         (row,) = (await _as("alice", template_reads.list_agents))["items"]
-        assert (row["version"], row["kind"]) == (2, "other")
+        assert (row["version"], row["kind"]) == (1, "neutral")
 
     _in_app(body)
 

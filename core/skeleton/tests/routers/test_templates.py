@@ -298,7 +298,7 @@ async def test_delete_dir_holding_no_stored_file_is_404(manager):
     # A directory holding none of the caller's stored files is a loud 404, not a silent no-op.
     resp = await router.delete_template_dir(json_body_stand_in({"path": "prompts/gone"}))
     assert resp.status_code == 404
-    assert response_json(resp) == {"error": "directory 'prompts/gone' not found"}
+    assert response_json(resp) == {"error": "directory 'prompts/gone' holds no file of yours or does not exist"}
     assert manager.deleted == []
 
 

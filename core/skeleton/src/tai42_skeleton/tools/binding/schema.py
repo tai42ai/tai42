@@ -1,5 +1,6 @@
 """Derives a callable's presented input/output JSON schema and its concrete-annotation signature."""
 
+import functools
 import inspect
 import keyword
 from collections.abc import Callable, Mapping
@@ -151,6 +152,19 @@ def _declares_own_output_schema(func: Callable[..., Any]) -> bool:
     return schema is not None and not schema.get("x-fastmcp-wrap-result")
 
 
+def _declaring_function(func: Callable[..., Any]) -> Callable[..., Any]:
+    """The callable whose type hints are those of the parameters ``func``'s signature presents.
+
+    A partial holds no hints, and an object's own are its class's attributes. An object made with
+    ``functools.update_wrapper`` presents the signature of the function it wraps and holds its hints.
+    """
+    if isinstance(func, functools.partial):
+        return func.func
+    if inspect.isroutine(func) or hasattr(func, "__wrapped__"):
+        return func
+    return func.__call__
+
+
 def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     """``func``'s signature with every annotation resolved to a CONCRETE type.
 
@@ -166,12 +180,12 @@ def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     tool's. An unannotated parameter keeps its empty annotation. An unresolvable hint raises
     loudly.
     """
-    hints = resolved_type_hints(func)
+    hints = resolved_type_hints(_declaring_function(func))
     signature = inspect.signature(func)
     parameters = [
         param.replace(annotation=hints.get(param.name, param.annotation)) for param in signature.parameters.values()
     ]
-    return signature.replace(
-        parameters=parameters,
-        return_annotation=hints.get("return", signature.return_annotation),
-    )
+    declared = signature.return_annotation
+    # FastMCP takes a tool's return from its signature, and from its hints only where that is a string.
+    returned = hints.get("return", declared) if isinstance(declared, str) else declared
+    return signature.replace(parameters=parameters, return_annotation=returned)

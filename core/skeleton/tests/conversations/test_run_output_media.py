@@ -6,10 +6,12 @@ A live tool turn's answer, a parked turn's late completion and a session's reply
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.channels import ReplyOption
@@ -110,16 +112,23 @@ async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[dict[st
     return "c-1"
 
 
-async def _session_reply(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
+async def _session_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: list[dict[str, Any]],
+    *,
+    inbound_kind: Literal["message", "event"] = "message",
+    engine_originated: bool = False,
+) -> str:
     await send_session_reply(
         SessionReply(
             reply_id="session-s1-7",
             route_name="line",
             address=_ADDRESS,
             text="here it is",
-            inbound_kind="message",
+            inbound_kind=inbound_kind,
             session_id="s1",
             structured=answer,  # type: ignore[arg-type]
+            engine_originated=engine_originated,
         )
     )
     return "session-s1-7"
@@ -193,6 +202,39 @@ async def test_an_id_the_run_may_not_take_makes_the_answer_the_turn_s_error_outc
     assert record.error == f"media {refused} is unknown, expired or not yours"
     assert [(sent.message, sent.media, sent.header) for sent in line.channel.sends] == [(_ERROR_LINE, None, None)]
     assert await line.uploads.left_as_uploaded(mine, _RAN_AS)
+
+
+@pytest.mark.parametrize(
+    "answering",
+    [
+        pytest.param(partial(_session_reply, engine_originated=True), id="the session's engine"),
+        pytest.param(partial(_session_reply, inbound_kind="event"), id="an event"),
+    ],
+)
+async def test_an_id_a_session_s_reply_to_no_participant_s_turn_may_not_take_sends_nothing_and_is_logged_as_an_error(
+    line, monkeypatch, caplog, answering
+):
+    refused = media_id("r")
+
+    with caplog.at_level(logging.WARNING):
+        record = await _written(answering, monkeypatch, _parts({"media": [_file(refused)]}))
+
+    assert (record.delivery_status, record.answer_status, record.answer) == (DeliveryStatus.SILENT, "error", None)
+    assert record.error == f"media {refused} is unknown, expired or not yours"
+    assert line.channel.sends == []
+    lines = [(logged.levelname, logged.getMessage()) for logged in caplog.records]
+    assert [(level, text) for level, text in lines if "session-s1-7" in text] == [
+        (
+            "WARNING",
+            "conversations: the answer of record session-s1-7 on route 'line' names a media it cannot take: "
+            f"{record.error}",
+        ),
+        (
+            "ERROR",
+            "conversations: session reply session-s1-7 on route 'line' failed and owes the participant no line; "
+            f"nothing is sent to them and the record carries the error: {record.error}",
+        ),
+    ]
 
 
 @_DOORS

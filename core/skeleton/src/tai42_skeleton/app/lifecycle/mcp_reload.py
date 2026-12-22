@@ -158,7 +158,7 @@ class McpReloadMixin(LifecycleState):
         # Heal the entry this reload manages: drop every pooled dispatch session of this title, one
         # per caller's credential, so each caller's next dispatch builds a fresh one. The pools are
         # per event loop; this runs on the serving loop, whose pool dispatch uses.
-        await evict_pooled_sessions(config, _lifecycle.FastMCPClient())
+        await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
 
         # Clean reload: drop any tools this MCP previously bound, then rebind.
         old_bound = set(self._mcp_bound_tools.get(title, set()))
@@ -269,9 +269,12 @@ class McpReloadMixin(LifecycleState):
         return results
 
     async def _deregister_mcp(self, title: str) -> dict[str, Any]:
-        """Detach one MCP server's tools — the removal counterpart of ``reload_mcp``.
+        """Detach one MCP server's tools and close its pooled sessions — the removal counterpart of ``reload_mcp``.
 
-        Idempotent: a process that never bound the title reports ``absent``, not an error.
+        Idempotent: a process that never bound the title reports ``absent``, not an error. A session
+        with a call running, or still connecting for one, closes when that call ends. A call that
+        connects after this with a config it already held keeps its session until the next config
+        reload or the stop. A failed close raises, the tools already gone.
         """
         self._refresh_manifest_mcp()
         bound = sorted(self._mcp_bound_tools.pop(title, set()))
@@ -293,4 +296,6 @@ class McpReloadMixin(LifecycleState):
         # dependent preset is left bound to a base that no longer exists.
         if bound:
             await self.preset_manager.reconcile_bases(set(bound))
+        # Last, so a close that fails leaves no tool bound.
+        await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
         return {"title": title, "status": "ok", "removed": bound}

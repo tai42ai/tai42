@@ -154,7 +154,8 @@ class AskSend(BaseModel):
     ``sensitive`` is the question's own flag: a reply to it is recorded without its body.
     ``attempts`` counts the delivery attempts that ran; ``timed_out_attempts`` numbers the ones
     that passed their bound with no answer from the medium, each of which may have reached the
-    participant.
+    participant. Both are written when the send ends and are ``None`` until then, so they stay
+    ``None`` on a record whose send was stranded: how many attempts ran is not known.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -162,8 +163,8 @@ class AskSend(BaseModel):
     interaction_id: str = Field(min_length=1)
     answer_format: str
     sensitive: bool
-    attempts: int = Field(default=0, ge=0)
-    timed_out_attempts: list[int] = Field(default_factory=list)
+    attempts: int | None = Field(default=None, ge=0)
+    timed_out_attempts: list[int] | None = None
 
 
 class AskReply(BaseModel):
@@ -186,8 +187,9 @@ class AskReply(BaseModel):
 class AskSendView(BaseModel):
     """A record's :class:`AskSend` as a read door serves it.
 
-    The route owner's whole read carries every field; the caller projection carries only
-    ``sensitive``, so the others are absent from it.
+    The route owner's whole read carries every field, ``attempts`` and ``timed_out_attempts`` as
+    ``null`` while the attempts are not known; the caller projection carries only ``sensitive``,
+    so the others are absent from it.
     """
 
     sensitive: bool
@@ -288,8 +290,8 @@ class ConversationRecord(BaseModel):
     # refused operator hand-send does not.
     operator_send: bool = False
     # ``True`` only on an ``operator`` record carrying a reply of a session turn its engine opened (the turn's
-    # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a reachable channel's
-    # refusal of it earns no could-not-deliver notice.
+    # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a failure
+    # to build it sends no line and a reachable channel's refusal of it earns no could-not-deliver notice.
     engine_originated: bool = False
     # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
     # start (the target received the turn's text as its run input, whether or not it completed) — on a
@@ -425,12 +427,13 @@ class ConversationRecord(BaseModel):
     ask: AskSend | None = None
     # The participant's reply to that ask over the channel; only on an ask send.
     ask_reply: AskReply | None = None
+    # The delivery machine's attempts on this record. A send record is sent by its own sender, never by that
+    # machine, so the field counts nothing there and no read serves it; an ask's attempts are in ``ask``.
     attempts: int = 0
-    # A terminal receipt (``delivered``/``failed``) that arrived while the send was still in
-    # flight, staged on the record until the completing provisional write applies it straight to
-    # that terminal. ``None`` while none is staged. Written ONLY by the atomic transitions (never
-    # by ``create_record``), so a fresh record carries ``None``.
-    pending_receipt: DeliveryStatus | None = None
+    # The receipt each sent message took, by provider id: its first report stands. The record's
+    # outcome is the verdict of them all. Written ONLY by the delivery-state scripts (never by
+    # ``create_record``), so a fresh record carries none.
+    receipts: dict[str, Literal[DeliveryStatus.DELIVERED, DeliveryStatus.FAILED]] = Field(default_factory=dict)
     # The first status the delivery-status event announces that the record landed in, kept through every later
     # landing: the outcome its turn's held state writes are released with, whichever landing settles them. ``None``
     # until the record lands in one. Written ONLY by the atomic transitions' landing step; store bookkeeping that no
@@ -693,9 +696,13 @@ class ConversationRecord(BaseModel):
         """The record as a read door returns it to the route's owner, whose key the turn ran as.
 
         Includes ``error``, the turn's raw internal detail, so it is only for a
-        caller with authority over the route's key.
+        caller with authority over the route's key. A send record's ``attempts`` is
+        ``None``: no count is taken of them outside an ask's own.
         """
-        return self.model_dump(mode="json")
+        served = self.model_dump(mode="json")
+        if self.origin == "send":
+            served["attempts"] = None
+        return served
 
     def caller_view(self) -> dict[str, object]:
         """The record as the CALLER-scoped read door returns it.

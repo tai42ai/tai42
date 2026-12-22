@@ -59,10 +59,11 @@ class _DeclarationMixin(_StatesServiceBase):
         (:func:`~tai42_kit.states.schema_narrowing.narrowing_reasons`) or when a record does not
         fit it, and removing a subject kind still present in records raises
         :class:`DeclarationInUseError`. ``retention_days`` is metadata, not schema, so changing it
-        alone is never gated. The state's pending saves are applied first; a save held by a failed
-        save or by a reply's outcome counts as records present: a re-declare that would refuse a
-        held save's document, or remove a subject kind it writes, raises
-        :class:`DeclarationInUseError`, and an accepted one names the held saves. A ``schema`` given
+        alone is never gated. The state's pending saves are applied first. A re-declare that removes
+        a subject kind a held save writes, or whose schema refuses the document a held save was
+        staged with, raises :class:`DeclarationInUseError`; an accepted one names the held saves. A
+        save of writes on a reply's outcome has no document before it is applied, so its apply
+        judges what it writes. A ``schema`` given
         by an id the store lacks raises :class:`ValueValidationError` before any render.
 
         With ``migration`` the records are rewritten rather than refused for: under the same lock its
@@ -174,12 +175,12 @@ def removed_kinds_check(decl: StateDeclaration, held_saves: list[HeldPendingSave
                 f"state {decl.name!r} still has records under subject kind(s) {in_use}; erase them before "
                 f"removing the kind(s)"
             )
-        hit = [r for r in held.records if r.subject.kind in removed]
+        hit = [(save.save_id, s) for save in held.saves for s in save.subjects if s.kind in removed]
         if hit:
-            ids = sorted({r.save_id for r in hit})
+            ids = sorted({save_id for save_id, _ in hit})
             raise DeclarationInUseError(
                 f"state {decl.name!r} has held pending save(s) {ids} writing subject kind(s) "
-                f"{sorted({r.subject.kind for r in hit})} (subjects {[subject_text(r.subject) for r in hit]}); "
+                f"{sorted({s.kind for _, s in hit})} (subjects {[subject_text(s) for _, s in hit]}); "
                 f"keep the kind(s), or discard the save(s)",
                 extra={"held": held_extra(held_saves, ids)},
             )

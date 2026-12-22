@@ -13,7 +13,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.errors import LockNotAvailable
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states.errors import StateNotFoundError, SubjectFoldError
 from tai42_contract.states.models import CompletedOrigin, StateSubject
@@ -165,7 +165,7 @@ class _RecordWriteStore(_StoreBase):
                 "ON CONFLICT (state, target_kind, target_name, subject_kind, subject_key) DO UPDATE SET "
                 "data = EXCLUDED.data, updated_at = clock_timestamp() "
                 "RETURNING extract(epoch FROM updated_at)::float8 AS seq",
-                (state, subject.target_kind, subject.target_name, kind, key, Jsonb(data)),
+                (state, subject.target_kind, subject.target_name, kind, key, Json(data)),
             )
             seq_row = await cur.fetchone()
             seq = None if seq_row is None else seq_row["seq"]
@@ -289,7 +289,7 @@ class _RecordWriteStore(_StoreBase):
 
             await cur.execute(
                 "INSERT INTO state_records (state, target_kind, target_name, subject_kind, subject_key, data, "
-                "updated_at) VALUES (%s, %s, %s, %s, %s, '{}'::jsonb, clock_timestamp()) "
+                "updated_at) VALUES (%s, %s, %s, %s, %s, '{}', clock_timestamp()) "
                 "ON CONFLICT (state, target_kind, target_name, subject_kind, subject_key) DO UPDATE SET "
                 "state = EXCLUDED.state "
                 "RETURNING data, extract(epoch FROM updated_at)::float8 AS seq, (xmax = 0) AS inserted",
@@ -342,7 +342,7 @@ class _RecordWriteStore(_StoreBase):
                 "SELECT %s, %s, %s, %s, %s, (SELECT seq FROM upd), now(), %s, %s, %s, %s, %s, %s, %s, %s"
                 ") SELECT seq FROM upd",
                 (
-                    Jsonb(merged),
+                    Json(merged),
                     state,
                     subject.target_kind,
                     subject.target_name,
@@ -411,7 +411,7 @@ class _RecordWriteStore(_StoreBase):
         where = (state, subject.target_kind, subject.target_name, kind, key)
         await cur.execute(
             "INSERT INTO state_records (state, target_kind, target_name, subject_kind, subject_key, data, "
-            "updated_at) VALUES (%s, %s, %s, %s, %s, '{}'::jsonb, clock_timestamp()) "
+            "updated_at) VALUES (%s, %s, %s, %s, %s, '{}', clock_timestamp()) "
             "ON CONFLICT (state, target_kind, target_name, subject_kind, subject_key) DO UPDATE SET "
             "state = EXCLUDED.state "
             "RETURNING data, extract(epoch FROM updated_at)::float8 AS seq, (xmax = 0) AS inserted",
@@ -437,7 +437,7 @@ class _RecordWriteStore(_StoreBase):
             "WHERE state = %s AND target_kind = %s AND target_name = %s "
             "AND subject_kind = %s AND subject_key = %s "
             "RETURNING extract(epoch FROM updated_at)::float8 AS seq",
-            (Jsonb(document), *where),
+            (Json(document), *where),
         )
         seq_row = await cur.fetchone()
         seq = None if seq_row is None else float(seq_row["seq"])
@@ -694,7 +694,7 @@ class _RecordWriteStore(_StoreBase):
                     "ON CONFLICT (state, target_kind, target_name, subject_kind, subject_key) DO UPDATE SET "
                     "data = EXCLUDED.data, updated_at = clock_timestamp() "
                     "RETURNING extract(epoch FROM updated_at)::float8 AS seq",
-                    (state, tk, tn, target_kind, target_key, Jsonb(merged)),
+                    (state, tk, tn, target_kind, target_key, Json(merged)),
                 )
                 seq_row = await cur.fetchone()
                 survivor_seq = None if seq_row is None else seq_row["seq"]

@@ -31,6 +31,7 @@ from tai42_skeleton.conversations.record_scripts import (
     _F_ATTEMPTS,
     _F_DATA,
     _F_FIRST_ANNOUNCED,
+    _F_RECEIPTS,
     _F_SENDS,
     _F_STATUS,
     _F_TURN_HANDED,
@@ -58,13 +59,19 @@ _DELIVERY_CONTROL = frozenset(
         "attempts",
         "updated_at",
         "route_missing",
-        "pending_receipt",
+        "receipts",
         "first_announced_status",
     }
 )
 
 # The fields the content blob leaves to their own hash fields: the delivery control and the turn's handing.
 _HASH_OWNED = _DELIVERY_CONTROL | {"memory_appended"}
+
+
+def decode_receipts(hashed: dict[str, str]) -> dict[str, DeliveryStatus]:
+    """The receipts a record's hash carries, by provider id; empty where it took none."""
+    receipts = json.loads(hashed.get(_F_RECEIPTS) or "{}")
+    return {pid: DeliveryStatus(status) for pid, status in receipts.items()}
 
 
 class RecordWriteMixin(RecordStoreBase):
@@ -476,8 +483,7 @@ class RecordWriteMixin(RecordStoreBase):
             data["unseen_pending"] = handing.unseen_pending
             data["memory_appended"] = handing.memory_appended
 
-        parked = hashed.get("pending_receipt")
-        data["pending_receipt"] = DeliveryStatus(parked) if parked else None
+        data[_F_RECEIPTS] = decode_receipts(hashed)
         first_announced = hashed.get(_F_FIRST_ANNOUNCED)
         data["first_announced_status"] = DeliveryStatus(first_announced) if first_announced else None
         return ConversationRecord.model_validate(data)

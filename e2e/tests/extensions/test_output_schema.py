@@ -8,7 +8,8 @@ skeleton's own preset-bind path — this is the manifest-bound branch.
 
 Observable effects asserted: (1) the branch ADVERTISES the configured schema as its
 output schema; (2) a result matching the schema passes through unchanged; (3) a
-result violating it raises LOUDLY at the call rather than passing silently."""
+result violating it raises LOUDLY at the call rather than passing silently; (4) the
+value checked is the one the caller reads."""
 
 from __future__ import annotations
 
@@ -57,3 +58,10 @@ async def test_conforming_result_passes_and_violating_result_raises(extensions_s
     message = json.dumps([block.model_dump(mode="json") for block in (bad.content or [])])
     assert "does not match schema" in message, f"the error does not name the schema violation: {message}"
     assert "is not of type 'object'" in message, f"the error does not name the violated constraint: {message}"
+
+
+async def test_the_checked_value_is_the_answer_the_caller_reads(extensions_stack: TaiStack) -> None:
+    async with extensions_stack.mcp() as mcp:
+        answer = await mcp.call_tool("e2e_bytes_output_schema", {}, raise_on_error=False)
+    assert not answer.is_error, f"output_schema refused the answer: {answer.content}"
+    assert answer.structured_content == {"raw": "/w=="}

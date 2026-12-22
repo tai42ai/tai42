@@ -123,6 +123,12 @@ async def test_list_serializes_routes(install):
     }
 
 
+async def test_list_is_ordered_by_slug(install):
+    install({slug: RouteConfig(tools=["get_forecast"], transport="http") for slug in ("relay", "alerts", "events")})
+    resp = await router.list_sub_mcp(path_params_request())
+    assert list(response_json(resp)["data"]) == ["alerts", "events", "relay"]
+
+
 async def test_list_empty(install):
     install({})
     resp = await router.list_sub_mcp(path_params_request())

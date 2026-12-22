@@ -165,20 +165,17 @@ def _error_answer_text(route: ConversationRoute | None) -> str:
     return owed_line_text(route, "error")
 
 
-def failure_line(
-    route: ConversationRoute | None, outcome: _FailedOutcome, *, inbound_kind: Literal["message", "event"]
-) -> str | None:
+def failure_line(route: ConversationRoute | None, outcome: _FailedOutcome, *, participant_sent: bool) -> str | None:
     """The text a failed turn delivers to the participant, ``None`` when nothing is delivered.
 
     The target's own ``reply`` is always delivered: a consumer that speaks on failure is heard
     whoever sent the turn. The platform's line of the outcome's ``owed`` member is owed only to a
-    turn the participant sent (``inbound_kind == "message"``: a text, media or form turn); a
-    provider or system notice (``"event"``) that fails with no reply is answered with nothing, and
-    the failure stays on the record and in the logs.
+    turn the participant sent (``participant_sent``); any other that fails with no reply is answered
+    with nothing, and the failure stays on the record and in the logs.
     """
     if outcome.reply is not None:
         return outcome.reply
-    if inbound_kind == "message":
+    if participant_sent:
         return owed_line_text(route, outcome.owed)
     return None
 

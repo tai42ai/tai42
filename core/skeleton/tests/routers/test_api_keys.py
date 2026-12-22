@@ -30,6 +30,7 @@ from starlette.testclient import TestClient
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplateBodyError, TemplatedText
 from tai42_identity_redis.redis_api_key_provider import RedisApiKeyProvider
+from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
@@ -39,6 +40,7 @@ from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
 
@@ -47,9 +49,12 @@ from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._http_responses import response_data, response_error
+from .._identity_provider import install_sole_identity_provider
 from ..access_control.conftest import (
+    GUARD_LOCK_SQL,
     FakeAccessControlPg,
     FakeRedis,
+    SpyApiKeyProvider,
     install_access_control_stores,
 )
 
@@ -756,8 +761,218 @@ async def test_description_only_edit_does_not_pollute_history(store: _Fakes, pg_
     # A description-only edit re-writes an identical policy record; history must not
     # gain a duplicate version.
     await _seed_key(store, condition="a")
+    before = store.pg.policy_body("u1")
     await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"description": "d2"}))
+    assert await RedisApiKeyProvider(S).list_identities() == [("u1", "d2")]
+    assert store.pg.policy_body("u1") == before
     assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+
+
+@pytest.fixture
+def provider(store: _Fakes) -> SpyApiKeyProvider:
+    """A stand-in for the sole identity provider, whose description write a test can watch or fail."""
+    spy = SpyApiKeyProvider()
+    install_sole_identity_provider(spy)
+    return spy
+
+
+async def test_an_edit_s_description_is_written_once_the_policy_is_committed_and_recorded(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+    version_before = store.redis.policy_version()
+    write = provider.update_description
+    seen: list[dict[str, Any]] = []
+
+    async def _watch(user_id: str, description: str) -> bool:
+        seen.append(
+            {
+                "open transactions": store.pg.open_transactions,
+                "condition": store.pg.policy_body("u1")["condition"],
+                "bumped": store.redis.policy_version() > version_before,
+                "history": list(pg_store.docs[("ac_policy", "u1")]["versions"]),
+            }
+        )
+        return await write(user_id, description)
+
+    monkeypatch.setattr(provider, "update_description", _watch)
+    resp = await api_keys.edit_api_key(
+        _req(path_params={"user_id": "u1"}, body={"description": "d2", "condition": _cond("b")})
+    )
+    assert resp.status_code == 200
+    assert seen == [{"open transactions": 0, "condition": _cond_doc("b"), "bumped": True, "history": [1, 2]}]
+    assert provider.identities == {"u1": "d2"}
+
+
+async def test_an_identity_record_lost_while_the_edit_runs_is_409_with_the_policy_landed(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+    write = provider.update_description
+
+    async def _lost(user_id: str, description: str) -> bool:
+        provider.identities.clear()
+        return await write(user_id, description)
+
+    monkeypatch.setattr(provider, "update_description", _lost)
+    edit = {"description": "d2", "condition": _cond("b")}
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body=edit))
+    assert resp.status_code == 409
+    assert response_error(resp) == (
+        "user id 'u1' lost its identity record while the edit ran: the description is not saved, "
+        "the rest of the edit was; send the edit again to see what the key takes now"
+    )
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
+
+    again = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body=edit))
+    minted = await api_keys.create_api_key(_req(body={"user_id": "u1", "description": "d", "scopes": ["scope-a"]}))
+    assert again.status_code == 400
+    assert response_error(again) == response_error(minted)
+    assert "orphaned policy row" in response_error(again)
+
+
+async def test_an_edit_whose_description_write_fails_is_completed_by_the_same_edit(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+    edit = {"description": "d2", "condition": _cond("b")}
+
+    async def _down(_user_id: str, _description: str) -> bool:
+        raise ConnectionError("identity store down")
+
+    with monkeypatch.context() as down:
+        down.setattr(provider, "update_description", _down)
+        with pytest.raises(ConnectionError, match="identity store down"):
+            await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body=edit))
+    assert provider.identities == {"u1": "d"}
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
+
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body=edit))
+    assert resp.status_code == 200
+    assert provider.identities == {"u1": "d2"}
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
+
+
+async def test_a_key_s_description_edit_never_enumerates_the_identities(
+    store: _Fakes, provider: SpyApiKeyProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+
+    async def _damaged_stranger() -> list[tuple[str, str]]:
+        raise ValueError("identity record for user id 'u2' carries no owner claim")
+
+    monkeypatch.setattr(provider, "list_identities", _damaged_stranger)
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"description": "d2"}))
+    assert resp.status_code == 200
+    assert provider.identities == {"u1": "d2"}
+
+
+async def test_a_fault_of_the_identity_store_at_the_check_propagates_with_nothing_written(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_key(store, condition="a")
+
+    async def _fault(_user_id: str) -> bool:
+        raise ValueError("unreadable identity record")
+
+    monkeypatch.setattr(provider, "has_identity", _fault)
+    with pytest.raises(ValueError, match=r"^unreadable identity record$"):
+        await api_keys.edit_api_key(
+            _req(path_params={"user_id": "u1"}, body={"description": "d2", "condition": _cond("b")})
+        )
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("a")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+
+
+@pytest.mark.parametrize("description", [None, ""])
+async def test_the_operation_refuses_an_empty_description_with_nothing_written(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, description: str | None
+) -> None:
+    await _seed_key(store, condition="a")
+    with pytest.raises(BadRequestError, match=r"^description must be a non-empty string$"):
+        await operations_api_keys.edit_api_key(
+            "u1", {"description": description, "condition": TemplatedText(content="b")}
+        )
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("a")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+    assert provider.description_calls == []
+
+
+async def test_an_edit_refused_by_the_policy_leaves_the_description(
+    store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore
+) -> None:
+    await _seed_key(store, condition="a")
+    resp = await api_keys.edit_api_key(
+        _req(path_params={"user_id": "u1"}, body={"description": "d2", "scopes": ["ghost"]})
+    )
+    assert resp.status_code == 400
+    assert provider.identities == {"u1": "d"}
+    assert provider.description_calls == []
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+
+
+async def test_an_edit_of_the_policy_alone_needs_no_identity_provider(store: _Fakes) -> None:
+    await _seed_key(store, condition="a")
+    registry.reset_registry()
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": _cond("b")}))
+    assert resp.status_code == 200
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
+
+
+def _lose_identity(store: _Fakes, user_id: str) -> None:
+    """Drop ``user_id``'s identity record and its reverse lookup, as an identity store flush does."""
+    hashed = store.redis._strings.pop(f"ac:management:key:{user_id}")
+    del store.redis._hashes[f"ac:key:{hashed}"]
+
+
+async def test_edit_describing_an_orphaned_key_is_400_with_nothing_written(
+    store: _Fakes, pg_store: MemoryVersionedStore
+) -> None:
+    await _seed_key(store, condition="a")
+    _lose_identity(store, "u1")
+    before = store.pg.policy_body("u1")
+    version_before = store.redis.policy_version()
+    minted = await api_keys.create_api_key(_req(body={"user_id": "u1", "description": "d", "scopes": ["scope-a"]}))
+
+    resp = await api_keys.edit_api_key(
+        _req(path_params={"user_id": "u1"}, body={"description": "d2", "condition": _cond("b")})
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == response_error(minted)
+    assert "orphaned policy row" in response_error(resp)
+    assert store.pg.policy_body("u1") == before
+    assert store.redis.policy_version() == version_before
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+
+
+async def test_edit_of_an_orphaned_key_s_policy_alone_lands_and_is_recorded(
+    store: _Fakes, pg_store: MemoryVersionedStore
+) -> None:
+    await _seed_key(store, condition="a")
+    _lose_identity(store, "u1")
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": _cond("b")}))
+    assert resp.status_code == 200
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
+
+
+async def test_edit_describing_a_principal_s_own_id_is_400_naming_the_principals_door(
+    store: _Fakes, pg_store: MemoryVersionedStore
+) -> None:
+    before = store.pg.policy_body("test-admin")
+    resp = await api_keys.edit_api_key(
+        _req(path_params={"user_id": "test-admin"}, body={"description": "d", "policy_data": {"tier": "x"}})
+    )
+    assert resp.status_code == 400
+    assert "is not an api key" in response_error(resp)
+    assert "principals door" in response_error(resp)
+    assert "orphaned" not in response_error(resp)
+    assert store.pg.policy_body("test-admin") == before
+    assert GUARD_LOCK_SQL not in store.pg.executed
+    assert ("ac_policy", "test-admin") not in pg_store.docs
 
 
 async def test_policy_version_history_lists_from_pg(store: _Fakes, pg_store: MemoryVersionedStore) -> None:

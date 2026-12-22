@@ -12,7 +12,7 @@ from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.presets.write_validators import PresetWriteValidatorRegistry
 
 
-async def _pass(body: PresetBody) -> Sequence[str]:
+async def _pass(name: str, body: PresetBody) -> Sequence[str]:
     return []
 
 

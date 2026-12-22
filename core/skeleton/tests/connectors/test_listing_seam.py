@@ -371,41 +371,13 @@ def test_a_failing_refresh_becomes_the_refresh_failing_result():
     assert payload["connection_id"] == CID
 
 
-@pytest.mark.parametrize(
-    ("close_error_of", "inside_except", "level"),
-    [
-        pytest.param(lambda refusal: refusal, True, logging.INFO, id="its-own-refusal-while-handled"),
-        pytest.param(lambda refusal: refusal, False, logging.INFO, id="its-own-refusal"),
-        pytest.param(
-            lambda refusal: RuntimeError("socket not closed"), True, logging.WARNING, id="another-failure-while-handled"
-        ),
-        pytest.param(
-            lambda refusal: ExceptionGroup("close", [refusal, RuntimeError("socket not closed")]),
-            False,
-            logging.WARNING,
-            id="a-group-with-the-refusal-and-another-failure",
-        ),
-        pytest.param(lambda refusal: _status_error(500), False, logging.WARNING, id="another-refusal"),
-    ],
-)
-async def test_closing_a_session_logs_its_own_refusal_quietly_and_anything_else_loudly(
-    caplog, close_error_of, inside_except, level
-):
-    refusal = _status_error(401)
-    close_error = close_error_of(refusal)
-
+async def test_a_failing_close_of_a_session_is_logged_and_never_replaces_the_calls_outcome(caplog):
     class _Pool:
         async def close(self, *, config):
-            raise close_error
+            raise RuntimeError("socket not closed")
 
     with caplog.at_level(logging.INFO, logger="tai42_skeleton.connectors.token_injection"):
-        if inside_except:
-            try:
-                raise refusal
-            except httpx.HTTPStatusError as handled:
-                await ti._close_session(_Pool(), {}, handled, "under test")  # type: ignore[arg-type]
-        else:
-            await ti._close_session(_Pool(), {}, refusal, "under test")  # type: ignore[arg-type]
+        await ti._close_session(_Pool(), {}, "under test")  # type: ignore[arg-type]
     [record] = [r for r in caplog.records if "pooled MCP session" in r.getMessage()]
-    assert record.levelno == level
-    assert (record.exc_info is not None) == (level == logging.WARNING)
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is not None

@@ -38,7 +38,7 @@ def test_agents_list_prints_the_named_columns_and_json_the_whole_answer(monkeypa
     result = run_cli(monkeypatch, handler, ["agents", "list"])
     assert result.exit_code == 0, result.output
     header, _, row = result.output.splitlines()
-    assert header.split() == ["name", "kind", "newest_version", "owner", "visibility", "enabled"]
+    assert header.split() == ["name", "kind", "active_version", "owner", "visibility", "enabled"]
     assert row.split() == ["assistant", "neutral", "3", "alice", "shared", "true"]
 
     raw = run_cli(monkeypatch, handler, ["agents", "list"], json_output=True)

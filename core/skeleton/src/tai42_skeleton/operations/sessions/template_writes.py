@@ -54,12 +54,14 @@ from tai42_skeleton.operations.sessions.template_requests import (
     AgentTemplateRollback,
     AgentTemplateTags,
 )
-from tai42_skeleton.operations.sessions.template_validation import checked_template
+from tai42_skeleton.operations.sessions.template_validation import (
+    checked_template,
+    refuse_environment_beyond_acting_reach,
+)
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.calling_session_reach import tools_refusal
-from tai42_skeleton.sessions.environment_reach import refuse_environment_beyond_reach
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import count_open_sessions_of_agent
 from tai42_skeleton.sessions.template_reach import reached_template
@@ -243,7 +245,7 @@ async def rollback_agent(name: str, version: int) -> dict[str, Any]:
             stored = await template_at(name, version)
         except DocumentVersionNotFoundError as exc:
             raise NotFoundError(f"agent {name} has no version {version}") from exc
-        await refuse_environment_beyond_reach(stored.kind, stored.environment)
+        await refuse_environment_beyond_acting_reach(stored.kind, stored.environment)
         await agent_template_store().rollback(name, version)
     return await template_view(name)
 

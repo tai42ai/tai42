@@ -1054,7 +1054,7 @@ async def test_the_reload_eviction_closes_every_principals_pooled_session_of_the
     for dump in sessions:
         await ping(dump)
     assert len(server.initializes) == 3
-    await ti.evict_pooled_sessions(config, pool)
+    await ti.evict_pooled_sessions(config.title, pool)
     for dump in sessions:
         await ping(dump)
     # Alice's and Bob's sessions of the entry were closed and are built afresh; the other entry's stays.

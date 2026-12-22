@@ -30,7 +30,7 @@ from tai42_cli.commands._common import (
     upload_media,
 )
 from tai42_cli.commands._session_event_lines import SESSION_MESSAGE_ENDS, SessionEventLines, event_line_start
-from tai42_cli.render import print_json, strip_control
+from tai42_cli.render import one_line, print_json, render_json, write_text
 
 app = typer.Typer(name="model", help="Call a model.", no_args_is_help=True)
 
@@ -80,14 +80,14 @@ def _attachments(client: ApiClient, given: list[str], files: dict[int, tuple[str
 def _print_readable(lines: SessionEventLines, event: str | None, payload: Any) -> None:
     """One frame as its readable line; an ``error`` ends the open line alone, its message printed by its caller."""
     if event == "error":
-        typer.echo(lines.end_open_line(), nl=False)
+        write_text(lines.end_open_line(), nl=False)
     elif event == "result":
-        typer.echo(f"{lines.end_open_line()}result run_id={strip_control(str(payload['run_id']))}")
+        write_text(f"{lines.end_open_line()}result run_id={one_line(str(payload['run_id']))}")
         if "pause" in payload:
-            typer.echo(strip_control(json.dumps(payload["pause"], ensure_ascii=False)))
+            write_text(json.dumps(payload["pause"], ensure_ascii=False))
     else:
         frame = {"event": event, "data": payload}
-        typer.echo(lines.print_of(frame, columns=shutil.get_terminal_size().columns), nl=False)
+        write_text(lines.print_of(frame, columns=shutil.get_terminal_size().columns), nl=False)
 
 
 def _print_result(result: dict[str, Any], *, json_output: bool) -> None:
@@ -95,11 +95,11 @@ def _print_result(result: dict[str, Any], *, json_output: bool) -> None:
     if json_output:
         print_json(result)
     elif "pause" in result:
-        print_json(result["pause"])
+        write_text(render_json(result["pause"]))
     elif isinstance(result["answer"], str):
-        typer.echo(strip_control(result["answer"], keep="\n\t"))
+        write_text(result["answer"])
     else:
-        print_json(result["answer"])
+        write_text(render_json(result["answer"]))
 
 
 @app.command("call")
@@ -219,7 +219,7 @@ def call_model(
                 if event in _ENDS:
                     end = (event, json.loads(data))
         finally:
-            typer.echo(lines.end_open_line(), nl=False)
+            write_text(lines.end_open_line(), nl=False)
     if end is None:
         raise click.ClickException("the model call's stream ended without its result")
     event, payload = end

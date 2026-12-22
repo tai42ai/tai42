@@ -184,7 +184,7 @@ class ConversationsSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Seconds a delivery worker's claim on an answer stays valid without a refresh; after it lapses the answer "
-            "may be taken over."
+            "may be taken over. An unsent answer this old is also sent by the sweep or a restart."
         ),
     )
 
@@ -230,7 +230,8 @@ class ConversationsSettings(TaiBaseSettings):
         default=3600,
         gt=0,
         description=(
-            "Seconds an answer sent without confirmation waits for a delivery receipt before it is counted delivered."
+            "Seconds an answer sent without confirmation waits for the delivery receipts of its messages before it is "
+            "counted delivered."
         ),
     )
 

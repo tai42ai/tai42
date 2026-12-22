@@ -10,6 +10,7 @@ actions, the start-path normalisation, the door state-binding scoping, and the p
 from __future__ import annotations
 
 import math
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -30,6 +31,7 @@ from tai42_contract.states.binding import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import current_tool_invocation
 from tai42_kit.utils.state_context import state_context
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_due
@@ -41,6 +43,8 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 
 from .._interactions_store import configure_interactions_store
+
+_NON_FINITE = (math.nan, math.inf, -math.inf)
 
 
 def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
@@ -409,8 +413,16 @@ async def test_resume_answer_mismatch_raises_nothing_claimed(store, fake_redis):
     assert entries["i1"]["status"] == "asking"  # nothing claimed
 
 
-@pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
-async def test_a_resume_answer_holding_a_non_finite_number_is_refused_before_anything_acts(store, fake_redis, number):
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        *(({"x": [1.5, number]}, f"holds a number JSON cannot carry ({number})") for number in _NON_FINITE),
+        (nested_lists(230), "cannot be stored and read back: "),
+        (nested_lists(3000), "cannot be stored and read back: "),
+    ],
+    ids=["nan", "inf", "-inf", "deep", "deeper"],
+)
+async def test_a_resume_answer_the_store_cannot_hold_is_refused_before_anything_acts(store, fake_redis, answer, why):
     await _seed_caller(store, fake_redis, "k1", gid="g9", asked_by=["other"])
     for iid in ("i1", "i2"):
         free_ask = _park(store, iid, candidates=_candidates()).model_copy(
@@ -422,12 +434,12 @@ async def test_a_resume_answer_holding_a_non_finite_number_is_refused_before_any
     async def _on_act(act: VisitAct) -> None:
         acts.append(act)
 
-    refusal = rf"^the answer of interaction 'i1' holds a number JSON cannot carry \({number}\)$"
+    refusal = "^" + re.escape(f"the answer of interaction 'i1' {why}")
     with state_context(_context(_candidates())), pytest.raises(AnswerMismatchError, match=refusal):
         await visit_module.visit(
             target_name="t",
             cancel=["k1"],
-            resume=[ResumeItem(id="i1", payload={"x": [1.5, number]}), ResumeItem(id="i2", payload={"ok": 1})],
+            resume=[ResumeItem(id="i1", payload=answer), ResumeItem(id="i2", payload={"ok": 1})],
             start=None,
             extras={},
             on_act=_on_act,

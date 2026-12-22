@@ -2,8 +2,9 @@
 
 Covers the record reads and writes, a lock held past the timeout, a save held behind a failed one,
 every whole-state scan's raise/skip/count rule, the records a retention prune keeps, the re-declare guard
-counting held saves, the refusal of a delete or a re-declare for a save its drain did not count, the write
-history, and the erase drain the conversation reset's forget runs on the subjects it clears.
+counting held saves, those held for a reply's outcome among them, the refusal of a delete
+or a re-declare for a save its drain did not count, the write history, and the erase drain the conversation
+reset's forget runs on the subjects it clears.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.states.errors import (
@@ -494,7 +496,9 @@ async def test_the_erase_drain_names_a_save_still_awaiting_its_outcome_past_the_
     await hold_on_outcome(marks, turn, mark_write(marks))
     [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
     lines = await marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")])
-    assert lines == [f"pending state save {row} under target tool/relay is still awaiting its reply's outcome"]
+    assert lines == [
+        f"pending state save {row} holds up work under target tool/relay until its reply's outcome is known"
+    ]
 
 
 # -- the erase drain (the conversation reset's forget) ---------------------------------------------
@@ -515,7 +519,7 @@ async def test_the_erase_drain_names_a_failed_save_under_the_target(bed: OutboxB
     await bed.fail(row)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
-        f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {row} holds up work under target tool/{name}; an operator must retry or discard it"
     ]
 
 
@@ -528,9 +532,27 @@ async def test_the_erase_drain_names_the_failed_save_a_pending_one_is_held_behin
     await bed.fail(older)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     line = (
-        f"failed pending state save {older} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {older} holds up work under target tool/{name}; "
+        "an operator must retry or discard it"
     )
     assert lines == [line]
+    assert await bed.status(newer) == "pending"
+
+
+async def test_the_erase_drain_names_a_failed_save_that_writes_only_under_another_target(bed: OutboxBed) -> None:
+    name = f"T{bed.state}"
+    elsewhere = bed.subject("elsewhere", target_kind="tool", target_name=f"O{bed.state}")
+    here = bed.subject("t-1", target_kind="tool", target_name=name)
+    older, newer = await bed.enqueue_together(
+        [bed.write(elsewhere, [_set("n", 1)])],
+        [bed.write(elsewhere, [_set("n", 2)]), bed.write(here, [_set("n", 3)])],
+    )
+    await bed.fail(older)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
+    assert lines == [
+        f"failed pending state save {older} holds up work under target tool/{name}; "
+        "an operator must retry or discard it"
+    ]
     assert await bed.status(newer) == "pending"
 
 
@@ -550,7 +572,7 @@ async def test_the_erase_drain_names_a_pending_save_its_apply_fails(bed: OutboxB
         row = int((await unit.commit()).outbox_id or 0)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
-        f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {row} holds up work under target tool/{name}; an operator must retry or discard it"
     ]
     assert await bed.status(row) == "failed"
 
@@ -652,3 +674,74 @@ async def test_the_erase_drain_on_an_alias_names_a_parked_save_on_a_sibling_alia
         f"pending state save {parked} under target tool/{name} holds writes of a parked turn until the turn "
         "sends its reply; an operator may discard it"
     ]
+
+
+# -- a schema change over a save held for its reply -------------------------------------------------
+
+
+async def _held_for_reply(marks: OutboxBed, stage: str, monkeypatch: pytest.MonkeyPatch) -> int:
+    """A save of two marks on ``t1`` awaiting its reply (``awaiting``), or released with it and then failed."""
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks), mark_write(marks, "again"))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    if stage == "failed":
+        with monkeypatch.context() as undispatched:
+            undispatched.setattr(outcome_mod, "dispatch_pending_save", AsyncMock())
+            await outcome_mod.release_outcome_writes(turn, "delivered")
+        await marks.fail(row)
+    return row
+
+
+@pytest.mark.parametrize("stage", ["awaiting", "failed"])
+async def test_a_re_declare_dropping_a_kind_a_save_held_for_its_reply_writes_is_refused(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    row = await _held_for_reply(marks, stage, monkeypatch)
+    before = await marks.svc.get_declaration(marks.state)
+    with pytest.raises(DeclarationInUseError) as refused:
+        await marks.svc.put_declaration(
+            _decl(marks, {}).model_copy(update={"subject_kinds": ["case"], "default_subject_kind": "case"})
+        )
+    assert str(refused.value) == (
+        f"state {marks.state!r} has held pending save(s) ['{row}'] writing subject kind(s) ['thread'] "
+        f"(subjects ['thread/t1']); keep the kind(s), or discard the save(s)"
+    )
+    assert refused.value.extra == {
+        "held": [{"save_id": str(row), "held_by": str(row), "subjects": [marks.subject().model_dump(mode="json")]}]
+    }
+    assert await marks.svc.get_declaration(marks.state) == before
+
+
+@pytest.mark.parametrize("stage", ["awaiting", "failed"])
+async def test_a_schema_change_beside_a_save_held_for_its_reply_names_its_subjects(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stage: str
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    row = await _held_for_reply(marks, stage, monkeypatch)
+    narrow = {"type": "object", "properties": {"must": {"type": "string"}}, "required": ["must"]}
+    saved = await marks.svc.put_declaration(_decl(marks, {}).model_copy(update={"schema_": narrow}))
+    assert [(h.save_id, h.subjects) for h in saved.held] == [(str(row), [marks.subject()])]
+    assert f"accepted with 1 subject(s) held by pending save(s) ['{row}']" in caplog.text
+    if stage == "awaiting":
+        [(turn,)] = await execute("SELECT turn_id FROM state_outbox WHERE id = %s", (row,))
+        await outcome_mod.release_outcome_writes(turn, "delivered")
+    else:
+        await marks.svc.retry_pending_save(row)
+    with pytest.raises(StatePendingSaveFailedError, match=f"pending save {row}"):
+        await marks.svc.read(marks.state, marks.subject())
+    await marks.svc.put_declaration(_decl(marks, {}))
+    await marks.svc.retry_pending_save(row)
+    record = await marks.svc.read(marks.state, marks.subject())
+    assert record is not None
+    assert record.data == {"m": {"note": "again:delivered", "n": 2}}
+
+
+async def test_a_re_declare_beside_a_parked_save_is_accepted_and_names_no_held_save(marks: OutboxBed) -> None:
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    assert await outcome_mod.park_outcome_writes(turn) == 1
+    saved = await marks.svc.put_declaration(
+        _decl(marks, {}).model_copy(update={"subject_kinds": ["case"], "default_subject_kind": "case"})
+    )
+    assert saved.held == []

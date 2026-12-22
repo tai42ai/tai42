@@ -46,7 +46,7 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.run_admission import detached_submit_run
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_lone_surrogate
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_unencodable_place
 from tai42_skeleton.utils.finite_json import finite_json
 
 from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED
@@ -320,26 +320,32 @@ def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[
     }
 
 
+def _outcome_json(tool_name: str, outcome: object) -> str:
+    """The failed ``outcome`` of ``tool_name`` as JSON; raises where the outcome cannot be stored or read back."""
+    # Asked first: its refusal names the place.
+    offending_path = find_unencodable_place(outcome)
+    if offending_path is not None:
+        raise ToolResultEncodingError(tool_name, offending_path)
+    return finite_json(outcome, f"the outcome of tool {tool_name!r}")
+
+
 def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str]) -> dict[str, str]:
     """The terminal record of a run that raised ``RunTerminalFailed`` carrying ``outcome``.
 
     ``status: failed``, the plain :data:`FAILED_TERMINAL_MESSAGE` under ``error`` and ``outcome`` stored
-    whole as JSON. An outcome JSON cannot carry records why under ``error`` and no ``outcome``: one
-    holding a lone UTF-16 surrogate the named ``ToolResultEncodingError`` text, one holding a
-    non-finite float the :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` text.
+    whole as JSON. Anything that keeps the outcome from being stored records why under ``error`` and no
+    ``outcome``: a lone UTF-16 surrogate or a nesting past the deepest answer the named
+    ``ToolResultEncodingError`` text, a non-finite float the
+    :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` text, any other raise its own text.
     """
     fields = {
         "status": _FAILED,
         "finished_at": _pkg._now().isoformat(),
         "resumed_interactions": json.dumps(resumed),
     }
-    offending_path = find_lone_surrogate(outcome)
-    if offending_path is not None:
-        fields["error"] = str(ToolResultEncodingError(tool_name, offending_path))
-        return fields
     try:
-        fields["outcome"] = finite_json(outcome, f"the outcome of tool {tool_name!r}")
-    except ValueError as exc:
+        fields["outcome"] = _outcome_json(tool_name, outcome)
+    except Exception as exc:
         fields["error"] = error_text(exc)
     else:
         fields["error"] = FAILED_TERMINAL_MESSAGE

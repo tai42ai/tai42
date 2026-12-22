@@ -22,7 +22,9 @@ from typing import Any
 
 from tai42_contract.interactions import RunFailed, chained_lineage, current_run_face, get_chained_resume
 from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
-from tai42_kit.presets import PresetOutputError, run_output_stages
+from tai42_kit.presets import PresetOutputError
+
+from tai42_skeleton.tools.output_stages import apply_output_stages
 
 
 @dataclass(frozen=True, eq=False)
@@ -151,7 +153,7 @@ async def settle_by_stages(stages: Sequence[PresetOutputStage], result: Any) -> 
     """``result`` with ``stages`` applied; a ``RunFailed`` passes through, a refusal is one naming the preset."""
     failure: dict[str, Any] | None = None
     try:
-        return await run_output_stages(stages, result)
+        return await apply_output_stages(stages, result)
     except PresetOutputError as exc:
         failure = preset_output_failed_outcome(exc.preset, str(exc))
     return RunFailed(outcome=failure)

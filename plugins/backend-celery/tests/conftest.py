@@ -10,7 +10,6 @@ relevant facets (clients, admin, monitoring, storage) at per-test fakes.
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -128,6 +127,9 @@ import tai42_backend_celery  # noqa: E402,F401
 # A closed job loop's kit release is recorded rather than run, for the whole session, so a test can
 # count the releases and see which loop each ran on (``loop_releases``).
 pytest.MonkeyPatch().setattr(_private_loop, "release_loop_bound_resources", loop_release_recorder.release)
+
+# The beat on a clock the test moves and the store it reads, shared by the schedule modules.
+from ._beat_clock import beat, store  # noqa: E402,F401
 
 # The live modules' broker and in-process worker fixtures, shared by every module that drives one.
 from ._live_redis_worker import live_broker, run_worker  # noqa: E402,F401
@@ -285,6 +287,34 @@ class FakePipeline:
         self._commands.append(("zscore", (zset, member)))
         return self
 
+    def srem(self, key: str, member: str) -> FakePipeline:
+        self._commands.append(("srem", (key, member)))
+        return self
+
+    def sismember(self, key: str, member: str) -> FakePipeline:
+        self._commands.append(("sismember", (key, member)))
+        return self
+
+    def hexists(self, key: str, field: str) -> FakePipeline:
+        self._commands.append(("hexists", (key, field)))
+        return self
+
+    def zrem(self, zset: str, member: str) -> FakePipeline:
+        self._commands.append(("zrem", (zset, member)))
+        return self
+
+    def delete(self, key: str) -> FakePipeline:
+        self._commands.append(("delete", (key,)))
+        return self
+
+    def hset(self, key: str, field: str, value: Any) -> FakePipeline:
+        self._commands.append(("hset", (key, field, value)))
+        return self
+
+    def zadd(self, zset: str, mapping: dict[str, float]) -> FakePipeline:
+        self._commands.append(("zadd", (zset, mapping)))
+        return self
+
     async def execute(self) -> list[Any]:
         commands, self._commands = self._commands, []
         self._redis.on_pipeline_execute(commands)
@@ -320,6 +350,12 @@ class FakeRedis:
     async def zscore(self, _zset: str, member: str) -> Any:
         return self.zset.get(member)
 
+    async def srem(self, _key: str, _member: str) -> int:
+        return 0
+
+    async def sismember(self, _key: str, _member: str) -> int:
+        return 0
+
     async def zadd(self, _zset: str, mapping: dict[str, float]) -> int:
         self.zset.update(mapping)
         return len(mapping)
@@ -332,15 +368,6 @@ class FakeRedis:
         if withscores:
             return [(m, self.zset[m.decode() if isinstance(m, bytes) else m]) for m in members]
         return members
-
-    async def scan_iter(self, match: str | bytes | None = None) -> Any:
-        """Yield entry-hash keys (as bytes, exercising the decode path) matching a
-        glob, modelling the redbeat:* union walk. The schedule zset is a separate
-        attribute here, not a scannable key, so only entry hashes are yielded."""
-        pattern = match.decode() if isinstance(match, bytes | bytearray) else match
-        for key in list(self.hashes):
-            if pattern is None or fnmatch.fnmatch(key, pattern):
-                yield key.encode()
 
     async def exists(self, key: str) -> int:
         return 1 if key in self.hashes else 0

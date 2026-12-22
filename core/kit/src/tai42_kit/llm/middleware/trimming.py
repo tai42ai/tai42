@@ -3,10 +3,19 @@
 import logging
 import uuid
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any, cast
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
-from langchain_core.messages import BaseMessage, HumanMessage, RemoveMessage, SystemMessage, trim_messages
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+    trim_messages,
+)
 from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
@@ -18,8 +27,29 @@ logger = logging.getLogger(__name__)
 _MAX_TOKENS_ENV = "TRIMMING_MIDDLEWARE_MAX_TOKENS"
 
 
+def _with_calls_answered(messages: Sequence[BaseMessage]) -> Sequence[BaseMessage]:
+    """The longest start of ``messages`` with every tool call answered; a provider refuses an unanswered one."""
+    unanswered: set[str | None] = set()
+    kept = 0
+    for count, message in enumerate(messages, start=1):
+        if isinstance(message, AIMessage):
+            unanswered |= {call["id"] for call in message.tool_calls}
+        elif isinstance(message, ToolMessage):
+            unanswered.discard(message.tool_call_id)
+        if not unanswered:
+            kept = count
+    return messages[:kept]
+
+
+def _without_leading_results(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """``messages`` without the tool results at their start; a provider refuses a result whose call is gone."""
+    others = (n for n, m in enumerate(messages) if not isinstance(m, SystemMessage | ToolMessage))
+    start = next(others, len(messages))
+    return [*(m for m in messages[:start] if not isinstance(m, ToolMessage)), *messages[start:]]
+
+
 class TrimmingBudgetTooSmallError(Exception):
-    """The token budget cannot fit the per-run system prompt plus the newest human message.
+    """The token budget cannot fit the per-run system prompt plus the newest human message and what follows it.
 
     Trimming would drop the very turn being answered, leaving the model to reply
     from the system prompt alone — an unservable overflow. Carries the budget and
@@ -38,7 +68,11 @@ class TrimmingMiddleware(AgentMiddleware):
 
     Invariant: the trimmed output always retains the newest human message of the
     input; a budget too small to keep it raises :class:`TrimmingBudgetTooSmallError`
-    rather than silently answering without the current turn.
+    rather than silently answering without the current turn. So the strategy ``first``
+    keeps the current turn (that message and all after it) whole, its last message cut
+    to fit where ``allow_partial`` is set, and the earliest messages in the rest of the budget.
+    A cut that would leave none of a message's text is not made: the message is kept whole or not
+    at all. An earlier tool call and its result are kept together or not at all.
     """
 
     def __init__(
@@ -75,26 +109,22 @@ class TrimmingMiddleware(AgentMiddleware):
         if self.system_prompt is not None and self.trim_kwargs["include_system"]:
             system_tokens = self.token_counter([self.system_prompt])
         history_budget = budget - system_tokens
+        newest_human = next((n for n, m in reversed([*enumerate(messages)]) if isinstance(m, HumanMessage)), None)
+        turn = messages[newest_human:] if newest_human is not None else []
 
-        if history_budget > 0:
-            trimmed = trim_messages(
-                messages,
-                token_counter=self.token_counter,
-                **{**self.trim_kwargs, "max_tokens": history_budget},
-            )
-        else:
+        if history_budget <= 0:
             # The system prompt alone exhausts the budget; no history can be kept.
             trimmed = []
+        elif self.trim_kwargs["strategy"] == "first":
+            trimmed = self._keep_earliest(messages, turn, history_budget)
+        else:
+            trimmed = self._keep_latest(messages, history_budget)
 
-        newest_human = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
-        if newest_human is not None and not any(m.id == newest_human.id for m in trimmed):
-            required = system_tokens + self.token_counter([newest_human])
+        if turn and not any(m.id == turn[0].id for m in trimmed):
+            required = system_tokens + self.token_counter(turn)
             total = system_tokens + self.token_counter(messages)
-            counted = (
-                "the per-run system prompt plus the newest human message"
-                if system_tokens
-                else "the newest human message"
-            )
+            counted = "the per-run system prompt plus " if system_tokens else ""
+            counted += "the newest human message" + (" and the messages after it" if len(turn) > 1 else "")
             raise TrimmingBudgetTooSmallError(
                 f"Trimming budget of {budget} tokens cannot fit {counted} "
                 f"({required} tokens needed) out of {total} input tokens; "
@@ -105,10 +135,11 @@ class TrimmingMiddleware(AgentMiddleware):
             return None
 
         logger.warning(
-            "Trimming dropped %d message(s) to fit the %d-token budget (%s)",
-            len(messages) - len(trimmed),
+            "Trimming shortened the history to fit the %d-token budget (%s): %d of %d message(s) are left",
             budget,
             _MAX_TOKENS_ENV,
+            len(trimmed),
+            len(messages),
         )
 
         return {
@@ -117,6 +148,42 @@ class TrimmingMiddleware(AgentMiddleware):
                 *trimmed,
             ]
         }
+
+    def _trim(self, messages: Sequence[BaseMessage], **options: Any) -> list[BaseMessage]:
+        """``trim_messages`` over ``messages`` with the configured options, ``options`` over them.
+
+        Where its cut leaves none of a message's text, the messages are trimmed whole instead.
+        """
+        options = {**self.trim_kwargs, **options}
+        kept = trim_messages(messages, token_counter=self.token_counter, **options)
+        if options["allow_partial"]:
+            with_text = {m.id for m in messages if m.text.strip()}
+            if any(m.id in with_text and not m.text.strip() for m in kept):
+                return trim_messages(messages, token_counter=self.token_counter, **{**options, "allow_partial": False})
+        return kept
+
+    def _keep_latest(self, messages: Sequence[BaseMessage], budget: int) -> list[BaseMessage]:
+        """The latest of ``messages`` that fit ``budget``, from no tool result whose call was dropped."""
+        kept = self._trim(messages, max_tokens=budget)
+        return kept if len(kept) == len(messages) else _without_leading_results(kept)
+
+    def _keep_earliest(
+        self, messages: Sequence[BaseMessage], turn: Sequence[BaseMessage], budget: int
+    ) -> list[BaseMessage]:
+        """The earliest of ``messages`` that fit ``budget`` beside the current ``turn``, then the turn.
+
+        Empty when the turn alone does not fit, even with its last message cut where ``allow_partial`` is set.
+        """
+        # The prompt is out of ``budget`` already; ``trim_messages`` refuses the option with this strategy.
+        trim = partial(self._trim, include_system=False)
+        if not turn or self.token_counter(messages) <= budget:
+            return trim(messages, max_tokens=budget)
+        room = budget - self.token_counter(turn)
+        if room < 0:
+            cut = trim(turn, max_tokens=budget) if self.trim_kwargs["allow_partial"] else []
+            return cut if len(cut) == len(turn) else []
+        earlier = trim(messages[: len(messages) - len(turn)], max_tokens=room, end_on=None)
+        return [*_with_calls_answered(earlier), *trim(turn, max_tokens=budget)]
 
     async def abefore_model(self, state: AgentState, runtime: Runtime | None = None) -> dict[str, Any] | None:
         """Async entry point for trimming; delegates to :meth:`before_model`."""

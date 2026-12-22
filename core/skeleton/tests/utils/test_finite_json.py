@@ -7,11 +7,14 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.utils.finite_json import (
     NonFiniteNumberError,
+    UnstorableJsonError,
     finite_json,
     finite_model_json,
+    readable_model_json,
     refuse_non_finite_floats,
 )
 
@@ -65,6 +68,22 @@ def test_an_excluded_field_is_not_checked():
     assert finite_model_json(model, "the reading", exclude={"note"}) == '{"value":1.5}'
 
 
+def test_the_deepest_model_that_reads_back_is_rendered():
+    model = _Reading(value=nested_lists(199))
+    assert _Reading.model_validate_json(readable_model_json(model, "the reading")) == model
+
+
+@pytest.mark.parametrize("value", [nested_lists(200), nested_lists(300), 10**4300], ids=["read", "written", "digits"])
+def test_a_model_that_does_not_read_back_is_refused_naming_the_subject(value: object):
+    with pytest.raises(UnstorableJsonError, match=r"^the reading cannot be stored and read back: "):
+        readable_model_json(_Reading(value=value), "the reading")
+
+
+def test_a_model_to_read_back_holding_a_non_finite_float_is_refused_as_one():
+    with pytest.raises(NonFiniteNumberError, match=r"^the reading holds a number JSON cannot carry \(nan\)$"):
+        readable_model_json(_Reading(value=math.nan), "the reading")
+
+
 def test_a_plain_value_renders_as_json_when_every_number_is_finite():
     assert finite_json({"a": [1, 2.5, None]}, "the reading") == '{"a": [1, 2.5, null]}'
 
@@ -73,3 +92,24 @@ def test_a_plain_value_renders_as_json_when_every_number_is_finite():
 def test_a_plain_value_holding_a_non_finite_float_is_refused_never_rendered(number: float):
     with pytest.raises(NonFiniteNumberError, match=r"^the reading holds a number JSON cannot carry"):
         finite_json({"a": [number]}, "the reading")
+
+
+def _holding_itself() -> dict:
+    value: dict = {}
+    value["self"] = value
+    return value
+
+
+def _nested(levels: int) -> list:
+    value: list = []
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize(
+    "make", [_holding_itself, lambda: _nested(100_000), lambda: {"a": object()}], ids=["cycle", "deep", "object"]
+)
+def test_a_plain_value_with_no_json_is_refused_by_name(make):
+    with pytest.raises(UnstorableJsonError, match=r"^the reading has no JSON: "):
+        finite_json(make(), "the reading")
