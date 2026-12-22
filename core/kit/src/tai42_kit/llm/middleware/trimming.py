@@ -62,8 +62,8 @@ class TrimmingMiddleware(AgentMiddleware):
     Invariant: the trimmed output always retains the newest human message of the
     input; a budget too small to keep it raises :class:`TrimmingBudgetTooSmallError`
     rather than silently answering without the current turn. So the strategy ``first``
-    keeps the current turn (that message and all after it) whole, and the earliest
-    messages in the rest of the budget.
+    keeps the current turn (that message and all after it) whole, its last message cut
+    to fit where ``allow_partial`` is set, and the earliest messages in the rest of the budget.
     """
 
     def __init__(
@@ -148,7 +148,7 @@ class TrimmingMiddleware(AgentMiddleware):
     ) -> list[BaseMessage]:
         """The earliest of ``messages`` that fit ``budget`` beside the current ``turn``, then the turn.
 
-        Empty when the turn alone does not fit.
+        Empty when the turn alone does not fit, even with its last message cut where ``allow_partial`` is set.
         """
         # The prompt is out of ``budget`` already; ``trim_messages`` refuses the option with this strategy.
         trim = partial(self._trim, include_system=False)
@@ -156,7 +156,8 @@ class TrimmingMiddleware(AgentMiddleware):
             return trim(messages, max_tokens=budget)
         room = budget - self.token_counter(turn)
         if room < 0:
-            return []
+            cut = trim(turn, max_tokens=budget) if self.trim_kwargs["allow_partial"] else []
+            return cut if len(cut) == len(turn) else []
         earlier = trim(messages[: len(messages) - len(turn)], max_tokens=room, end_on=None)
         return [*_with_calls_answered(earlier), *trim(turn, max_tokens=budget)]
 

@@ -247,6 +247,32 @@ def test_the_first_strategy_keeps_no_earlier_tool_call_without_its_result():
     assert _kept_by_first(msgs, tr.count_tokens_approximately(msgs) - 1) == ["1", "now"]
 
 
+@pytest.mark.parametrize("end", ["the person's message", "a tool's result"])
+def test_the_first_strategy_cuts_the_last_message_of_a_turn_over_the_budget_where_it_may(end: str):
+    long = "\n".join(["word"] * 200)
+    turn: list[AnyMessage] = [HumanMessage(long, id="now")]
+    if end == "a tool's result":
+        turn = [HumanMessage("now", id="now"), *_tool_turn("found", long)]
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=100, allow_partial=True)
+
+    update = middleware.before_model({"messages": [HumanMessage("a", id="1"), *turn]}, _RUNTIME)
+
+    assert update is not None
+    kept = update["messages"][1:]
+    assert [m.id for m in kept] == [m.id for m in turn]
+    assert 0 < len(kept[-1].content) < len(long)
+    assert tr.count_tokens_approximately(kept) <= 100
+
+
+def test_the_first_strategy_raises_where_a_cut_would_lose_a_message_of_the_turn():
+    long = "\n".join(["word"] * 200)
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("one", long), *_tool_turn("two", "r")]
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=100, allow_partial=True)
+
+    with pytest.raises(TrimmingBudgetTooSmallError, match="and the messages after it"):
+        middleware.before_model({"messages": turn}, _RUNTIME)
+
+
 @pytest.mark.parametrize("strategy", ["first", "last"])
 def test_a_turn_over_the_budget_raises_with_the_tokens_the_whole_turn_needs(strategy: str):
     turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 40)]

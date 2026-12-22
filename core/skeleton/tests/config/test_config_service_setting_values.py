@@ -525,8 +525,15 @@ _CONN_STRING = "LLM_PROVIDER_CHECKPOINT_CONN_STRING"
             {_CONN_STRING: ""},
             f"REDIS_MAX_CONNECTIONS: {_NOT_AN_INTEGER}",
         ),
+        ({}, {_CHECKPOINT: "null"}, f"{_CHECKPOINT}: Input should be a valid string"),
     ],
-    ids=["the default store's", "the chosen store's", "of a store chosen now", "of a conn string removed"],
+    ids=[
+        "the default store's",
+        "the chosen store's",
+        "of a store chosen now",
+        "of a conn string removed",
+        "of no store, which is refused itself",
+    ],
 )
 async def test_a_value_the_checkpoint_store_s_default_connection_refuses_is_refused(
     stored: dict[str, str], changes: dict[str, str], line: str
@@ -542,6 +549,7 @@ async def test_a_value_the_checkpoint_store_s_default_connection_refuses_is_refu
         ({_CHECKPOINT: "memory"}, {"REDIS_MAX_CONNECTIONS": "x"}),
         ({"REDIS_MAX_CONNECTIONS": "x"}, {"OTHER_KEY": "v"}),
         ({"REDIS_MAX_CONNECTIONS": "x"}, {"REDIS_MAX_CONNECTIONS": "5"}),
+        ({_CHECKPOINT: "null"}, {"OTHER_KEY": "v"}),
         (
             {"REDIS_MAX_CONNECTIONS": "x", "LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES": "x"},
             {"LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES": "20000"},
@@ -553,6 +561,7 @@ async def test_a_value_the_checkpoint_store_s_default_connection_refuses_is_refu
         "of a store with no connection",
         "a stored one, another key written",
         "a stored one mended",
+        "no store stored, another key written",
         "a stored one, another checkpoint setting mended",
     ],
 )

@@ -314,7 +314,7 @@ class _ConfiguredStore(TaiBaseSettings):
 
     model_config = LLMProviderSettings.model_config
 
-    checkpoint: str = LLMProviderSettings.model_fields["checkpoint"].default
+    checkpoint: str | None = LLMProviderSettings.model_fields["checkpoint"].default
     checkpoint_conn_string: str | None = None
 
 
