@@ -11,16 +11,21 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from mcp.types import TextContent
 from tai42_kit.clients.impl.mcp import FastMCPClient
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
+from tai42_skeleton.tools.adapters.mcp_tool_to_func import _dispatch_with_reconnect
 
 from ...connectors.credential_path import bind_as_serving, job_loop, owner_loop
 from ._doubles import _cfg, _failed_row, _FakeMcpTool, _Mixin
+from ._stdio_servers import StdioServers
 
 
 async def test_reload_mcp_unknown_title_is_structured_error():
@@ -234,6 +239,38 @@ async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others
     assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
     assert closed == [alice, bob]
     await client().close(config=other)
+
+
+async def _deregister(m: _Mixin) -> dict[str, Any]:
+    return await m._deregister_mcp("srv")
+
+
+async def _reload(m: _Mixin) -> dict[str, Any]:
+    return await m._reload_mcp("srv")
+
+
+@pytest.mark.usefixtures("loop_resources_released")
+@pytest.mark.parametrize("door", [_deregister, _reload], ids=["deregister", "reload"])
+async def test_a_tool_call_in_flight_ends_on_its_own_session_and_is_sent_once(door, stdio_servers: StdioServers):
+    entry = stdio_servers.entry()
+    m = _Mixin()
+    m._manifest = Manifest.model_validate({"mcp": [entry.model_dump()]})
+    m._mcp_bound_tools = {"srv": {"srv_t"}}
+    m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
+    call = asyncio.create_task(_dispatch_with_reconnect(entry, "stdio", "ping", {}, FastMCPClient(), None))
+    await poll_until(lambda: stdio_servers.calls > 0)
+
+    out = await door(m)
+
+    assert out["status"] == "ok"
+    assert not call.done()
+    stdio_servers.answer_calls()
+    result = await call
+    assert not result.isError
+    assert result.content == [TextContent(type="text", text="pong")]
+    assert stdio_servers.calls == 1
+    await release_loop_bound_resources()
+    assert stdio_servers.running == set()
 
 
 async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monkeypatch):

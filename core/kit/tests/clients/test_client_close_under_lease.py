@@ -229,7 +229,11 @@ class _FakeMCPTransport:
 class _FakeMCPClient:
     def __init__(self):
         self.closed = False
+        self.name = "fake"
         self.transport = _FakeMCPTransport()
+
+    def is_connected(self):
+        return not self.closed
 
     async def __aexit__(self, *exc):  # the shape FastMCPClient._close awaits
         self.closed = True

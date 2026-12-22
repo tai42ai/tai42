@@ -3,8 +3,9 @@
 import asyncio
 
 import pytest
+from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_kit.clients import ClientSettings, client_ctx
+from tai42_kit.clients import ClientSettings, advance_client_epoch, client_ctx, drain_epoch
 from tai42_kit.clients.base import _shutdown_all_clients
 
 from ._counting_pooled_client import CountingPooledClient, counting_client_class
@@ -87,6 +88,73 @@ async def test_close_where_closes_every_match_when_an_earlier_close_raises():
         async with _FailingFirstClose().current(url="a", user=user):
             pass
     assert _FailingFirstClose.created == 6
+
+
+async def _close(cls, url: str) -> None:
+    await cls().close(url=url)
+
+
+async def _close_where(cls, url: str) -> None:
+    assert await cls().close_where(lambda identity: identity["url"] == url) == 1
+
+
+both_evictions = pytest.mark.parametrize("evict", [_close, _close_where], ids=["close", "close_where"])
+
+
+@both_evictions
+async def test_an_evicted_client_still_held_closes_on_its_last_release_and_a_new_lease_builds_another(evict):
+    cls = counting_client_class()
+    first, second = cls().current(url="a"), cls().current(url="a")
+    held = await first.__aenter__()
+    assert await second.__aenter__() is held
+    await evict(cls, "a")
+    assert held.closed is False
+    async with cls().current(url="a") as rebuilt:
+        assert rebuilt is not held
+    await first.__aexit__(None, None, None)
+    assert held.closed is False
+    await second.__aexit__(None, None, None)
+    assert held.closed is True
+    assert rebuilt.closed is False
+    assert (cls.created, cls.closed) == (2, 1)
+
+
+@both_evictions
+async def test_an_evicted_client_still_held_is_closed_once_by_the_shutdown(evict):
+    cls = counting_client_class()
+    async with cls().current(url="a") as held:
+        await evict(cls, "a")
+        await _shutdown_all_clients()
+        assert held.closed is True
+    assert cls.closed == 1
+
+
+@both_evictions
+async def test_an_evicted_client_whose_epoch_retires_while_held_closes_on_its_last_release(evict):
+    cls = counting_client_class()
+    async with cls().current(url="a") as held:
+        await evict(cls, "a")
+        await drain_epoch(advance_client_epoch(), 0.0)
+        assert held.closed is False
+    assert held.closed is True
+    assert cls.closed == 1
+
+
+@both_evictions
+async def test_a_disconnection_on_an_evicted_client_closes_it_once(evict):
+    cls = counting_client_class()
+
+    async def lose_the_evicted_client() -> None:
+        async with cls().current(url="a"):
+            await evict(cls, "a")
+            raise ConnectionError("the server went away")
+
+    async with cls().current(url="a") as held:
+        with pytest.raises(ClientDisconnectedError):
+            await lose_the_evicted_client()
+        assert held.closed is True
+    await _shutdown_all_clients()
+    assert cls.closed == 1
 
 
 async def test_fresh_path_builds_and_closes_off_pool():

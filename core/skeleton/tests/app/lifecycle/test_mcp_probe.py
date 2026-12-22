@@ -247,6 +247,18 @@ def test_load_mcps_waits_the_whole_start_budget_at_cold_boot(monkeypatch):
     assert seen == {"title": "svc", "wait": mcp_probe_timeout(), "lifetime": mcp_probe_timeout()}
 
 
+def test_a_reload_lists_a_server_that_ignores_sigterm_without_waiting_for_its_end(monkeypatch, stdio_servers):
+    m = _mixin(stdio_servers.entry("ignore-term"))
+    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
+    with owner_loop() as serving:
+        bind_as_serving(m, serving)
+        successes, failures = on_loop(serving, m._load_mcps())
+        assert len(stdio_servers.running) == 1
+    assert failures == []
+    assert [(config.title, [tool.name for tool in tools]) for config, tools in successes] == [("srv", ["ping"])]
+    assert stdio_servers.running == set()
+
+
 def test_probe_mcp_uses_pooled_client_seam(monkeypatch):
     # The real ``_probe_mcp`` opens a fresh pooled FastMCPClient and lists tools.
     class _Client:

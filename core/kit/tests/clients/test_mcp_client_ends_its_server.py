@@ -1,5 +1,5 @@
-"""The pooled MCP client ends the stdio server it started, whichever way its use ends: the process is gone when the
-call returns."""
+"""The pooled MCP client ends the stdio server it started, whichever way its use ends: the call does not wait for the
+process, and the process is gone once the loop's release returns."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from tai42_contract.errors import ClientConnectError
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.mcp import FastMCPClient
+from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.process_existence import process_exists
 from tai42_kit.process_testing import kill_process
 from tai42_kit.settings.cache_registry import reset_all_settings
@@ -53,23 +54,28 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]
     reset_all_settings()
 
 
-async def test_a_one_shot_client_ends_its_server_as_it_exits(server: _Server):
-    async with client_ctx(FastMCPClient, fresh=True, config=server.config("answer")):
-        assert server.runs
+async def test_a_one_shot_client_exits_at_once_and_the_release_ends_its_server(server: _Server):
+    async with client_ctx(FastMCPClient, fresh=True, config=server.config("answer", "ignore-term")):
+        pass
+    assert server.runs
+    await release_loop_bound_resources()
     assert not server.runs
 
 
 @pytest.mark.parametrize("options", [(), ("ignore-term",)], ids=["ends-on-term", "ignores-term"])
-async def test_a_pooled_client_ends_its_server_as_it_is_closed(server: _Server, options: tuple[str, ...]):
+async def test_a_pooled_client_closes_at_once_and_the_release_ends_its_server(
+    server: _Server, options: tuple[str, ...]
+):
     config = server.config("answer", *options)
     async with client_ctx(FastMCPClient, config=config):
         pass
-    assert server.runs
     await FastMCPClient().close(config=config)
+    assert server.runs
+    await release_loop_bound_resources()
     assert not server.runs
 
 
-async def test_a_connect_past_its_budget_ends_a_server_that_ignores_sigterm(
+async def test_a_connect_past_its_budget_raises_at_once_and_the_release_ends_its_server(
     server: _Server, monkeypatch: pytest.MonkeyPatch
 ):
     connect = asyncio.create_task(FastMCPClient()._create(config=server.config("silent", "ignore-term")))
@@ -80,19 +86,27 @@ async def test_a_connect_past_its_budget_ends_a_server_that_ignores_sigterm(
     monkeypatch.setattr(loop, "time", lambda: host_time() + WAIT_TIMEOUT_S)
     with pytest.raises(ClientConnectError, match="MCP_CLIENT_CONNECT_TIMEOUT_SECONDS"):
         await connect
+    assert server.runs
+    await release_loop_bound_resources()
     assert not server.runs
 
 
-async def test_a_connect_the_server_refuses_ends_the_server_and_raises_the_refusal(server: _Server):
+async def test_a_connect_the_server_refuses_raises_the_refusal_at_once_and_the_release_ends_its_server(
+    server: _Server,
+):
     with pytest.raises(ClientConnectError, match="the server refuses this client"):
-        await FastMCPClient()._create(config=server.config("refuse"))
+        await FastMCPClient()._create(config=server.config("refuse", "ignore-term"))
+    assert server.runs
+    await release_loop_bound_resources()
     assert not server.runs
 
 
-async def test_a_cancelled_connect_ends_a_server_that_ignores_sigterm_and_raises_the_cancellation(server: _Server):
+async def test_a_cancelled_connect_raises_the_cancellation_at_once_and_the_release_ends_its_server(server: _Server):
     connect = asyncio.create_task(FastMCPClient()._create(config=server.config("silent", "ignore-term")))
     await server.started()
     connect.cancel()
     with pytest.raises(asyncio.CancelledError):
         await connect
+    assert server.runs
+    await release_loop_bound_resources()
     assert not server.runs

@@ -209,7 +209,7 @@ async def test_close_failure_on_lease_release_is_logged_not_raised(caplog):
         async with inst.current(url="a"):
             advance_client_epoch()  # retire epoch 0 mid-lease
     assert cls.closed == 1
-    assert any("Error closing retired client" in r.message for r in caplog.records)
+    assert any("Error closing released client" in r.message for r in caplog.records)
 
 
 @in_virtual_time

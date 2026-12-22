@@ -9,6 +9,7 @@ and they confirm the trim/lowercase normalization the provider accessors apply.
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from tai42_skeleton.settings import cache
 from tai42_skeleton.settings.settings import AppArgsSettings
@@ -55,6 +56,17 @@ def test_mcp_probe_timeout_default(monkeypatch: pytest.MonkeyPatch) -> None:
     cache.mcp_probe_timeout.cache_clear()
     try:
         assert cache.mcp_probe_timeout() == 15.0
+    finally:
+        cache.mcp_probe_timeout.cache_clear()
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_mcp_probe_timeout_takes_no_value_below_or_at_zero(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("TAI_MCP_MCP_PROBE_TIMEOUT", value)
+    cache.mcp_probe_timeout.cache_clear()
+    try:
+        with pytest.raises(ValidationError, match="greater than 0"):
+            cache.mcp_probe_timeout()
     finally:
         cache.mcp_probe_timeout.cache_clear()
 
