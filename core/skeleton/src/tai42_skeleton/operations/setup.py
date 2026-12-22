@@ -130,11 +130,11 @@ async def setup_deployment(
     admin role, its first key (owned by the owner) is minted and returned ONCE, and — when a
     configured accounts provider can attach a login and the request carries one — the owner's
     login is attached (a password set now, or an invite whose one-time link is returned). A failure
-    past the owner create is compensated, and what an earlier failed setup left of the key is cleared
-    before the mint, so setup stays retriable unless the owner's own delete fails too: the owner then
-    stands, setup answers 409, and the deployment starts again on a fresh database. A correctable login
-    credential is compensated then mapped to the caller (a too-short password → 400, a
-    login/email collision → 409) rather than surfaced as a 500.
+    past the owner create is compensated, and what an earlier failed setup left of the key is
+    cleared before the owner's policy is written, so setup stays retriable unless the owner's own
+    delete fails too: the owner then stands, setup answers 409, and the deployment starts again on a
+    fresh database. A correctable login credential is compensated then mapped to the caller (a
+    too-short password → 400, a login/email collision → 409) rather than surfaced as a 500.
     """
     unserviceable = setup_unserviceable_reason(access_control_settings())
     if unserviceable is not None:
@@ -159,8 +159,8 @@ async def setup_deployment(
                 # An added principal exists — the deployment is initialized. Generic text, no oracle.
                 raise ConflictError("Already initialized")
             try:
-                await roles.apply_role(owner_id, RESERVED_ADMIN_ROLE)
                 await _clear_first_key(key_id)
+                await roles.apply_role(owner_id, RESERVED_ADMIN_ROLE)
                 raw_key, _body, key_fingerprint = await api_key_lifecycle.add_user_api_key(
                     key_id, key_description, [UNIVERSAL_SCOPE], owner_user_id=owner_id
                 )

@@ -255,11 +255,11 @@ class MemberEntry(BaseModel):
     ``email`` is the sign-in identity the provider holds for them. ``created_at`` is
     timezone-aware (UTC).
 
-    ``principal_ids`` are the platform principal id(s) this person holds, empty for a
-    person who holds none and has no open invitation; the Members operation joins them
-    against the platform's own records to resolve each principal's access-control
-    ``disabled`` state and the role it holds. Neither is a provider fact, so neither rides
-    here. ``actions`` are the provider's OWN member-action ids applicable to this row.
+    ``principal_ids`` are the platform principal id(s) the provider records for this person,
+    empty where it records none; the Members operation joins them against the platform's
+    own records to resolve each principal's access-control ``disabled`` state and the role
+    it holds. Neither is a provider fact, so neither rides here.
+    ``actions`` are the provider's OWN member-action ids applicable to this row.
     """
 
     model_config = ConfigDict(extra="forbid")

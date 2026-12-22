@@ -187,9 +187,9 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         """The user holding ``principal_id`` (this provider's one principal per user, its ``user_id``), or ``None``.
 
         The user's own row, read once, as a :class:`MemberEntry`: a member exactly as
-        :meth:`list_members` lists it; a user awaiting an open invitation, whom
-        :meth:`list_members` gives only as an :class:`InviteEntry`, as a member row carrying
-        that invitation's actions. A store error propagates (fail loud).
+        :meth:`list_members` lists it; a user awaiting an open invitation as a member row carrying
+        that invitation's actions, whatever row :meth:`list_members` gives them. A store error
+        propagates (fail loud).
         """
         row = await service.users_store().get_member(principal_id)
         if row is None:

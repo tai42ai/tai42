@@ -587,6 +587,26 @@ async def test_setup_naming_a_key_of_the_deployment_s_own_principal_is_refused_a
     assert pg.principal("owner") is None
 
 
+async def test_setup_naming_one_id_for_owner_and_key_is_refused_with_an_old_identity_of_that_id_left(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def write_role(user_id: str, role: str) -> None:
+        pg.add_policy(user_id, scopes=["*"])
+
+    monkeypatch.setattr(roles_module, "apply_role", write_role)
+    provider.identities["root"] = "an earlier deployment's key"
+
+    with pytest.raises(ValueError, match="'root' is already in use"):
+        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="root", key_user_id="root")
+    assert provider.identities == {}
+    assert pg.principal("root") is None
+    assert pg.policy_body("root") is None
+
+
 async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and_leaves_no_owner(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
