@@ -2,12 +2,13 @@
  * Versioned presets over the REAL stack. The create dialog builds a preset over base
  * `e2e_echo` that is a LIVE tool (running it returns the baked payload), and authors the
  * input/output maps the detail then shows as body cards. Each write control on the detail
- * is gated on the caller's access: an editor session reaches every control, a viewer
- * session reads the preset with the no-grant line in place of "New version".
+ * is gated on the caller's access: an editor session reaches every control on a preset it
+ * owns, a viewer session reads a preset shared with it with the no-grant line in place of
+ * "New version".
  */
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
-import { apiHeaders, createMemberSession, fillFixedKwargs, runTool, seedCredential, uniq } from './helpers';
+import { API_KEY, apiHeaders, createMemberSession, fillFixedKwargs, runTool, seedCredential, uniq } from './helpers';
 import { test } from './test';
 import { pickTool } from './pickers';
 
@@ -34,12 +35,16 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
   }
 
   /**
-   * Create a preset over `e2e_echo` with two versions through the admin API, so the detail
-   * has a version history whose non-current row offers a roll back.
+   * Create a preset over `e2e_echo` with two versions through the API as `key`'s principal,
+   * its owner, so the detail has a version history whose non-current row offers a roll back.
    */
-  async function createTwoVersionPreset(request: APIRequestContext, name: string): Promise<void> {
+  async function createTwoVersionPreset(
+    request: APIRequestContext,
+    name: string,
+    key: string = API_KEY,
+  ): Promise<void> {
     const created = await request.post('/api/presets', {
-      headers: apiHeaders(),
+      headers: apiHeaders(key),
       data: {
         name,
         base_tool: 'e2e_echo',
@@ -49,7 +54,7 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     });
     expect(created.status(), await created.text()).toBe(200);
     const saved = await request.post(`/api/presets/${name}/versions`, {
-      headers: apiHeaders(),
+      headers: apiHeaders(key),
       data: { fixed_kwargs: { payload: uniq('p2') } },
     });
     expect(saved.status(), await saved.text()).toBe(200);
@@ -175,8 +180,10 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
   test.describe('the preset write controls follow the caller\'s access', { tag: callerAccess }, () => {
     test('an editor reaches every write control with no read-only line', async ({ page, request }) => {
       const name = uniq('preset');
-      await createTwoVersionPreset(request, name);
-      await seedCredential(page, await createMemberSession(request, 'editor'));
+      // A preset is private to its owner, and its writes are the owner's alone.
+      const editor = await createMemberSession(request, 'editor');
+      await createTwoVersionPreset(request, name, editor);
+      await seedCredential(page, editor);
       await openPresetDetail(page, name);
 
       await expect(page.getByRole('button', { name: 'New version' })).toBeVisible();
@@ -192,6 +199,12 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     test('a viewer reads the preset with the no-grant line and no write control', async ({ page, request }) => {
       const name = uniq('preset');
       await createTwoVersionPreset(request, name);
+      // A preset is private until its owner shares it.
+      const shared = await request.post(`/api/presets/${name}/share`, {
+        headers: apiHeaders(),
+        data: { with: '*' },
+      });
+      expect(shared.status(), await shared.text()).toBe(200);
       await seedCredential(page, await createMemberSession(request, 'viewer'));
       await openPresetDetail(page, name);
 

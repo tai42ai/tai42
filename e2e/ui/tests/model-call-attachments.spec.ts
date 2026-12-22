@@ -49,7 +49,7 @@ test.describe('', { tag: needs('helper:llm', 'mutable') }, () => {
 
   async function attach(page: Page, name: string, mimeType: string, buffer: Buffer): Promise<void> {
     const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Attach' }).click();
+    await page.getByRole('button', { name: 'Attach', exact: true }).click();
     await (await chooser).setFiles({ name, mimeType, buffer });
   }
 
@@ -72,7 +72,7 @@ test.describe('', { tag: needs('helper:llm', 'mutable') }, () => {
     await page.getByRole('link', { name: 'Open tool model_call', exact: true }).click();
 
     await expect(page).toHaveURL(/[?&]tool=model_call(&|$)/);
-    await expect(page.getByRole('button', { name: 'Attach' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Attach', exact: true })).toBeVisible();
   });
 
   test('an uploaded image runs model_call with it', async ({ page }) => {

@@ -44,6 +44,7 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
     // Capabilities.
     { navLabel: 'Tools', heading: 'Tools' },
     { navLabel: 'Agents', heading: 'Agents' },
+    { navLabel: 'Sessions', heading: 'Sessions' },
     { navLabel: 'Presets', heading: 'Presets' },
     // Connections. The MCP config editor lives on the Manifest screen (its secret-ref flow is
     // covered by mcp-secret-ref.spec.ts); sub-MCP is the Served endpoints page.
@@ -92,9 +93,15 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
     // The standalone Dashboard lead row is a link above the labelled sections.
     await expect(nav.getByRole('link', { name: 'Dashboard', exact: true })).toBeVisible();
 
-    // Each section header renders (as the uppercase muted group label).
+    // Each section's list of links is named by its visible header. The header is reached
+    // through the list it names, since a section and a link in it may share a name.
     for (const section of NAV_SECTIONS) {
-      await expect(nav.getByText(section, { exact: true })).toBeVisible();
+      const list = nav.getByRole('list', { name: section, exact: true });
+      await expect(list).toBeVisible();
+      const headerId = await list.getAttribute('aria-labelledby');
+      const header = nav.locator(`[id="${String(headerId)}"]`);
+      await expect(header).toBeVisible();
+      await expect(header).toHaveText(section);
     }
 
     // Every feature nav link is present under the primary nav.

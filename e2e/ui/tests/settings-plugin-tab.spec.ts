@@ -30,7 +30,7 @@ test.describe('', { tag: needs('kind:identity', 'kind:studio_plugins:reference_p
     ).toBeVisible();
 
     // The plugin settings tab appears in the Settings workbench, sorted after the
-    // five core tabs, and renders its content once selected.
+    // core tabs, and renders its content once selected.
     await page.goto('/settings');
     const tablist = page.getByRole('tablist');
     const pluginTab = tablist.getByRole('tab', { name: 'Reference' });
@@ -40,6 +40,7 @@ test.describe('', { tag: needs('kind:identity', 'kind:studio_plugins:reference_p
       'Environment',
       'Profiles',
       'API keys',
+      'Service principals',
       'Backup',
       'Roles',
       'Reference',
