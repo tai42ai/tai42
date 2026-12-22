@@ -168,3 +168,13 @@ async def test_a_deep_mapped_value_meets_a_flat_schema_whole() -> None:
         PresetOutputStage(preset="p", output_map=deep, output_schema={"type": "array"}), None
     )
     assert isinstance(mapped, list)
+
+
+async def test_a_tuple_is_checked_as_an_array() -> None:
+    numbers = {"items": {"type": "integer"}}
+    stage = PresetOutputStage(preset="p", output_schema={"type": "array", **numbers})
+    assert await run_output_stage(stage, (1, 2)) == (1, 2)
+    with pytest.raises(PresetOutputError, match=r"\$\.a\[0\]"):
+        await run_output_stage(
+            PresetOutputStage(preset="p", output_schema={"properties": {"a": numbers}}), {"a": ("x",)}
+        )
