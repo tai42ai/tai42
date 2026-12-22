@@ -373,6 +373,9 @@ processes, so that is deliberate.
   `gevent` pool cancels the job's work at it; on every in-process pool a job
   still running a tick past the budget stops the worker's liveness reports (see
   [Liveness](#liveness)).
+- Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
+  `beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
+  nor change them, and refuse a new schedule of such a name.
 - Schedules use the contract's typed cadence; this backend honours an interval's
   `relative` flag and stores schedules in RedBeat's own format. A schedule name
   starting with `:` is refused: RedBeat keeps its own keys under such names.

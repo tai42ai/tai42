@@ -186,7 +186,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         ``paused``, its ownership fields (``enabled``, ``owner``, ``visibility``,
         ``shared_with``), its next run (``next_run_at_ts`` and ``next_run_at_iso``, ``None`` when
         it has none) and its last scheduling ``error`` — never its arguments. A paused schedule's next
-        run is the one it would make if resumed.
+        run is the one it makes if resumed before then.
         """
         keyed = [(stored, owned_schedule(stored)) for stored in await stored_by_name()]
         reached = await tai42_app.ownership.in_reach(keyed, feature=SCHEDULE_FEATURE)

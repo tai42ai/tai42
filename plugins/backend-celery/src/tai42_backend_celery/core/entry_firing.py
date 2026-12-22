@@ -16,10 +16,10 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import MINYEAR, datetime
-from typing import Any
+from typing import Any, cast
 
 from celery import Celery
-from celery.schedules import crontab, schedule
+from celery.schedules import BaseSchedule, crontab
 from redbeat import RedBeatScheduler, RedBeatSchedulerEntry
 from redbeat.decoder import RedBeatJSONEncoder
 from redbeat.schedulers import get_redis
@@ -27,6 +27,9 @@ from redbeat.schedulers import get_redis
 
 class ScheduledEntry(RedBeatSchedulerEntry):
     """RedBeat's entry, due at the next run set for it when it has one."""
+
+    name: str
+    schedule: BaseSchedule
 
     def __init__(self, *args: Any, next_run_at: float | None = None, **kwargs: Any) -> None:
         """Build RedBeat's entry, ``next_run_at`` the ``meta`` field of that name as RedBeat's load passes it."""
@@ -59,15 +62,22 @@ class ScheduledEntry(RedBeatSchedulerEntry):
         For a run still to come, the seconds are those until it.
         """
         if self.next_run_at is None:
-            return self.schedule.is_due(self.last_run_at or datetime(MINYEAR, 1, 2, tzinfo=self.schedule.tz))
+            return self._cadence_due(self.last_run_at or datetime(MINYEAR, 1, 2, tzinfo=self.schedule.tz))
         now = self._default_now()
         wait = self.next_run_at - now.timestamp()
         if wait > 0:
             return False, wait
-        return True, self.schedule.is_due(now)[1]
+        return True, self._cadence_due(now)[1]
+
+    def _cadence_due(self, last_run_at: datetime) -> tuple[bool, float]:
+        """Whether the cadence's time after ``last_run_at`` has come, and the seconds until the next one.
+
+        Celery annotates those seconds as a ``datetime``.
+        """
+        return cast("tuple[bool, float]", self.schedule.is_due(last_run_at))
 
 
-def cadence_from_now(app: Celery, cadence: schedule, meta: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+def cadence_from_now(app: Celery, cadence: BaseSchedule, meta: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
     """``meta`` with the last run now and no set next run, and the score of ``cadence``'s next time from now."""
     started = ScheduledEntry(schedule=cadence, app=app)
     kept = {field: value for field, value in meta.items() if field != "next_run_at"}

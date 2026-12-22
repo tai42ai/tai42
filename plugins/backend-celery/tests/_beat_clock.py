@@ -101,6 +101,10 @@ class Beat:
         self._loop = asyncio.get_running_loop()
         await asyncio.to_thread(self.run_until, seconds)
 
+    def set_up(self) -> None:
+        """Store the entries the beat keeps for itself, as its start does."""
+        self._scheduler.setup_schedule()
+
     def tick(self) -> None:
         self._scheduler.tick()
 

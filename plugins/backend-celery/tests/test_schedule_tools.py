@@ -47,6 +47,7 @@ _META_AHEAD = json.dumps({**json.loads(_META), "next_run_at": 32503680000.0})
 _DEF_5 = json.dumps(
     {
         "name": "job",
+        "task": "celery.tool_execution",
         "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": _INTERVAL_5,
         "enabled": True,
@@ -58,6 +59,7 @@ def _definition(name: str, *, enabled: bool = True, tool: str = "echo") -> str:
     return json.dumps(
         {
             "name": name,
+            "task": "celery.tool_execution",
             "args": [],
             "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: tool},
             "schedule": _INTERVAL_5,
@@ -222,7 +224,15 @@ async def test_list_schedules_entry_without_the_tool_key_raises(stub_app, tools)
     stub_app.clients.client = FakeRedis(
         hashes={
             "redbeat:a": {
-                "definition": json.dumps({"name": "a", "kwargs": {}, "schedule": _INTERVAL_5, "enabled": True}),
+                "definition": json.dumps(
+                    {
+                        "name": "a",
+                        "task": "celery.tool_execution",
+                        "kwargs": {},
+                        "schedule": _INTERVAL_5,
+                        "enabled": True,
+                    }
+                ),
                 "ownership": SCHEDULE_OWNERSHIP_JSON,
             }
         },
@@ -273,6 +283,7 @@ async def test_export_schedules_omits_entry_deleted_after_snapshot(stub_app, too
     """Same concurrent-delete semantics for the export marker tool."""
     live_definition = {
         "name": "live",
+        "task": "celery.tool_execution",
         "args": [],
         "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
@@ -338,6 +349,7 @@ async def test_export_includes_a_paused_entry(stub_app, tools):
     """A paused schedule is resumable, so the export carries it, marked paused."""
     running_def = {
         "name": "running-one",
+        "task": "celery.tool_execution",
         "args": [],
         "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
@@ -345,6 +357,7 @@ async def test_export_includes_a_paused_entry(stub_app, tools):
     }
     paused_def = {
         "name": "paused-one",
+        "task": "celery.tool_execution",
         "args": [],
         "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "alerts"},
         "schedule": {"__type__": "interval", "every": 60.0, "relative": False},
@@ -369,6 +382,7 @@ async def test_export_schedules_tolerates_delete_then_recreate_around_the_read(s
     """Same delete-plus-re-create semantics for the export marker tool."""
     live_definition = {
         "name": "live",
+        "task": "celery.tool_execution",
         "args": [],
         "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
@@ -574,7 +588,14 @@ async def test_export_raises_when_definition_missing(fake_redis, tools):
 
 
 async def test_export_raises_on_an_entry_without_the_tool_key(fake_redis, tools):
-    definition = {"name": "orphan", "args": [], "kwargs": {}, "schedule": _INTERVAL_5, "enabled": True}
+    definition = {
+        "name": "orphan",
+        "task": "celery.tool_execution",
+        "args": [],
+        "kwargs": {},
+        "schedule": _INTERVAL_5,
+        "enabled": True,
+    }
     fake_redis.hashes["redbeat:orphan"] = {
         "definition": json.dumps(definition),
         "ownership": SCHEDULE_OWNERSHIP_JSON,
@@ -808,7 +829,12 @@ async def test_a_fire_error_of_an_entry_not_stored_writes_nothing(stub_app):
 
 async def test_a_definition_without_its_enabled_flag_raises_naming_the_entry(stub_app, tools):
     definition = json.dumps(
-        {"name": "job", "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"}, "schedule": _INTERVAL_5}
+        {
+            "name": "job",
+            "task": "celery.tool_execution",
+            "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
+            "schedule": _INTERVAL_5,
+        }
     )
     stub_app.clients.client = FakeRedis(
         hashes={"redbeat:job": {"definition": definition, "ownership": SCHEDULE_OWNERSHIP_JSON}},

@@ -7,7 +7,9 @@ import time
 from typing import Any
 
 import pytest
-from arq.constants import job_key_prefix
+from arq.constants import in_progress_key_prefix, job_key_prefix
+from redis import ConnectionError as RedisConnectionError
+from redis.asyncio.client import Pipeline
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
 
 from tai42_backend_arq import schedule_store, scheduler
@@ -134,3 +136,109 @@ async def _resumed(store: ArqScheduleStore) -> float:
     asked_at = time.time()
     assert await store.set_paused(_NAME, False) is True
     return asked_at
+
+
+async def test_a_resume_while_the_schedule_s_own_run_executes_keeps_its_job(arq_redis: Any) -> None:
+    store = await _stored(IntervalCadence(every=3600), paused=True, next_run_in=-10)
+    pending = await _pending(arq_redis)
+    await arq_redis.set(in_progress_key_prefix + pending, b"1")
+    before = await store.read(_NAME)
+    assert before is not None
+
+    assert await store.set_paused(_NAME, False) is True
+
+    assert await store.read(_NAME) == before.model_copy(update={"paused": False})
+    assert await _pending(arq_redis) == pending
+
+
+@pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+async def test_a_schedule_paused_and_resumed_during_its_run_keeps_its_times_and_overlaps_no_run(
+    stub_app: Any, queue: Any, bind_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bind_pool(queue)
+    monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
+    monkeypatch.setattr(schedule_store, "schedule_lock", unlocked_schedule)
+    runs: list[list[float]] = []
+    started, twice = asyncio.Event(), asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        run = [time.time()]
+        runs.append(run)
+        started.set()
+        if len(runs) == 2:
+            twice.set()
+        await asyncio.sleep(1.5)
+        run.append(time.time())
+
+    stub_app.tools.reply.side_effect = body
+    store = await _stored(IntervalCadence(every=3), paused=False, next_run_in=0.2)
+    listed = await store.read(_NAME)
+    assert listed is not None
+    assert listed.next_run_at_ts is not None
+
+    async with built_worker("--poll-delay", "0.05") as runtime:
+        run = asyncio.ensure_future(runtime.run_on_loop())
+        await asyncio.wait_for(started.wait(), 10)
+        await asyncio.sleep(0.5)
+        assert await store.set_paused(_NAME, True) is True
+        assert await store.set_paused(_NAME, False) is True
+        await asyncio.wait_for(twice.wait(), 10)
+        runtime.request_drain()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    assert runs[1][0] >= runs[0][1]
+    assert runs[1][0] == pytest.approx(listed.next_run_at_ts + 3, abs=0.8)
+
+
+def _drop_the_next_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Break the connection in the next transaction that queues a job, before the server applies it."""
+    execute, left = Pipeline._execute_transaction, [True]
+
+    async def dropped(self: Any, connection: Any, commands: Any, raise_on_error: bool) -> Any:
+        if left and any(command[0][0] == "PSETEX" for command in commands):
+            left.clear()
+            raise RedisConnectionError("the connection dropped")
+        return await execute(self, connection, commands, raise_on_error)
+
+    monkeypatch.setattr(Pipeline, "_execute_transaction", dropped)
+
+
+async def _queued_in(redis: Any) -> float:
+    """The seconds until the job the schedule waits on is due in the queue."""
+    due_ms = await redis.zscore(SETTINGS_QUEUE, await _pending(redis))
+    assert due_ms is not None
+    return due_ms / 1000 - time.time()
+
+
+async def test_a_resume_asked_again_after_its_enqueue_failed_queues_the_next_run(
+    arq_redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = await _stored(IntervalCadence(every=3600), paused=True, next_run_in=-10)
+    _drop_the_next_enqueue(monkeypatch)
+    with pytest.raises(RuntimeError, match="arq did not confirm that its next run"):
+        await store.set_paused(_NAME, False)
+
+    assert await store.set_paused(_NAME, False) is True
+
+    assert await _queued_in(arq_redis) == pytest.approx(3600, abs=5)
+
+
+@pytest.mark.parametrize("paused", [True, False], ids=["paused", "running"])
+@pytest.mark.parametrize(("next_run_in", "queued_in"), [(100, 100), (-10, 3600)], ids=["ahead", "passed"])
+async def test_a_resume_of_a_schedule_whose_job_was_lost_queues_its_next_run(
+    arq_redis: Any, monkeypatch: pytest.MonkeyPatch, paused: bool, next_run_in: float, queued_in: float
+) -> None:
+    store = await _stored(IntervalCadence(every=3600), paused=paused, next_run_in=50)
+    _drop_the_next_enqueue(monkeypatch)
+    with pytest.raises(RuntimeError, match="arq did not confirm that its next run"):
+        await store.update(_NAME, cadence=None, next_run_at_ts=time.time() + next_run_in)
+
+    assert await store.set_paused(_NAME, False) is True
+
+    stored = await store.read(_NAME)
+    assert stored is not None
+    assert stored.next_run_at_ts is not None
+    assert stored.paused is False
+    assert stored.next_run_at_ts - time.time() == pytest.approx(queued_in, abs=5)
+    assert await _queued_in(arq_redis) == pytest.approx(queued_in, abs=5)

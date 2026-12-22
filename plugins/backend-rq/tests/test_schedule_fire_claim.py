@@ -300,3 +300,21 @@ async def test_an_overdue_schedule_is_fired_by_one_pass_and_re_armed_one_interva
     assert await _next_run_in(store) == pytest.approx(3600, abs=5)
     await _beat_pass(rq_server)
     assert _fired(rq_server) == ["echo"]
+
+
+async def test_a_replace_writes_the_job_and_its_run_in_one_transaction(
+    store: RqScheduleStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _write(store)
+    transactions: list[list[str]] = []
+    execute = Pipeline._execute_transaction
+
+    def recorded(self: Any, connection: Any, commands: Any, raise_on_error: bool) -> Any:
+        transactions.append([args[0] for args, _ in commands])
+        return execute(self, connection, commands, raise_on_error)
+
+    monkeypatch.setattr(Pipeline, "_execute_transaction", recorded)
+
+    await _write(store, every=600, tool="report")
+
+    assert transactions == [["ZREM", "HSET", "ZADD"]]

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import orjson
@@ -533,7 +533,58 @@ async def test_task_scheduler_bad_last_scheduled_ts_treated_as_unset(fake_redis,
     assert float(fake_redis._store[key][b"last_scheduled_ts"]) > datetime.now(UTC).timestamp() + 30
 
 
+async def test_task_scheduler_defers_the_next_run_from_the_end_of_a_long_run(fake_redis, monkeypatch) -> None:
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
+    due = datetime.now(UTC).timestamp()
+    key = _seed(fake_redis, "s1", last_scheduled_ts=str(due).encode())
+
+    async def long_run(job: Any) -> str:
+        await asyncio.sleep(1)
+        return "ran"
+
+    monkeypatch.setattr(scheduler, "wait_job_result", long_run)
+
+    await scheduler.task_scheduler(
+        {"redis": _EnqueueRecordingRedis(fake_redis), "job_id": "pending-1", "job_try": 1}, "s1"
+    )
+
+    assert float(fake_redis._store[key][b"last_scheduled_ts"]) == pytest.approx(due + 60)
+    assert fake_redis.enqueued_opts[0]["_defer_by"] == pytest.approx(due + 60 - datetime.now(UTC).timestamp(), abs=0.5)
+
+
+@pytest.mark.parametrize(
+    ("cadence", "slot_ago", "next_in"),
+    [
+        (60, 10, (49, 50)),
+        (60, 90, (-31, -30)),
+        (60, 130, (59, 60)),
+        ("* * * * *", 150, (0, 60)),
+    ],
+    ids=["ahead", "interval-a-little-late", "interval-over-a-minute-late", "crontab-late"],
+)
+def test_the_next_slot_of_a_run_that_has_ended(cadence: int | str, slot_ago: float, next_in: tuple[int, int]) -> None:
+    now = datetime.now(UTC)
+
+    slot = scheduler._next_slot(cadence, now - timedelta(seconds=slot_ago))
+
+    assert next_in[0] <= (slot - now).total_seconds() <= next_in[1] + 0.5
+
+
 # -- recover_stalled_schedules --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("next_run_in", "restarted_in"), [(7200, 7200), (-7200, 0)], ids=["ahead", "passed"])
+async def test_watchdog_restarts_a_lost_job_at_its_next_run_or_at_once_when_that_passed(
+    fake_redis, monkeypatch, next_run_in: float, restarted_in: float
+) -> None:
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:lost": JobStatus.not_found})))
+    now = datetime.now(UTC).timestamp()
+    key = _seed(fake_redis, "s1", job_id=b"lost", last_scheduled_ts=str(now + next_run_in).encode())
+
+    await scheduler.recover_stalled_schedules({"redis": fake_redis})
+
+    assert float(fake_redis._store[key][b"last_scheduled_ts"]) == pytest.approx(now + restarted_in, abs=2)
+    assert fake_redis.enqueued_opts[0]["_defer_by"] == pytest.approx(restarted_in, abs=2)
 
 
 async def test_watchdog_restarts_lost_and_completed_jobs(fake_redis, monkeypatch) -> None:

@@ -14,7 +14,7 @@ from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.redbeat_mapping import to_celery_schedule
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
 
-from ._beat_clock import HOURLY, Beat, record
+from ._beat_clock import HOUR, HOURLY, Beat, record
 from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, FakeRedis
 
 
@@ -135,3 +135,27 @@ async def test_a_name_starting_with_redbeat_s_prefix_is_an_ordinary_name(
     assert await store.delete("redbeat:x") is True
     assert [row.name for row in await store.read_all()] == ["x"]
     assert await store.exists("redbeat:x") is False
+
+
+@pytest.mark.parametrize("name", ["celery.backend_cleanup", "configured"])
+def test_the_store_refuses_the_name_of_an_entry_the_beat_keeps(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setitem(celery_app.conf.beat_schedule, "configured", {"task": "some.task", "schedule": HOUR})
+    with pytest.raises(ValueError, match="the beat keeps an entry of its own under this name"):
+        CeleryScheduleStore().check_name(name)
+
+
+async def test_an_entry_the_beat_keeps_for_itself_is_no_schedule_and_still_fires(
+    store: CeleryScheduleStore, beat: Beat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(celery_app.backend), "supports_autoexpire", False)
+    sent: list[str] = []
+    monkeypatch.setattr(celery_app, "send_task", lambda task, *args, **options: sent.append(task))
+    await store.write(record("job", HOURLY))
+
+    beat.set_up()
+
+    assert [row.name for row in await store.read_all()] == ["job"]
+    assert await store.read("celery.backend_cleanup") is None
+    assert await store.exists("celery.backend_cleanup") is False
+    await beat.run(24 * HOUR)
+    assert sent == ["celery.backend_cleanup"]

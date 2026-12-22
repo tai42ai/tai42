@@ -190,3 +190,35 @@ async def test_a_claim_whose_reply_was_lost_is_known_as_the_beat_s_own_and_its_r
     assert await next_run(store, beat, "job") == 2 * HOUR
     await beat.run(2 * HOUR + 1)
     assert beat.sent == [("job", at) for at in sent]
+
+
+_RUN_STATE = ["HSET", "ZADD"]
+
+
+@pytest.mark.parametrize(
+    ("act", "written"),
+    [
+        (_replace, ["HSET", "HSET", *_RUN_STATE]),
+        (_new_cadence, ["HSET", *_RUN_STATE]),
+        (lambda store, beat, name: store.set_paused(name, False), ["HSET", *_RUN_STATE]),
+        (lambda store, beat, name: store.delete(name), ["HEXISTS", "ZREM", "DEL"]),
+    ],
+    ids=["replace", "new-cadence", "resume", "delete"],
+)
+async def test_an_act_writes_a_schedule_and_its_run_in_one_transaction(
+    store: CeleryScheduleStore, beat: Beat, monkeypatch: pytest.MonkeyPatch, act: _Act, written: list[str]
+) -> None:
+    await store.write(record("job", HOURLY, paused=True))
+    beat.sleep_until(HOUR + 1)
+    transactions: list[list[str]] = []
+    execute = redis.asyncio.client.Pipeline._execute_transaction
+
+    async def recorded(self: Any, connection: Any, commands: Any, raise_on_error: bool) -> Any:
+        transactions.append([args[0] for args, _ in commands])
+        return await execute(self, connection, commands, raise_on_error)
+
+    monkeypatch.setattr(redis.asyncio.client.Pipeline, "_execute_transaction", recorded)
+
+    await act(store, beat, "job")
+
+    assert transactions[-1] == written

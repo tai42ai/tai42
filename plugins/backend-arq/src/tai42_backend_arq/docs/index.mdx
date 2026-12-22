@@ -171,10 +171,16 @@ the worker's log and the fleet census tell. A `sync_task` caller's wait on
 the job's result is recorded as fleet work, so a reload of the `tai serve`
 worker it waits in does not cut it.
 
+## A schedule's long run
+
+A schedule waits for the run it started. An interval's next run that comes meanwhile
+starts when that run ends; a crontab's, or one more than a minute late, is passed over.
+
 ## Schedule recovery
 
 On startup a watchdog restarts unpaused schedules whose pending job was lost,
-never found, or completed without rescheduling. A schedule it cannot recover
+never found, or completed without rescheduling, at their next run or at once where
+that has passed. A resume restarts such a schedule too. A schedule it cannot recover
 (its record throws every tick) is recorded as an operator-visible error state
 rather than only logged: its `backend_list_schedules` row carries `error`
 (`message`, the failure detail, and `at_iso`, an ISO-8601 timestamp), and so does

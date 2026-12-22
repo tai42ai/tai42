@@ -293,6 +293,10 @@ keyed by task id, each carrying its due time as `next_run_at_ts` and
 narrows the call to one worker. `backend_list_failed_tasks` raises
 `UnsupportedBackendTool` — Celery keeps no queryable failed-task index.
 
+Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
+`beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
+nor change them, and refuse a new schedule of such a name.
+
 Schedule tools (RedBeat): `backend_list_schedules` (the contract's
 `ScheduleListRow`: `name` / `tool` / `cadence` / `paused` / `next_run_at_ts` /
 `next_run_at_iso` / `error`, the schedule's ownership fields `enabled` / `owner` /

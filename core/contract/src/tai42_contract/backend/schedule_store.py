@@ -30,7 +30,7 @@ class StoredSchedule(BaseModel):
     ``kwargs`` are the stored job kwargs: the fired target's name under the backend's tool-name
     argument, its kind, a tool's arguments and the reserved stamps. ``next_run_at_ts`` is the next run's
     POSIX timestamp, ``None`` when the store records no next run; for a paused schedule it is the
-    run it would next make if resumed. ``ownership`` is the schedule's ownership fields as its store
+    run it makes if resumed before then. ``ownership`` is the schedule's ownership fields as its store
     holds them. ``error`` is the store's last scheduling failure for the schedule, when it records
     one: a refused fire (:meth:`ScheduleStore.set_fire_error`) among them.
     """

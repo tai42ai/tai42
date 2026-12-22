@@ -11,6 +11,8 @@ a zset member, paused or not: Beat passes over a paused entry's runs and moves i
 The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
 ``ScheduleRowError`` dump, and its ``ownership`` field the schedule's ownership fields, a
 ``ScheduleOwnership`` dump.
+The zset also holds entries the beat keeps for itself, Celery's cleanup of old results and the app's
+``beat_schedule``: they fire a task of their own, never ``tool_execution``, and are no schedules here.
 Every read and write goes through the host's pooled Redis client. A name starting with ``:`` would
 take one of RedBeat's own keys beside the entries (its schedule zset, its lock, its statics), so none
 is held.
@@ -51,6 +53,9 @@ _FIRE_ERROR_FIELD = "fire_error"
 #: The hash field holding the schedule's ownership fields.
 _OWNERSHIP_FIELD = "ownership"
 
+#: The entry the beat stores by itself where the result backend expires no result.
+_CLEANUP_ENTRY = "celery.backend_cleanup"
+
 #: What the name of each key RedBeat keeps for itself starts with, after its key prefix.
 _REDBEAT_OWN = ":"
 
@@ -79,7 +84,7 @@ async def _read_entry(
 
     One MULTI/EXEC pipeline reads them, so a concurrent delete and re-create cannot show a
     state the store never passed through. ``None`` when the entry and its member are both
-    gone; a member with no ``definition`` beside it raises ``KeyError``.
+    gone, and for an entry the beat keeps for itself; a member with no ``definition`` beside it raises ``KeyError``.
     """
     async with r.pipeline(transaction=True) as pipe:
         pipe.hget(key, "definition")
@@ -91,8 +96,11 @@ async def _read_entry(
         if score is None:
             return None
         raise KeyError(f"schedule zset lists {key!r} but hash {key!r} has no 'definition'")
+    parsed = json.loads(_text(definition))
+    if parsed["task"] != TOOL_EXECUTION_TASK:
+        return None
     return (
-        json.loads(_text(definition)),
+        parsed,
         None if score is None else float(score),
         None if fire_error is None else ScheduleRowError.model_validate_json(fire_error),
         read_stored_ownership(key.removeprefix(settings.redbeat_key_prefix), ownership, key),
@@ -131,9 +139,14 @@ class CeleryScheduleStore:
     """The RedBeat store of Celery's schedules."""
 
     def check_name(self, name: str) -> None:
-        """Raise ``ValueError`` for a name whose entry key could be a key RedBeat keeps for itself."""
+        """Raise ``ValueError`` for a name whose entry key could be a key RedBeat or an entry the beat keeps for itself.
+
+        The beat stores its own entries at each start, over a schedule of the same name.
+        """
         if name.startswith(_REDBEAT_OWN):
             raise ValueError("a name starting with ':' is one of RedBeat's own keys")
+        if name == _CLEANUP_ENTRY or name in celery_app.conf.beat_schedule:
+            raise ValueError("the beat keeps an entry of its own under this name")
 
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` for a cadence Beat cannot fire: one Celery cannot build or with no next run.
@@ -176,9 +189,8 @@ class CeleryScheduleStore:
             await pipe.execute()
 
     async def exists(self, name: str) -> bool:
-        """Whether the entry hash of ``name`` holds a definition: a hash without one is no schedule."""
-        async with _redbeat_redis() as r:
-            return bool(await r.hexists(celery_settings().redbeat_task_key(name), "definition"))
+        """Whether :meth:`read` finds the schedule ``name``."""
+        return await self.read(name) is not None
 
     async def read(self, name: str) -> StoredSchedule | None:
         """The entry of ``name``, its next run the zset score; ``None`` for none stored and for a name RedBeat keeps."""
@@ -191,7 +203,7 @@ class CeleryScheduleStore:
         return None if entry is None else _stored(settings, key, *entry)
 
     async def read_all(self) -> list[StoredSchedule]:
-        """Every entry, paused or not: each is a member of the schedule zset."""
+        """Every schedule's entry, paused or not: each is a member of the schedule zset."""
         settings = celery_settings()
         async with _redbeat_redis() as r:
             keys = [_text(member) for member in await r.zrange(settings.redbeat_schedule_key, 0, -1)]
