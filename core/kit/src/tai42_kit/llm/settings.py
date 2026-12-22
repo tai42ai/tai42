@@ -40,11 +40,14 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
 
     strategy: Literal["first", "last"] = Field(
         default="last",
-        description="Which messages trimming keeps: the most recent (last) or the earliest (first).",
+        description=(
+            "Which messages trimming keeps: the most recent (last), or the earliest (first) and the current turn, "
+            "which is the newest human message and all after it."
+        ),
     )
     max_tokens: int = Field(
         default=5000,
-        description="Token budget of the history sent to the model; older messages beyond it are dropped.",
+        description="Token budget of the history sent to the model; the strategy says which messages beyond it go.",
     )
     include_system: bool = Field(
         default=True,

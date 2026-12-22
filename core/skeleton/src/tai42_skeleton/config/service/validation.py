@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 from tai42_kit.db import named_database_settings
+from tai42_kit.llm.checkpoint import default_checkpoint_connection
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.settings import SettingValueRefusal, present_env_value, settings_value_refusals
 
@@ -67,6 +68,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     from fastmcp.tools.base import Tool
+    from pydantic_settings import BaseSettings
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.plugins import PluginSpec
     from tai42_contract.tools import TemplateRef
@@ -128,6 +130,16 @@ def _refuse_stored_env_write(
     refuse_key_material(written, stored)
     refuse_deployment_owned(written, stored, ownership)
     refuse_invalid_connection_entries(written, stored)
+
+
+def _unregistered_settings(env: Mapping[str, str]) -> list[type[BaseSettings]]:
+    """The settings classes the server reads from ``env``, the process env at the call, and holds in no store.
+
+    They are each named database ``env`` sets a connection setting of, and the connection the
+    checkpoint store falls back to without a conn string.
+    """
+    connection = default_checkpoint_connection()
+    return [*named_database_settings(env), *([connection] if connection is not None else [])]
 
 
 def _names_a_changed_setting(refusal: SettingValueRefusal, before: Mapping[str, str], after: Mapping[str, str]) -> bool:
@@ -433,9 +445,9 @@ class _ValidationMixin(_ConfigServiceBase):
     def _refuse_unreadable_settings(self, effective: dict[str, str], ownership: DeploymentOwnership) -> None:
         """Refuse a write whose ``effective`` env holds a value a settings group refuses.
 
-        The groups are the registered ones, the declared env readers (FastMCP's settings) and the
-        named databases ``effective`` sets a connection setting of, of the code this process has
-        loaded: a plugin not loaded yet has none.
+        The groups are the registered ones, the declared env readers (FastMCP's settings) and what
+        :func:`_unregistered_settings` gives, of the code this process has loaded: a plugin not
+        loaded yet has none.
 
         Change-aware, against the env the stored env converges to now: a group read under that env
         refuses all it refuses of ``effective``; one that could not be read refuses only what it names
@@ -445,14 +457,13 @@ class _ValidationMixin(_ConfigServiceBase):
         with the texts of :func:`~tai42_kit.settings.settings_value_refusals`, each once.
         """
         stored_env_file = self._stored_env_file()
-        databases = named_database_settings(effective)
         with _environ(effective, stored_env_file=stored_env_file):
-            refused = settings_value_refusals(databases)
+            refused = settings_value_refusals(_unregistered_settings(effective))
         if not refused:
             return
         current = self.effective_env({}, ownership)
         with _environ(current, stored_env_file=stored_env_file):
-            unreadable = {refusal.group for refusal in settings_value_refusals(databases)}
+            unreadable = {refusal.group for refusal in settings_value_refusals(_unregistered_settings(current))}
         texts = {
             refusal.text
             for refusal in refused

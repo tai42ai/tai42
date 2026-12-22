@@ -16,6 +16,7 @@ from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
+from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.llm.checkpoint.ledger import as_utc
 from tai42_kit.llm.checkpoint.providers import (
     CheckpointProvider,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from langgraph.checkpoint.base import BaseCheckpointSaver, ChannelVersions, Checkpoint
+    from pydantic_settings import BaseSettings
     from redis.asyncio import Redis as AsyncRedis
 
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
@@ -261,6 +263,7 @@ class RedisCheckpointProvider(CheckpointProvider):
     facts: ClassVar[CheckpointProviderFacts] = CheckpointProviderFacts(
         durable=True, retention="native_ttl", channel_storage="per_checkpoint"
     )
+    default_connection: ClassVar[type[BaseSettings] | None] = RedisConnectionSettings
 
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
         """Build the clients, the saver stamping the platform's waiting retention, and set up its indexes.
@@ -269,8 +272,6 @@ class RedisCheckpointProvider(CheckpointProvider):
         configured it raises :data:`REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE`. A set conn string is
         the whole identity, with the retry and timeouts of ``LLM_PROVIDER_CHECKPOINT_*``.
         """
-        from tai42_kit.clients.settings import RedisConnectionSettings
-
         kwargs: dict[str, Any]
         label: str | None
         if conn_string is None:

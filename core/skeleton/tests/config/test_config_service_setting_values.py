@@ -3,9 +3,9 @@
 The env writes of :class:`~tai42_skeleton.config.service.ConfigService` are read: the save
 (``apply_env_change``), the derived change, the combined env and manifest write, a profile's save
 and a profile's apply; the marketplace's own write and its undo, and the apply of ``@previous``, are
-not. The settings of each named database and FastMCP's are read as the registered groups are. The check is change-aware:
-a group that could not be read before a write refuses only what it names of the settings the write
-changes.
+not. The settings of each named database, FastMCP's and the checkpoint store's default connection are
+read as the registered groups are. The check is change-aware: a group that could not be read before a
+write refuses only what it names of the settings the write changes.
 """
 
 from __future__ import annotations
@@ -427,6 +427,9 @@ async def test_a_fastmcp_value_is_refused_naming_its_variable(name: str, value: 
 _DOCKET = "FASTMCP_DOCKET__CONCURRENCY"
 _TRIGGER = "TAI_RATE_LIMIT_FAMILIES__TRIGGER__LIMIT"
 _OTHER_FAMILY = "TAI_RATE_LIMIT_FAMILIES__OTHER__LIMIT"
+_FAMILIES = "TAI_RATE_LIMIT_FAMILIES"
+_TRIGGER_JSON = "TAI_RATE_LIMIT_FAMILIES__TRIGGER"
+_DEFAULT_LIMIT = "TAI_RATE_LIMIT_DEFAULT_LIMIT"
 
 
 @pytest.mark.parametrize(
@@ -438,6 +441,16 @@ _OTHER_FAMILY = "TAI_RATE_LIMIT_FAMILIES__OTHER__LIMIT"
         ({_OTHER_FAMILY: "x"}, {_TRIGGER: "x"}, _TRIGGER),
         ({_TRIGGER: "x"}, {_TRIGGER: "-1"}, _TRIGGER),
         ({_DOCKET: "x"}, {_DOCKET: "y"}, _DOCKET),
+        (
+            {_TRIGGER: "5", _DEFAULT_LIMIT: "x"},
+            {_TRIGGER_JSON: '{"limit": "x"}', _DEFAULT_LIMIT: ""},
+            _TRIGGER_JSON,
+        ),
+        (
+            {_TRIGGER: "5", _DEFAULT_LIMIT: "x"},
+            {_FAMILIES: '{"Trigger": {"limit": "x"}}', _DEFAULT_LIMIT: ""},
+            _FAMILIES,
+        ),
     ],
     ids=[
         "beside a stored one",
@@ -446,6 +459,8 @@ _OTHER_FAMILY = "TAI_RATE_LIMIT_FAMILIES__OTHER__LIMIT"
         "another family's",
         "replaced",
         "replaced under the same rule",
+        "over a good one of a longer name",
+        "beside a good one of another spelling",
     ],
 )
 async def test_a_bad_value_by_a_delimited_name_is_refused_alone_in_an_unreadable_group(
@@ -464,8 +479,17 @@ async def test_a_bad_value_by_a_delimited_name_is_refused_alone_in_an_unreadable
         ({_OTHER_FAMILY: "x", _TRIGGER: "x"}, {_OTHER_FAMILY: ""}),
         ({"FASTMCP_PORT": "x", _DOCKET: "y"}, {_DOCKET: "5"}),
         ({"FASTMCP_PORT": "x", _DOCKET: "y"}, {"FASTMCP_PORT": "7000"}),
+        ({_TRIGGER: "5", _TRIGGER_JSON: '{"limit": "x"}'}, {_TRIGGER: "6"}),
+        ({_FAMILIES: '{"Trigger": {"limit": "x"}}'}, {_TRIGGER: "6"}),
     ],
-    ids=["a good one beside it", "one of two removed", "the delimited one mended", "the other mended"],
+    ids=[
+        "a good one beside it",
+        "one of two removed",
+        "the delimited one mended",
+        "the other mended",
+        "a good one of a longer name",
+        "a good one of another spelling",
+    ],
 )
 async def test_a_stored_bad_value_by_a_delimited_name_blocks_no_other_write(
     stored: dict[str, str], changes: dict[str, str]
@@ -484,6 +508,60 @@ _POOL_PAIR = (
 @pytest.mark.parametrize("stored", [{}, {"TAI_DATABASE_MY_DB_PG_PORT": "x"}], ids=["alone", "another one unreadable"])
 async def test_a_database_s_pool_that_cannot_be_built_is_refused(stored: dict[str, str]) -> None:
     assert await _refusal({"TAI_DATABASE_DEFAULT_PG_MIN_CONNECTIONS": "20"}, stored=stored) == _POOL_PAIR
+
+
+_CHECKPOINT = "LLM_PROVIDER_CHECKPOINT"
+_CONN_STRING = "LLM_PROVIDER_CHECKPOINT_CONN_STRING"
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes", "line"),
+    [
+        ({}, {"REDIS_MAX_CONNECTIONS": "x"}, f"REDIS_MAX_CONNECTIONS: {_NOT_AN_INTEGER}"),
+        ({_CHECKPOINT: "postgres"}, {"PG_PORT": "x"}, f"PG_PORT: {_NOT_AN_INTEGER}"),
+        ({"PG_PORT": "x"}, {_CHECKPOINT: "postgres"}, f"PG_PORT: {_NOT_AN_INTEGER}"),
+        (
+            {"REDIS_MAX_CONNECTIONS": "x", _CONN_STRING: "redis://h"},
+            {_CONN_STRING: ""},
+            f"REDIS_MAX_CONNECTIONS: {_NOT_AN_INTEGER}",
+        ),
+    ],
+    ids=["the default store's", "the chosen store's", "of a store chosen now", "of a conn string removed"],
+)
+async def test_a_value_the_checkpoint_store_s_default_connection_refuses_is_refused(
+    stored: dict[str, str], changes: dict[str, str], line: str
+) -> None:
+    assert await _refusal(changes, stored=stored) == line
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes"),
+    [
+        ({}, {"PG_PORT": "x"}),
+        ({_CONN_STRING: "redis://h"}, {"REDIS_MAX_CONNECTIONS": "x"}),
+        ({_CHECKPOINT: "memory"}, {"REDIS_MAX_CONNECTIONS": "x"}),
+        ({"REDIS_MAX_CONNECTIONS": "x"}, {"OTHER_KEY": "v"}),
+        ({"REDIS_MAX_CONNECTIONS": "x"}, {"REDIS_MAX_CONNECTIONS": "5"}),
+        (
+            {"REDIS_MAX_CONNECTIONS": "x", "LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES": "x"},
+            {"LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES": "20000"},
+        ),
+    ],
+    ids=[
+        "another store's",
+        "under a conn string",
+        "of a store with no connection",
+        "a stored one, another key written",
+        "a stored one mended",
+        "a stored one, another checkpoint setting mended",
+    ],
+)
+async def test_a_connection_value_the_checkpoint_store_does_not_read_or_the_write_did_not_make_is_stored(
+    stored: dict[str, str], changes: dict[str, str]
+) -> None:
+    after = {name: value for name, value in {**stored, **changes}.items() if value != ""}
+
+    assert await _saved(changes, stored=stored) == after
 
 
 @pytest.mark.parametrize("name", [_DATABASE_PORT, "FASTMCP_PORT"])

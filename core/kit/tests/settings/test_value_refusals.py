@@ -355,6 +355,35 @@ def test_a_part_refused_in_the_json_name_is_named_by_it_beside_a_good_delimited_
     assert _refused(monkeypatch, env) == ["NEUTRAL_READER_PART: size: the value is refused (int_parsing)"]
 
 
+_ENTRIES = "NEUTRAL_READER_ENTRIES"
+
+
+@pytest.mark.parametrize(
+    ("env", "line"),
+    [
+        (
+            {f"{_ENTRIES}__ONE__LIMIT": "5", f"{_ENTRIES}__ONE": '{"limit": "x"}'},
+            f"{_ENTRIES}__ONE: {_NOT_AN_INTEGER}",
+        ),
+        (
+            {f"{_ENTRIES}__ONE": '{"limit": 5}', f"{_ENTRIES}__ONE__LIMIT": "x"},
+            f"{_ENTRIES}__ONE__LIMIT: {_NOT_AN_INTEGER}",
+        ),
+        (
+            {_ENTRIES: '{"One": {"limit": "x"}}', f"{_ENTRIES}__ONE__LIMIT": "5"},
+            f"{_ENTRIES}: {_NOT_AN_INTEGER}",
+        ),
+    ],
+    ids=["the shorter name wins", "the longer name wins", "two spellings are two entries"],
+)
+def test_of_two_names_that_set_one_part_the_one_holding_the_refused_value_is_named(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], line: str
+) -> None:
+    declare_env_reader(_Reader)
+
+    assert _refused(monkeypatch, env) == [line]
+
+
 @pytest.mark.parametrize("reader", [_Reader, _TwoFileReader], ids=["one env file", "two env files"])
 def test_a_declared_reader_s_env_file_is_read_unless_its_reads_are_suspended(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reader: type[BaseSettings]

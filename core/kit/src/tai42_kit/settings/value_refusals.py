@@ -10,6 +10,7 @@ A required setting the env leaves unset is no refusal: its feature is not config
 at use. A feature is so switched on and off one setting at a time.
 """
 
+import json
 import operator
 import os
 import sys
@@ -17,6 +18,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 from json import JSONDecodeError
+from typing import Any
 
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
@@ -119,7 +121,7 @@ def _model_refusals(
         if refused is None:
             yield SettingValueRefusal(group, None, _refusal(info.name, error))
         else:
-            variable, named = _variable_at(info, refused, loc[1:])
+            variable, named = _variable_at(info, refused, error)
             yield SettingValueRefusal(group, variable, f"{variable}: {_field_rule(info, refused, error, named)}")
 
 
@@ -129,21 +131,51 @@ def _fields_by_place(info: SettingsClassInfo) -> Mapping[str, SettingsFieldInfo]
     return by_place | {fold_env_name(own.name): own for own in info.fields}
 
 
-def _variable_at(info: SettingsClassInfo, own: SettingsFieldInfo, place: tuple[int | str, ...]) -> tuple[str, int]:
-    """The env var the value at ``place`` inside ``own`` is read from now, and how many steps of ``place`` it names.
+def _variable_at(info: SettingsClassInfo, own: SettingsFieldInfo, error: ErrorDetails) -> tuple[str, int]:
+    """The env var the value ``error`` refuses in ``own`` is read from now, and how many steps of its place it names.
 
-    A delimited name (``<env var><delimiter><step>…``) is merged over the JSON of the names above
-    it, so the longest one the env sets is the value's; with none set it is the setting's own.
+    A part of a setting is set by a delimited name (``<env var><delimiter><step>…``) or inside the
+    JSON of a name above it, and which of two wins follows the env's order: the variable is the
+    longest set one that holds the refused value, or the longest set one where none holds it whole.
     """
+    place = error["loc"][1:]
+    set_names = [*_delimited_names(info, own, place), (_variable(own), 0)]
+    for variable, named in set_names:
+        if _holds(present_env_value(os.environ, variable), place[named:], error["input"]):
+            return variable, named
+    return set_names[0]
+
+
+def _delimited_names(
+    info: SettingsClassInfo, own: SettingsFieldInfo, place: tuple[int | str, ...]
+) -> Iterator[tuple[str, int]]:
+    """Each delimited name of ``own`` the env sets on the way to ``place``, the longest first, with its steps' count."""
     delimiter = _settings_class_of(info).model_config.get("env_nested_delimiter")
-    if delimiter:
-        for named in range(len(place), 0, -1):
-            steps = delimiter.join(map(str, place[:named]))
-            for name in own.accepted_env_vars:
-                variable = fold_env_name(f"{name}{delimiter}{steps}")
-                if present_env_value(os.environ, variable) is not None:
-                    return variable, named
-    return _variable(own), 0
+    if not delimiter:
+        return
+    for named in range(len(place), 0, -1):
+        steps = delimiter.join(map(str, place[:named]))
+        for name in own.accepted_env_vars:
+            variable = fold_env_name(f"{name}{delimiter}{steps}")
+            if present_env_value(os.environ, variable) is not None:
+                yield variable, named
+
+
+def _holds(raw: str | None, steps: tuple[int | str, ...], refused: Any) -> bool:
+    """Whether the env value ``raw`` holds the value ``refused`` at ``steps`` inside it, as text or as JSON."""
+    if raw is None:
+        return False
+    if not steps and raw == refused:
+        return True
+    try:
+        held = json.loads(raw)
+    except ValueError:  # text that is no JSON holds nothing but itself
+        return False
+    for step in steps:
+        if not isinstance(held, dict) or step not in held:
+            return False
+        held = held[step]
+    return held == refused
 
 
 def _field_rule(info: SettingsClassInfo, refused: SettingsFieldInfo, error: ErrorDetails, named: int) -> str:

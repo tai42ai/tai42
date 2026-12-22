@@ -24,14 +24,16 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, get_args
 
 from tai42_contract.app import tai42_app
 
-from tai42_kit.llm.settings import llm_provider_settings
+from tai42_kit.llm.settings import LLMProviderSettings, llm_provider_settings
 from tai42_kit.registry.staged import NamedFactoryRegistry
+from tai42_kit.settings import TaiBaseSettings
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import BaseCheckpointSaver, ChannelVersions, Checkpoint
+    from pydantic_settings import BaseSettings
 
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource, _GuardedSerializer
     from tai42_kit.llm.checkpoint.chunking import ValueChunker, ValueEncoding
@@ -146,6 +148,8 @@ class CheckpointProvider(ABC):
     # The ``LLM_PROVIDER_CHECKPOINT`` value: lowercase letters, digits, ``_`` and ``-``, a letter first.
     name: ClassVar[str]
     facts: ClassVar[CheckpointProviderFacts]
+    # The settings class :meth:`open` builds when it is given no conn string; ``None`` when it builds none.
+    default_connection: ClassVar[type[BaseSettings] | None] = None
 
     @abstractmethod
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
@@ -301,6 +305,28 @@ def checkpoint_providers() -> Mapping[str, CheckpointProviderFacts]:
 def checkpoint_provider_facts(provider: str) -> CheckpointProviderFacts:
     """Return the facts of ``provider``; an unknown name raises :class:`UnknownCheckpointProviderError`."""
     return checkpoint_provider(provider).facts
+
+
+class _ConfiguredStore(TaiBaseSettings):
+    """The deployment's store and its conn string alone: free text, so no other checkpoint setting stops the reading."""
+
+    registry_exclude: ClassVar[bool] = True
+
+    model_config = LLMProviderSettings.model_config
+
+    checkpoint: str = LLMProviderSettings.model_fields["checkpoint"].default
+    checkpoint_conn_string: str | None = None
+
+
+def default_checkpoint_connection() -> type[BaseSettings] | None:
+    """The settings class the deployment's store takes its connection from, read from the env as it is now.
+
+    ``None`` with a conn string set, for a store that reads no such class, and for an unknown store.
+    """
+    configured = _ConfiguredStore()
+    if configured.checkpoint_conn_string is not None:
+        return None
+    return next((cls.default_connection for name, cls in _PROVIDERS.items() if name == configured.checkpoint), None)
 
 
 def durable_checkpoint_providers() -> frozenset[str]:

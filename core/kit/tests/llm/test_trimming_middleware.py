@@ -6,7 +6,14 @@ short-circuit. Plus the _build_middleware unsupported-method guard.
 import logging
 
 import pytest
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 from pydantic import ValidationError
@@ -198,7 +205,7 @@ async def test_build_middleware_rejects_unknown_method():
 def test_the_first_strategy_counts_the_system_prompt_and_trims(monkeypatch):
     monkeypatch.setenv("TRIMMING_MIDDLEWARE_STRATEGY", "first")
     reset_all_settings()
-    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b " * 40, id="2")]
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b " * 40, id="2"), HumanMessage("c", id="3")]
     budget = tr.count_tokens_approximately(msgs)
 
     assert TrimmingMiddleware(max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
@@ -206,7 +213,51 @@ def test_the_first_strategy_counts_the_system_prompt_and_trims(monkeypatch):
     update = prompted.before_model({"messages": msgs}, _RUNTIME)
 
     assert update is not None
-    assert [m.id for m in update["messages"][1:]] == ["1"]
+    assert [m.id for m in update["messages"][1:]] == ["1", "3"]
+
+
+def _tool_turn(name: str, result: str) -> list[AnyMessage]:
+    call = {"name": "look", "args": {}, "id": name}
+    return [AIMessage("", id=f"{name}-call", tool_calls=[call]), ToolMessage(result, id=name, tool_call_id=name)]
+
+
+def _kept_by_first(messages: list[AnyMessage], budget: int, **options: object) -> list[str | None]:
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=budget, **options)
+    update = middleware.before_model({"messages": messages}, _RUNTIME)
+    return [m.id for m in (messages if update is None else update["messages"][1:])]
+
+
+def test_the_first_strategy_keeps_the_current_turn_whole_and_the_earliest_messages_beside_it():
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 20)]
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b", id="2"), HumanMessage("c " * 40, id="3"), *turn]
+    kept_turn = [m.id for m in turn]
+    turn_tokens = tr.count_tokens_approximately(turn)
+    whole = tr.count_tokens_approximately(msgs)
+
+    assert _kept_by_first(msgs, whole) == [m.id for m in msgs]
+    assert _kept_by_first(msgs, whole - 1) == ["1", "2", *kept_turn]
+    assert _kept_by_first(msgs, turn_tokens) == kept_turn
+    assert _kept_by_first(msgs, whole - 1, end_on="human") == ["1", "2", "now"]
+
+
+def test_the_first_strategy_keeps_no_earlier_tool_call_without_its_result():
+    turn: list[AnyMessage] = [HumanMessage("now", id="now")]
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), *_tool_turn("old", "r " * 40), *turn]
+
+    assert _kept_by_first(msgs, tr.count_tokens_approximately(msgs) - 1) == ["1", "now"]
+
+
+@pytest.mark.parametrize("strategy", ["first", "last"])
+def test_a_turn_over_the_budget_raises_with_the_tokens_the_whole_turn_needs(strategy: str):
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 40)]
+    needed = tr.count_tokens_approximately(turn)
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=needed - 1)
+
+    with pytest.raises(
+        TrimmingBudgetTooSmallError,
+        match=rf"cannot fit the newest human message and the messages after it \({needed} tokens needed\)",
+    ):
+        middleware.before_model({"messages": [HumanMessage("a", id="1"), *turn]}, _RUNTIME)
 
 
 def test_a_start_constraint_with_the_first_strategy_is_refused():
