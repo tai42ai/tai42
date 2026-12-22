@@ -388,8 +388,8 @@ class _RecordMixin(_StatesServiceBase):
     ) -> dict[str, Any]:
         """Content search — the subjects whose record data CONTAINS ``filters``.
 
-        ``filters`` is a JSONB containment document, matched with ``data @> filters``. A non-object
-        or empty ``filters`` is a loud client error.
+        ``filters`` is a JSONB containment document, matched with ``data::jsonb @> filters``. A
+        non-object or empty ``filters`` is a loud client error.
         """
         self._ensure_available()
         page = _page_limit(limit)

@@ -3,7 +3,8 @@ at the save."""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, LiteralString
 from unittest.mock import AsyncMock
 
 import pytest
@@ -92,3 +93,20 @@ async def test_a_deferred_call_whose_text_is_refused_raises_at_the_save(
 ) -> None:
     with pytest.raises(refusal):
         await bed.enqueue(calls=(("echo", {"note": text}),))
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        pytest.param("UPDATE state_outbox SET records = %s::json WHERE id = %s", id="records"),
+        pytest.param("UPDATE state_outbox SET subjects = %s::json WHERE id = %s", id="subjects"),
+        pytest.param("UPDATE state_outbox SET calls = %s::json WHERE id = %s", id="calls"),
+    ],
+)
+@each_refused_text
+async def test_each_document_of_a_pending_save_refuses_the_text_by_itself(
+    bed: OutboxBed, update: LiteralString, text: str, refusal: type[Exception]
+) -> None:
+    row_id = await bed.enqueue(bed.write(bed.subject(), [_set("note", "kept")]))
+    with pytest.raises(refusal):
+        await execute(update, (json.dumps([text]), row_id))
