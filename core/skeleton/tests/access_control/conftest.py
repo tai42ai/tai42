@@ -494,12 +494,13 @@ class _PgCursor:
                 matched = sorted(matched, key=lambda r: r["url"])
             self._all = [(r["url"],) for r in matched]
         elif norm.startswith("SELECT url, pattern FROM access_control_routes"):
-            self._all = [
-                (r["url"], r["pattern"]) for r in sorted(pg.routes, key=lambda r: r["url"]) if r["pattern"] is not None
-            ]
+            matched = [r for r in pg.routes if r["pattern"] is not None]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["url"], r["pattern"]) for r in matched]
         elif norm.startswith("SELECT pattern, url FROM access_control_routes"):
             matched = [r for r in pg.routes if r["pattern"] is not None]
-            if "ORDER BY url" in norm:
+            if norm.endswith("ORDER BY url"):
                 matched = sorted(matched, key=lambda r: r["url"])
             self._all = [(r["pattern"], r["url"]) for r in matched]
         elif norm.startswith("SELECT scope_id FROM access_control_routes WHERE url"):

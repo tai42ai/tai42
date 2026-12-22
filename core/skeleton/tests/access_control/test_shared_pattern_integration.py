@@ -185,6 +185,7 @@ async def test_templates_differing_in_a_parameter_s_name_alone_are_two_rows_that
     read_key = await shared.key("read")
 
     assert await shared.status(read_key) == 403
+    assert await shared.status(await shared.key("restricted")) == 403
 
     await management.remove_url_from_scope(f"/{shared.token}/things/{{thing}}/state")
     assert await shared.status(read_key) == 200
