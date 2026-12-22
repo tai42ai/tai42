@@ -17,10 +17,10 @@ import {
   Badge,
   Button,
   isFieldVisible,
+  LeavingButton,
   pageElementRuns,
   SchemaForm,
   schemaWithRangeFloors,
-  Spinner,
 } from '@tai42/studio-sdk';
 import type { ReactElement, RefObject } from 'react';
 
@@ -109,12 +109,14 @@ function FormField({
  * terminal Submit/Answer button on the last (or only) page. The current page's
  * `buttonLabel` overrides the primary button's text when the sender set one; absent, the
  * primary button keeps its generic word ('Next' off the last step, the terminal
- * Submit/Answer copy on it). */
+ * Submit/Answer copy on it). The primary button is one component on every step, so a
+ * submit turned back to an earlier step keeps the focus on it. */
 function FormNav({
   stepped,
   pageIndex,
   isLast,
-  sending,
+  busy,
+  submitting,
   sendingLabel,
   submitLabel,
   steppedSubmitLabel,
@@ -127,7 +129,8 @@ function FormNav({
   readonly stepped: boolean;
   readonly pageIndex: number;
   readonly isLast: boolean;
-  readonly sending: boolean;
+  readonly busy: boolean;
+  readonly submitting: boolean;
   readonly sendingLabel: string;
   readonly submitLabel: string;
   readonly steppedSubmitLabel: string;
@@ -141,18 +144,24 @@ function FormNav({
   return (
     <div className="tcw-form-nav">
       {stepped && pageIndex > 0 ? (
-        <Button type="button" variant="secondary" disabled={sending} onClick={onBack}>
+        <Button type="button" variant="secondary" disabled={busy} onClick={onBack}>
           {backLabel}
         </Button>
       ) : null}
       {stepped && !isLast ? (
-        <Button type="button" variant="primary" disabled={sending} onClick={onNext}>
+        <LeavingButton variant="primary" disabled={busy} onClick={onNext}>
           {buttonLabel ?? 'Next'}
-        </Button>
+        </LeavingButton>
       ) : (
-        <Button type="button" variant="primary" disabled={sending} onClick={onSubmit}>
-          {sending ? <Spinner label={sendingLabel} /> : (buttonLabel ?? terminalLabel)}
-        </Button>
+        <LeavingButton
+          variant="primary"
+          pending={submitting}
+          pendingLabel={sendingLabel}
+          disabled={busy}
+          onClick={onSubmit}
+        >
+          {buttonLabel ?? terminalLabel}
+        </LeavingButton>
       )}
     </div>
   );
@@ -192,6 +201,7 @@ function FormSurface({
   idPrefix,
   reactionError,
   busy,
+  submitting,
   submitLabel,
   steppedSubmitLabel,
   sendingLabel,
@@ -221,6 +231,7 @@ function FormSurface({
   readonly idPrefix: string;
   readonly reactionError: ReactionError | null;
   readonly busy: boolean;
+  readonly submitting: boolean;
   readonly submitLabel: string;
   readonly steppedSubmitLabel: string;
   readonly sendingLabel: string;
@@ -284,7 +295,8 @@ function FormSurface({
         stepped={stepped}
         pageIndex={pageIndex}
         isLast={isLast}
-        sending={busy}
+        busy={busy}
+        submitting={submitting}
         sendingLabel={sendingLabel}
         submitLabel={submitLabel}
         steppedSubmitLabel={steppedSubmitLabel}
@@ -305,7 +317,7 @@ export function SchemaFormAnswer(
     readonly submitLabel: string;
     /** The terminal button on the last step of a paged form. */
     readonly steppedSubmitLabel: string;
-    /** The spinner label shown while a submission is in flight. */
+    /** The terminal button's label while a submission is in flight. */
     readonly sendingLabel: string;
     /** The button that returns to the previous step of a stepped form. */
     readonly backLabel: string;
@@ -346,6 +358,7 @@ export function SchemaFormAnswer(
       idPrefix={idPrefix}
       reactionError={form.reactionError}
       busy={form.busy}
+      submitting={form.submitting}
       submitLabel={submitLabel}
       steppedSubmitLabel={steppedSubmitLabel}
       sendingLabel={sendingLabel}

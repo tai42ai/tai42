@@ -4,10 +4,10 @@
  *
  * The page is a standalone document with no Studio shell around it, so the dialog is
  * composed from the SDK primitives that need no shell context (`Dialog`, `Button`,
- * `Spinner`, `ErrorState`). The SDK's `ConfirmDialog` reads a failure through the
+ * `ErrorState`). The SDK's `ConfirmDialog` reads a failure through the
  * shell's API client (`useApi`), which this page does not have.
  */
-import { Button, Dialog, errorMessage, ErrorState, Spinner } from '@tai42/studio-sdk';
+import { Button, Dialog, errorMessage, ErrorState } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
 export function ResetConfirmDialog({
@@ -36,8 +36,13 @@ export function ResetConfirmDialog({
         <Button type="button" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="button" variant="primary" disabled={isPending} onClick={onConfirm}>
-          {isPending ? <Spinner label="Starting" /> : null}
+        <Button
+          type="button"
+          variant="primary"
+          pending={isPending}
+          pendingLabel="Starting"
+          onClick={onConfirm}
+        >
           Start new
         </Button>
       </div>

@@ -122,6 +122,33 @@ describe('EntryGatePanel — toggle', () => {
     });
   });
 
+  it('keeps the focus on the checkbox while the flip runs and after a refusal', async () => {
+    const user = userEvent.setup();
+    let refuse = (_error: Error): void => {};
+    const setGate = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    const getGate = vi.fn().mockResolvedValue({ enabled: true, codes: [makeCode()] });
+    renderPanel({ getGate, setGate });
+
+    const box = await screen.findByRole('checkbox', { name: 'Require an entry code' });
+    box.focus();
+    await user.keyboard(' ');
+    await waitFor(() => expect(box).toHaveAttribute('aria-disabled', 'true'));
+    expect(box).toHaveFocus();
+    expect(box).not.toBeDisabled();
+    await user.keyboard(' ');
+    expect(setGate).toHaveBeenCalledTimes(1);
+
+    refuse(apiError('flip denied', 403));
+    expect(await screen.findByText('flip denied')).toBeInTheDocument();
+    expect(box).toHaveFocus();
+    expect(box).not.toHaveAttribute('aria-disabled');
+  });
+
   it('CONFIRMS turning ON while zero codes exist, then flips on confirm', async () => {
     const user = userEvent.setup();
     const setGate = vi.fn().mockResolvedValue({ enabled: true });

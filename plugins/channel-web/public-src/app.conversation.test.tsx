@@ -199,6 +199,34 @@ describe('new conversation', () => {
     expect(screen.queryByText('hello')).not.toBeInTheDocument();
   });
 
+  it('keeps the focus on "Start new" while the session rotates and after a refusal', async () => {
+    const user = userEvent.setup();
+    let refuse = (_error: Error): void => {};
+    api.rotateSession.mockReturnValue(
+      new Promise<void>((_resolve, reject) => {
+        refuse = reject;
+      }),
+    );
+    render(app());
+    await user.click(screen.getByRole('button', { name: 'New conversation' }));
+    const start = screen.getByRole('button', { name: 'Start new' });
+
+    await user.click(start);
+    expect(start).toHaveFocus();
+    expect(start).not.toBeDisabled();
+    expect(start).toHaveAttribute('aria-disabled', 'true');
+    expect(start).toHaveTextContent('Starting…');
+    await user.keyboard('{Enter}');
+    expect(api.rotateSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      refuse(new Error('Try again.'));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Try again.');
+    expect(start).toHaveFocus();
+    expect(start).not.toHaveAttribute('aria-disabled');
+  });
+
   it('re-presents the URL entry code on a rotation and never strips it', async () => {
     window.history.replaceState({}, '', '/api/channels/web/chat/site-alpha?tai_entry=code-xyz');
     try {

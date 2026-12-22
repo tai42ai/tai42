@@ -102,7 +102,7 @@ function GatePanel({
         <Checkbox
           label="Require an entry code"
           checked={gate.data.enabled}
-          disabled={toggleMutation.isPending}
+          aria-disabled={toggleMutation.isPending}
           onCheckedChange={onToggle}
         />
         {toggleMutation.isError && !confirmEnable ? (

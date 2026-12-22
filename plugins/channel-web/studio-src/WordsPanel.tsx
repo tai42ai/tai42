@@ -301,7 +301,9 @@ function WordsForm({
       <div style={actionsStyle}>
         <Button
           variant="primary"
-          disabled={save.isPending || nothingSet}
+          pending={save.isPending}
+          pendingLabel="Saving"
+          disabled={nothingSet}
           onClick={() => {
             setMemberErrors({});
             setSaved(false);

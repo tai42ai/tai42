@@ -13,11 +13,11 @@
  * the option-chips precedent. Settle is LOCAL — a "Sent" badge for this page
  * session only, with the form still fillable (every submission is its own participant
  * message), so a backlog replay after a reload renders the card fillable again.
- * The submit button is disabled only while a send is in flight (the double-click
- * guard). A `locked` page (an ended session) hides the controls behind a badge,
- * exactly as the question widget does. A 404 from the door means the form's token
- * no longer resolves — the card shows an inline "no longer available" line and
- * withdraws the controls, since the same token can only 404 again.
+ * The submit button takes no press while a send is in flight (the double-click guard).
+ * A `locked` page (an ended session) hides the controls behind a badge, exactly as the
+ * question widget does. A 404 from the door means the form's token no longer resolves —
+ * the card shows an inline "no longer available" line and withdraws the controls, since
+ * the same token can only 404 again.
  *
  * SAFETY: the prompt renders through the SDK's `Markdown` (React elements only,
  * no raw HTML), and every media URL was proven absolute and scheme-appropriate by

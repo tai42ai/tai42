@@ -112,15 +112,18 @@ describe('MintEntryCodeDialog — mint + reveal', () => {
     expect(screen.queryByText('Expiry must be in the future.')).not.toBeInTheDocument();
   });
 
-  it('disables the mint while it is IN FLIGHT so a double click cannot mint twice', async () => {
+  it('holds the mint button while it is IN FLIGHT, focused, so a second press cannot mint twice', async () => {
     const user = userEvent.setup();
     const mintCode = vi.fn().mockReturnValue(new Promise(() => undefined));
     renderMint(mintCode, vi.fn());
 
     const submit = screen.getByRole('button', { name: 'Mint code' });
     await user.click(submit);
-    await waitFor(() => expect(submit).toBeDisabled());
-    await user.click(submit);
+    await waitFor(() => expect(submit).toHaveTextContent('Minting…'));
+    expect(submit).toHaveFocus();
+    expect(submit).not.toBeDisabled();
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('{Enter}');
     expect(mintCode).toHaveBeenCalledTimes(1);
   });
 
@@ -132,6 +135,9 @@ describe('MintEntryCodeDialog — mint + reveal', () => {
 
     await user.click(screen.getByRole('button', { name: 'Mint code' }));
     expect(await screen.findByText(message)).toBeInTheDocument();
+    const submit = screen.getByRole('button', { name: 'Mint code' });
+    expect(submit).toHaveFocus();
+    expect(submit).not.toHaveAttribute('aria-disabled');
   });
 
   it('closes on Cancel without minting', async () => {

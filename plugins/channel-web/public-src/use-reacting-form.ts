@@ -42,6 +42,7 @@ import type {
   FormReactions,
   FormUpdate,
   ReactionEvent,
+  ReactionEventKind,
 } from '@/transcript-model';
 
 export interface ReactingFormInput {
@@ -73,7 +74,10 @@ export interface ReactingForm {
   readonly stepped: boolean;
   readonly isLast: boolean;
   readonly reactionError: ReactionError | null;
+  /** A reaction or the submission is in flight. */
   readonly busy: boolean;
+  /** The submit press is in flight: its reaction, then the submission itself. */
+  readonly submitting: boolean;
   readonly pageRef: RefObject<HTMLDivElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
   readonly onChange: (value: unknown) => void;
@@ -155,7 +159,8 @@ export interface ReactionError {
 }
 
 interface ReactionRunner {
-  readonly reacting: boolean;
+  /** The event whose reaction is in flight, or `null`. */
+  readonly reacting: ReactionEventKind | null;
   readonly reactionError: ReactionError | null;
   readonly clearError: () => void;
   readonly fireReaction: (
@@ -172,7 +177,7 @@ function useReactionRunner(
   pages: readonly FormPage[],
   applyUpdate: (update: FormUpdate) => void,
 ): ReactionRunner {
-  const [reacting, setReacting] = useState(false);
+  const [reacting, setReacting] = useState<ReactionEventKind | null>(null);
   const [reactionError, setReactionError] = useState<ReactionError | null>(null);
   const seq = useRef(0);
   const fireReaction = async (
@@ -181,7 +186,7 @@ function useReactionRunner(
   ): Promise<FormUpdate | null> => {
     if (interactionId === null) return null;
     const mine = ++seq.current;
-    setReacting(true);
+    setReacting(event.kind);
     setReactionError(null);
     try {
       const update = await reactToForm(interactionId, event, partial, imageSlotsOf(pages));
@@ -196,7 +201,7 @@ function useReactionRunner(
         });
       return null;
     } finally {
-      if (mine === seq.current) setReacting(false);
+      if (mine === seq.current) setReacting(null);
     }
   };
   return { reacting, reactionError, clearError: () => setReactionError(null), fireReaction };
@@ -357,7 +362,8 @@ export function useReactingForm(input: ReactingFormInput): ReactingForm {
     stepped,
     isLast: pageIndex >= resolvedPages.length - 1,
     reactionError: runner.reactionError,
-    busy: sending || runner.reacting,
+    busy: sending || runner.reacting !== null,
+    submitting: sending || runner.reacting === 'submitted',
     pageRef,
     headingRef,
     ...handlers,

@@ -210,7 +210,7 @@ describe('FormCard', () => {
     expect(onSubmitForm).toHaveBeenLastCalledWith(expect.any(String), { note: 'second' });
   });
 
-  it('disables the button while a send is in flight — the double-click guard', async () => {
+  it('holds the button while a send is in flight — the double-click guard', async () => {
     const user = userEvent.setup();
     let settle = (): void => {};
     const onSubmitForm = vi.fn().mockReturnValue(
@@ -223,9 +223,16 @@ describe('FormCard', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    expect(screen.getByRole('button')).toBeDisabled();
+    const button = screen.getByRole('button', { name: 'Sending the form…' });
+    expect(button).toHaveFocus();
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.click(button);
     settle();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    await waitFor(() => expect(button).toHaveTextContent('Send'));
+    expect(await screen.findByText('Sent')).toBeInTheDocument();
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute('aria-disabled');
     expect(onSubmitForm).toHaveBeenCalledTimes(1);
   });
 

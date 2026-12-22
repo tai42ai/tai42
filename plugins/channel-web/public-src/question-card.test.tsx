@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -278,48 +278,6 @@ describe('QuestionCard', () => {
       'That question was already answered.',
     );
     expect(screen.getByRole('button', { name: 'Yes' })).toBeEnabled();
-  });
-
-  it('keeps focus on the card when the answer is refused', async () => {
-    const user = userEvent.setup();
-    let refuse = (_err: unknown): void => {};
-    const onAnswer = vi.fn().mockReturnValue(
-      new Promise<void>((_resolve, reject) => {
-        refuse = reject;
-      }),
-    );
-    render(
-      <QuestionCard
-        question={question('confirm')}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-    const card = document.querySelector('.tcw-question');
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    // Sending disables the control the visitor is inside. A browser will not leave
-    // focus on a disabled control: it drops to the document and fires the focusout
-    // that clears the card's own latch. jsdom implements no such fixup, so both
-    // halves are staged by hand (the tabindex is what lets jsdom focus <body>).
-    act(() => {
-      const yes = screen.getByRole('button', { name: 'Yes' });
-      document.body.tabIndex = -1;
-      document.body.focus();
-      document.body.removeAttribute('tabindex');
-      fireEvent.focusOut(yes);
-    });
-    expect(document.body).toHaveFocus();
-
-    await act(async () => {
-      refuse(new Error('That question was already answered.'));
-    });
-
-    expect(screen.getByRole('alert')).toHaveTextContent('That question was already answered.');
-    expect(card).toHaveFocus();
   });
 });
 
