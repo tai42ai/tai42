@@ -177,7 +177,7 @@ async def _deliver_marker(store, message_id: str) -> None:
 async def _fail_marker(store, message_id: str) -> None:
     """Fail the api marker ``message_id`` as the delivery worker does once its attempts run out."""
     assert await store.claim_delivery(message_id, time.time(), "worker-1", 120) == 1
-    assert await store.mark_failed(message_id, 1, time.time(), "worker-1", sends=[]) == 1
+    assert (await store.mark_failed(message_id, 1, time.time(), "worker-1", sends=[])).code == 1
 
 
 async def _leave_marker_pending(store, message_id: str) -> None:

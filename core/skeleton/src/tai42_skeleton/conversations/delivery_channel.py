@@ -15,7 +15,7 @@ from typing import Literal
 from tai42_contract.channels import Channel, ChannelDeliveryError, ChannelInputError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, door_channel
 
-from tai42_skeleton.conversations.channel_refusal import admit_channel_send, notify_refusal
+from tai42_skeleton.conversations.channel_refusal import admit_channel_send, notice_due, notify_refusal
 from tai42_skeleton.conversations.ledger import ChannelSendLedger, LedgerInconsistentError, SentChunk
 from tai42_skeleton.conversations.models import ConversationRecord, SentMessage
 from tai42_skeleton.conversations.outbound_order import Awaited, ordered_send, resumed_previous
@@ -277,11 +277,12 @@ async def _fail_partial_send(
     participant's reply — sends them the uniform could-not-deliver notice, but only when THIS
     worker's write terminalised the record (a foreign takeover owns it and delivers it itself).
     A retryable (transport) delivery failure fails the record without a notice: the participant
-    could not be reached, so the failed-delivery listing is the signal. The record keeps the
-    ``sends`` of the chunks already accepted.
+    could not be reached, so the failed-delivery listing is the signal, unless the channel already
+    reported a message of the reply failed by receipt: that report owes the notice, sent here once.
+    The record keeps the ``sends`` of the chunks already accepted.
     """
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=sends)
-    if failed == 1:
+    if failed.code == 1:
         await ledger.clear(record.message_id)
     if input_refusal:
         logger.error(
@@ -291,7 +292,7 @@ async def _fail_partial_send(
             record.message_id,
             accepted_chunks,
             total_chunks,
-            failed,
+            failed.code,
             exc_info=True,
         )
     else:
@@ -301,10 +302,10 @@ async def _fail_partial_send(
             channel_name,
             accepted_chunks,
             total_chunks,
-            failed,
+            failed.code,
             exc_info=True,
         )
-    if notify and failed == 1:
+    if notice_due(failed, refused=notify):
         await notify_refusal(store, record, channel)
 
 
@@ -570,7 +571,7 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
         # before the refusal is raised. A transient store fault instead propagates, leaving the
         # record for the sweep to re-drive.
         failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
-        if failed == 1:
+        if failed.code == 1:
             await ledger.clear(record.message_id)
         raise
 

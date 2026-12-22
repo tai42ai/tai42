@@ -914,7 +914,7 @@ async def test_a_stale_failed_write_cannot_undo_a_completed_send(monkeypatch, de
     await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-done"), "worker-2")
     assert (await stored_record(store, "m-done")).delivery_status is DeliveryStatus.PROVISIONAL
 
-    assert await store.mark_failed("m-done", 1, time.time(), "worker-1", sends=[]) == -2
+    assert (await store.mark_failed("m-done", 1, time.time(), "worker-1", sends=[])).code == -2
     assert (await stored_record(store, "m-done")).delivery_status is DeliveryStatus.PROVISIONAL
 
 

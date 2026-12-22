@@ -43,9 +43,9 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
             "(failed write returned %d)",
             record.message_id,
             record.route_name,
-            failed,
+            failed.code,
         )
-        return failed != -1
+        return failed.code != -1
 
     # ``exclude_none`` omits the ``answer`` field entirely for a silent outcome and for an error
     # owed no line, so the callback body is ``{message_id, thread_id, status}`` with no answer key.
@@ -73,7 +73,7 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
                 record.callback_url,
                 attempt,
                 status,
-                failed,
+                failed.code,
             )
             return True
         backoff = _pkg._backoff_seconds(settings, attempt)

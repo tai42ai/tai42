@@ -15,10 +15,21 @@ from tai42_contract.conversations import AnswerPart, door_channel
 
 from tai42_skeleton.channels.capabilities import RICH_CAPABILITIES, check_channel_part, unsupported_capability
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.record_scripts import FAILED_BY_RECEIPT
+from tai42_skeleton.conversations.record_store_base import Landing
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.sends import notification_part, recorded_send
 
 logger = logging.getLogger(__name__)
+
+
+def notice_due(failed: Landing, *, refused: bool) -> bool:
+    """Whether the participant is told after the write ``failed`` answers for.
+
+    The write is this caller's (code 1), and either the channel refused a reachable participant's
+    reply (``refused``) or a message the record counts was reported failed by receipt.
+    """
+    return failed.code == 1 and (refused or failed.detail == FAILED_BY_RECEIPT)
 
 
 async def notify_refusal(store: ConversationRecordStore, record: ConversationRecord, channel: Channel) -> None:
@@ -30,12 +41,14 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     the settle of its send; the participant is then sent
     the SAME uniform client-safe text a failed turn the participant sent is answered with, through the
     same channel, resolved via the route's ``reply_texts.error`` when it carries one (a route-lookup
-    fault falls back to the built-in text). The notice is a ``notice`` send record of its own,
-    bounded by ``delivery_send_timeout_seconds`` and never retried; it never changes the state of
-    the failed reply's record. The send is best-effort and loud: a store fault on the notice's own
-    record write stops the notice before it is sent, and that or any send failure is logged at
-    ERROR here, because the reply's record is already terminally ``failed`` and there is no second
-    delivery machine for the notice.
+    fault falls back to the built-in text). A transport end of a reply whose counted message the channel
+    already reported failed sends it too, once, from the write that ends the record.
+
+    The notice is a ``notice`` send record of its own, bounded by ``delivery_send_timeout_seconds``
+    and never retried; it never changes the state of the failed reply's record. The send is
+    best-effort and loud: a store fault on the notice's own record write stops the notice before it
+    is sent, and that or any send failure is logged at ERROR here, because the reply's record is
+    already terminally ``failed`` and there is no second delivery machine for the notice.
 
     A reply to a turn the participant sent earns the notice — a client turn, a park-completion resumed reply and
     a session turn's reply to the input it took alike (each an answer the participant awaits). A reply to a turn
@@ -185,9 +198,9 @@ async def _refuse_oversized_answer(
         door_channel(record.door),
     )
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
-    if failed == 1:
+    if notice_due(failed, refused=True):
         await notify_refusal(store, record, channel)
-    return failed
+    return failed.code
 
 
 async def _refuse_unrenderable_parts(
@@ -214,9 +227,9 @@ async def _refuse_unrenderable_parts(
         door_channel(record.door),
     )
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
-    if failed == 1:
+    if notice_due(failed, refused=True):
         await notify_refusal(store, record, channel)
-    return failed
+    return failed.code
 
 
 async def _refuse_undrawable_part(
@@ -246,9 +259,9 @@ async def _refuse_undrawable_part(
         refusal,
     )
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
-    if failed == 1:
+    if notice_due(failed, refused=True):
         await notify_refusal(store, record, channel)
-    return failed
+    return failed.code
 
 
-__all__ = ["admit_channel_send", "notify_refusal", "unsupported_rich_capability"]
+__all__ = ["admit_channel_send", "notice_due", "notify_refusal", "unsupported_rich_capability"]

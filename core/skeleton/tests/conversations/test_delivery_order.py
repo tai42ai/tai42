@@ -298,6 +298,23 @@ async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_tells_the_p
 
 
 @in_virtual_time
+async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_is_told_when_a_transport_fault_ends_the_answer(
+    lua_env, wire
+):
+    channel = wire(ReceiptChannel(retryable_fail_on=3))
+    task = await _start_delivery(lua_env, answered_parts_record("m-late-fault", _parts("first", "second", "third")))
+    await poll_until(lambda: _indexed(lua_env, "w1-2"))
+    await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert channel.sends == ["first", "second", "third", outcome_module._ERROR_ANSWER_TEXT]
+    record = await lua_env.store.get_record("m-late-fault")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.receipts == {"w1-1": DeliveryStatus.FAILED}
+
+
+@in_virtual_time
 async def test_a_failed_receipt_for_the_last_part_after_an_earlier_parts_delivered_receipt_tells_the_participant(
     lua_env, wire
 ):
@@ -677,6 +694,55 @@ async def test_a_takeover_stops_the_answer_on_the_failed_receipt_of_its_last_par
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
     assert await _status(lua_env, "m-takeover") is DeliveryStatus.FAILED
     assert any(r.levelno >= logging.ERROR and "m-takeover" in r.getMessage() for r in caplog.records)
+
+
+@in_virtual_time
+@pytest.mark.parametrize("reported", ["w1-1", "w1-2"])
+async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_is_told_when_every_attempt_is_spent(
+    reported, lua_env, wire
+):
+    channel = wire(ReceiptChannel("w2"))
+    spent = answered_parts_record("m-spent", _parts("first", "second", "third")).model_copy(
+        update={"attempts": lua_env.store.settings.delivery_max_attempts}
+    )
+    await create_record(lua_env.store, spent)
+    await _sent_by_a_dead_worker(lua_env, "m-spent", ["w1-1", "w1-2"])
+    await _receipt(reported, DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    assert await delivery_module.deliver("m-spent") is True
+
+    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert await _status(lua_env, "m-spent") is DeliveryStatus.FAILED
+
+
+@in_virtual_time
+async def test_every_attempt_spent_with_no_failed_receipt_sends_no_notice(lua_env, wire):
+    channel = wire(ReceiptChannel("w2"))
+    spent = answered_parts_record("m-spent-quiet", _parts("first", "second")).model_copy(
+        update={"attempts": lua_env.store.settings.delivery_max_attempts}
+    )
+    await create_record(lua_env.store, spent)
+    await _sent_by_a_dead_worker(lua_env, "m-spent-quiet", ["w1-1"])
+    await _receipt("w1-1")
+
+    assert await delivery_module.deliver("m-spent-quiet") is True
+
+    assert channel.sends == []
+    assert await _status(lua_env, "m-spent-quiet") is DeliveryStatus.FAILED
+
+
+@in_virtual_time
+async def test_a_resumed_send_that_meets_a_transport_fault_tells_the_failed_receipt_it_resumed_over(lua_env, wire):
+    channel = wire(ReceiptChannel("w2", retryable_fail_on=1))
+    record = answered_parts_record("m-resume-fault", _parts("first", "after", "third"))
+    await create_record(lua_env.store, record)
+    await _sent_by_a_dead_worker(lua_env, "m-resume-fault", ["w1-1", "w1-2"])
+    await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
+
+    assert await delivery_module.deliver("m-resume-fault") is True
+
+    assert channel.sends == ["third", outcome_module._ERROR_ANSWER_TEXT]
+    assert await _status(lua_env, "m-resume-fault") is DeliveryStatus.FAILED
 
 
 def _flag_key(provider_message_id: str) -> str:

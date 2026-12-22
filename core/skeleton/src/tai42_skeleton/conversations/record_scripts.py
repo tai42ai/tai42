@@ -565,11 +565,14 @@ return landed(1)
 # Terminal failed write from the send path (retries exhausted): 1 transitioned, 0 already failed, -1
 # gone, -2 the send already completed (delivered/shed/provisional), -3 a foreign live lease. The
 # receipts the record took stay on it. Sets the retention TTL and records the parts already sent
-# (``sends``, the ids of a partially failed reply). ARGV = attempts, now, ttl_ms, token, message_id,
+# (``sends``, the ids of a partially failed reply). The detail is ``receipt_failed`` where a message
+# ``sends`` names is reported failed by receipt. ARGV = attempts, now, ttl_ms, token, message_id,
 # index_score, sends_json.
+FAILED_BY_RECEIPT = "receipt_failed"
 _FAILED_LUA = f"""
 -- conversations:record:failed
 {_OWNED_LIB}
+{_RECEIPTS_LIB}
 {_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
@@ -581,6 +584,7 @@ redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'attempts', ARGV[1], '{
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 refresh_refs(KEYS[1], ARGV[3])
 {_reindex("ARGV[5]", "ARGV[6]")}
+if receipt_verdict(KEYS[1], ARGV[7]) == 'failed' then return landed(1, '{FAILED_BY_RECEIPT}') end
 return landed(1)
 """
 

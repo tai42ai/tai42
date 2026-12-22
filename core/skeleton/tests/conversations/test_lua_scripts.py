@@ -336,7 +336,7 @@ async def test_mark_provisional_refuses_a_terminal_record(store, lua_redis):
     provisional write; resurrecting it would put a settled answer back in the sweep."""
     await create_record(store, _record("m1"))
     now = time.time()
-    assert await store.mark_failed("m1", 1, now, "tok", sends=[]) == 1
+    assert (await store.mark_failed("m1", 1, now, "tok", sends=[])).code == 1
 
     assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok") == 0
     record = await store.get_record("m1")
@@ -358,19 +358,19 @@ async def test_the_terminal_writes_are_idempotent_and_refuse_the_opposite_outcom
 
     assert await store.mark_delivered("m-ok", sent("out-1"), 1, now, "tok") == 1
     assert await store.mark_delivered("m-ok", sent("out-1"), 1, now, "tok") == 0
-    assert await store.mark_failed("m-ok", 1, now, "tok", sends=[]) == -2
+    assert (await store.mark_failed("m-ok", 1, now, "tok", sends=[])).code == -2
     assert sent_ids(await store.get_record("m-ok")) == ["out-1"]
     assert 0 < await lua_redis.ttl(_key("m-ok")) <= ConversationsSettings().answer_retention_ttl_seconds
 
     await create_record(store, _record("m-bad"))
-    assert await store.mark_failed("m-bad", 8, now, "tok", sends=[]) == 1
-    assert await store.mark_failed("m-bad", 8, now, "tok", sends=[]) == 0
+    assert (await store.mark_failed("m-bad", 8, now, "tok", sends=[])).code == 1
+    assert (await store.mark_failed("m-bad", 8, now, "tok", sends=[])).code == 0
     assert await store.mark_delivered("m-bad", sent(), 8, now, "tok") == -2
     # BOTH terminal writes carry the retention TTL, or a failed record leaks forever.
     assert 0 < await lua_redis.ttl(_key("m-bad")) <= ConversationsSettings().answer_retention_ttl_seconds
 
     assert await store.mark_delivered("gone", sent(), 1, now, "tok") == -1
-    assert await store.mark_failed("gone", 1, now, "tok", sends=[]) == -1
+    assert (await store.mark_failed("gone", 1, now, "tok", sends=[])).code == -1
     assert await lua_redis.exists(_key("gone")) == 0
 
 
@@ -385,7 +385,7 @@ async def test_a_settled_record_holds_no_lease_and_no_stale_grace_deadline(store
     if settle == "delivered":
         assert await store.mark_delivered("m1", sent("out-1"), 1, now, "worker-1") == 1
     elif settle == "failed":
-        assert await store.mark_failed("m1", 1, now, "worker-1", sends=[]) == 1
+        assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[])).code == 1
     else:
         assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-1") == 1
 
@@ -410,7 +410,7 @@ async def test_a_delivery_write_is_refused_under_another_workers_live_lease(stor
     elif write == "delivered":
         assert await store.mark_delivered("m1", sent("out-1"), 1, now, "worker-1") == -3
     else:
-        assert await store.mark_failed("m1", 1, now, "worker-1", sends=[]) == -3
+        assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[])).code == -3
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.PENDING_DELIVERY
 
     # The holder's own write goes through, and a lapsed foreign lease no longer blocks.
@@ -425,7 +425,7 @@ async def test_a_late_failed_write_cannot_undo_a_fully_sent_answer(store):
     assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-2") == 1
 
     # The claim is released by the provisional write, so only the state guard stands here.
-    assert await store.mark_failed("m1", 1, now, "worker-1", sends=[]) == -2
+    assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[])).code == -2
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
@@ -605,11 +605,38 @@ async def test_a_sender_failure_stands_and_keeps_the_receipts_recorded(store, ca
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 2
 
     with caplog.at_level(logging.WARNING):
-        assert await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1")) == 1
+        assert (await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"))).code == 1
     record = await store.get_record("m1")
     assert record.delivery_status is DeliveryStatus.FAILED
     assert record.receipts == {"out-1": DeliveryStatus.DELIVERED}
     assert [message for message in caplog.messages if "m1" in message] == []
+
+
+async def test_the_failed_write_names_a_counted_message_reported_failed(store):
+    await create_record(store, _record("m1"))
+    now = time.time()
+    assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, now) == 2
+
+    failed = await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"))
+
+    assert (failed.code, failed.detail) == (1, "receipt_failed")
+    # A second write is not the one that ended the record: it names nothing.
+    again = await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"))
+    assert (again.code, again.detail) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("receipt", "ids"), [(DeliveryReceipt.DELIVERED, ["out-1"]), (DeliveryReceipt.FAILED, []), (None, ["out-1"])]
+)
+async def test_the_failed_write_names_nothing_for_a_delivered_receipt_or_an_uncounted_message(store, receipt, ids):
+    await create_record(store, _record("m1"))
+    now = time.time()
+    if receipt is not None:
+        assert await store.ingest_receipt("m1", "out-1", receipt, now) == 2
+
+    failed = await store.mark_failed("m1", 1, now, "tok", sends=sent(*ids))
+
+    assert (failed.code, failed.detail) == (1, "")
 
 
 async def test_the_index_takes_an_early_receipt_onto_the_record(store):
@@ -730,7 +757,7 @@ async def test_a_terminal_write_indexes_the_member_to_expire_with_its_row(store,
     if terminal == "delivered":
         assert await store.mark_delivered("m1", sent("out-1"), 1, now, "tok") == 1
     else:
-        assert await store.mark_failed("m1", 1, now, "tok", sends=[]) == 1
+        assert (await store.mark_failed("m1", 1, now, "tok", sends=[])).code == 1
 
     assert await _indexed_under(lua_redis, "m1") == [terminal]
     # The member's score is the moment its row expires, so the index is swept with it and

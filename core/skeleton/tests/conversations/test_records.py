@@ -410,7 +410,7 @@ async def test_a_shed_record_is_created_terminal_with_the_retention_ttl(monkeypa
     assert fake.ttl_ms[settings.keyspace.record_key("m1")] == settings.answer_retention_ttl_seconds * 1000
     assert await store.claim_delivery("m1", time.time(), "tok", 120) == 0
     assert await store.mark_delivered("m1", [], 1, time.time(), "tok") == -2
-    assert await store.mark_failed("m1", 1, time.time(), "tok", sends=[]) == -2
+    assert (await store.mark_failed("m1", 1, time.time(), "tok", sends=[])).code == -2
 
 
 async def test_an_intake_record_never_expires(monkeypatch):
@@ -561,7 +561,7 @@ async def test_mark_delivered_idempotent_and_failed_guard(monkeypatch):
     await create_record(store, _record())
     assert await store.mark_delivered("m1", [], 1, time.time(), "tok") == 1
     assert await store.mark_delivered("m1", [], 1, time.time(), "tok") == 0  # already delivered
-    assert await store.mark_failed("m1", 1, time.time(), "tok", sends=[]) == -2  # cannot fail a delivered record
+    assert (await store.mark_failed("m1", 1, time.time(), "tok", sends=[])).code == -2  # cannot fail a delivered record
 
 
 async def test_bump_attempt(monkeypatch):

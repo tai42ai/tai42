@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.record_scripts import (
 from tai42_skeleton.conversations.record_send_scripts import (
     _INDEX_OUTBOUND_LUA,
 )
-from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
+from tai42_skeleton.conversations.record_store_base import Landing, RecordStoreBase, decode_landing
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -132,12 +132,13 @@ class RecordDeliveryMixin(RecordStoreBase):
 
     async def mark_failed(
         self, message_id: str, attempts: int, now: float, token: str, *, sends: list[SentMessage]
-    ) -> int:
+    ) -> Landing:
         """Terminal failed write with the retention TTL, recording the parts already sent (``sends``).
 
-        Returns 1 transitioned, 0 already failed, -1 gone, -2 the send already completed
-        (delivered/shed/provisional), -3 a different worker's live lease. ``token`` is the delivery
-        lease this caller holds.
+        The landing's ``code`` is 1 transitioned, 0 already failed, -1 gone, -2 the send already
+        completed (delivered/shed/provisional), -3 a different worker's live lease. Its ``detail`` is
+        ``FAILED_BY_RECEIPT`` where this write ended the record and a message ``sends`` names is
+        reported failed by receipt, else empty. ``token`` is the delivery lease this caller holds.
         """
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
@@ -157,7 +158,7 @@ class RecordDeliveryMixin(RecordStoreBase):
                 )
             )
         await self._announce_landed(message_id, landing)
-        return landing.code
+        return landing
 
     async def mark_unreadable(self, message_id: str, now: float) -> int:
         """Move an unrecoverable sweep row to the terminal ``failed`` state, applying the retention TTL.
@@ -210,7 +211,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         return await self._apply_receipt(keys, message_id, target, now, provider_message_id)
 
     async def confirm_after_grace(self, message_id: str, now: float) -> int:
-        """Confirm ``message_id`` ``delivered`` because its grace window elapsed with no receipt.
+        """Confirm ``message_id`` ``delivered``: its grace window elapsed before its messages' receipts decided it.
 
         The record step of a receipt, with no provider id: a record a receipt already
         made terminal is left as it is. Returns :meth:`ingest_receipt`'s codes.

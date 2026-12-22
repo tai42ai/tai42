@@ -1331,7 +1331,7 @@ class FakeRecordRedis:
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(indexes, argv[4], argv[5])
-            return self._landed(key, 1)
+            return self._landed(key, 1, "receipt_failed" if self._receipt_verdict(key, argv[6]) == "failed" else "")
         if "conversations:record:unreadable" in script:
             # The sweep-owned terminal write: no lease token is threaded, a corrupt row's status
             # is read opaquely, and a provisional row (which the failed script refuses) is owned.

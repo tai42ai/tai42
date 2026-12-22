@@ -25,7 +25,7 @@ from tai42_contract.conversations import DeliveryReceipt, conversation_door_kind
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.channels.send_receipts import record_send_receipt
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.conversations.channel_refusal import notify_refusal
+from tai42_skeleton.conversations.channel_refusal import notice_due, notify_refusal
 from tai42_skeleton.conversations.delivery_api import _deliver_api, _post_callback
 from tai42_skeleton.conversations.delivery_channel import _deliver_channel, _sent_messages
 from tai42_skeleton.conversations.ledger import LedgerInconsistentError
@@ -142,8 +142,11 @@ async def deliver(message_id: str) -> bool:
             "(failed write returned %d)",
             record.message_id,
             record.attempts,
-            outcome,
+            outcome.code,
         )
+        channel_name = door_channel(record.door)
+        if channel_name is not None and notice_due(outcome, refused=False):
+            await notify_refusal(store, record, tai42_app.channels.get(channel_name))
         return True
     if conversation_door_kind(record.door) == "channel":
         return await _deliver_channel(store, record, token)

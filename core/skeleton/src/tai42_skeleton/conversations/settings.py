@@ -230,7 +230,8 @@ class ConversationsSettings(TaiBaseSettings):
         default=3600,
         gt=0,
         description=(
-            "Seconds an answer sent without confirmation waits for a delivery receipt before it is counted delivered."
+            "Seconds an answer sent without confirmation waits for the delivery receipts of its messages before it is "
+            "counted delivered."
         ),
     )
 
