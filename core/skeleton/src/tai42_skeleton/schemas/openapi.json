@@ -38085,7 +38085,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Bind (or replace) a topic's webhook verifier.\n\nThe verifier name is resolved against the registry here — an unknown name is\nrejected at BIND time (400), never left to fail at delivery.",
+        "description": "Bind (or replace) a topic's webhook verifier.\n\nThe verifier name is resolved against the registry here — an unknown name is\nrejected at BIND time (400), never left to fail at delivery. A ``config`` the store\ncannot hold and read back is a 400 too, and the topic keeps the binding it had.",
         "operationId": "put_api_hooks_topics_topic_verifier",
         "parameters": [
           {
