@@ -4,6 +4,7 @@ short-circuit. Plus the _build_middleware unsupported-method guard.
 """
 
 import logging
+from typing import Any
 
 import pytest
 from langchain_core.messages import (
@@ -221,7 +222,7 @@ def _tool_turn(name: str, result: str) -> list[AnyMessage]:
     return [AIMessage("", id=f"{name}-call", tool_calls=[call]), ToolMessage(result, id=name, tool_call_id=name)]
 
 
-def _kept_by_first(messages: list[AnyMessage], budget: int, **options: object) -> list[str | None]:
+def _kept_by_first(messages: list[AnyMessage], budget: int, **options: Any) -> list[str | None]:
     middleware = TrimmingMiddleware(strategy="first", max_tokens=budget, **options)
     update = middleware.before_model({"messages": messages}, _RUNTIME)
     return [m.id for m in (messages if update is None else update["messages"][1:])]
