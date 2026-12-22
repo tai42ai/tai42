@@ -284,6 +284,7 @@ async def test_a_stranded_ask_never_claims_a_count_of_attempts(lua_env, interact
         ask = record.view()["ask"]
         assert isinstance(ask, dict)
         assert (ask["attempts"], ask["timed_out_attempts"]) == (None, None)
+        assert record.view()["attempts"] is None
 
 
 async def test_an_ask_whose_every_attempt_raises_ends_one_failed_record(lua_env, interactions):

@@ -427,6 +427,8 @@ class ConversationRecord(BaseModel):
     ask: AskSend | None = None
     # The participant's reply to that ask over the channel; only on an ask send.
     ask_reply: AskReply | None = None
+    # The delivery machine's attempts on this record. A send record is sent by its own sender, never by that
+    # machine, so the field counts nothing there and no read serves it; an ask's attempts are in ``ask``.
     attempts: int = 0
     # The receipt each sent message took, by provider id: its first report stands. The record's
     # outcome is the verdict of them all. Written ONLY by the delivery-state scripts (never by
@@ -694,9 +696,13 @@ class ConversationRecord(BaseModel):
         """The record as a read door returns it to the route's owner, whose key the turn ran as.
 
         Includes ``error``, the turn's raw internal detail, so it is only for a
-        caller with authority over the route's key.
+        caller with authority over the route's key. A send record's ``attempts`` is
+        ``None``: no count is taken of them outside an ask's own.
         """
-        return self.model_dump(mode="json")
+        served = self.model_dump(mode="json")
+        if self.origin == "send":
+            served["attempts"] = None
+        return served
 
     def caller_view(self) -> dict[str, object]:
         """The record as the CALLER-scoped read door returns it.

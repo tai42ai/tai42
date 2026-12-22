@@ -5754,7 +5754,7 @@
         "type": "object"
       },
       "ConversationRecordView": {
-        "description": "A conversation answer record as a read door serves it.\n\nThe route's owner reads every\nfield; every other reader reads the caller_view subset, which withholds the route-key's\ninternal detail — ``door``, ``our_identity``, ``provider_message_id``, ``callback_url``,\n``error``, ``attempts``, the per-part ``sends`` and all of ``ask`` but ``sensitive`` and of\n``ask_reply`` but ``answer`` are present only for the route's owner.",
+        "description": "A conversation answer record as a read door serves it.\n\nThe route's owner reads every field; a send record's ``attempts`` is ``null``, since the only\ncount taken of one is its ask's, in ``ask``. Every other reader reads the caller_view subset,\nwhich withholds the route-key's internal detail — ``door``, ``our_identity``,\n``provider_message_id``, ``callback_url``,\n``error``, ``attempts``, the per-part ``sends`` and all of ``ask`` but ``sensitive`` and of\n``ask_reply`` but ``answer`` are present only for the route's owner.",
         "properties": {
           "answer": {
             "anyOf": [

@@ -79,9 +79,10 @@ class ConversationRouteCreateResult(BaseModel):
 class ConversationRecordView(ConversationRecord):
     """A conversation answer record as a read door serves it.
 
-    The route's owner reads every
-    field; every other reader reads the caller_view subset, which withholds the route-key's
-    internal detail — ``door``, ``our_identity``, ``provider_message_id``, ``callback_url``,
+    The route's owner reads every field; a send record's ``attempts`` is ``null``, since the only
+    count taken of one is its ask's, in ``ask``. Every other reader reads the caller_view subset,
+    which withholds the route-key's internal detail — ``door``, ``our_identity``,
+    ``provider_message_id``, ``callback_url``,
     ``error``, ``attempts``, the per-part ``sends`` and all of ``ask`` but ``sensitive`` and of
     ``ask_reply`` but ``answer`` are present only for the route's owner.
     """
