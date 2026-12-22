@@ -134,8 +134,8 @@ class ApiKeyIdentityProvider(IdentityProvider):
 
     Implemented only by providers that mint API keys (an OIDC/SAML provider does
     not mint and implements the plain :class:`IdentityProvider`). The api-key
-    identity record — key hash -> ``{user_id, description}`` plus the reverse
-    user -> hash lookup — is OWNED by the provider's storage. Every method here
+    identity record — key hash -> ``{user_id, owner_user_id, description}`` plus the
+    reverse user -> hash lookup — is OWNED by the provider's storage. Every method here
     works on the provider's OWN storage; none touches the skeleton's stores.
     """
 

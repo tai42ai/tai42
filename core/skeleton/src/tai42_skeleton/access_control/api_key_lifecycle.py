@@ -62,7 +62,7 @@ class _Unset(Enum):
     """Sentinel marking an ``edit_user_payload`` argument the caller did not supply.
 
     A partial edit leaves such a field at its stored value; only fields given an explicit value
-    (including ``None``/``{}``/``""``) are overwritten, so editing one field never silently
+    (including a ``None`` that clears it) are overwritten, so editing one field never silently
     clears another.
     """
 
@@ -250,8 +250,9 @@ async def edit_user_payload(
     """Partially update an existing key's policy in place (never rotates the key).
 
     Only the arguments the caller actually supplies are written; an argument left at its ``_UNSET``
-    default preserves the stored value, so editing one field never clears another. A field supplied
-    as ``None``/``{}``/``""`` is written verbatim (an explicit clear).
+    default preserves the stored value, so editing one field never clears another. A supplied field
+    replaces the stored value: ``None`` clears ``policy_data`` or ``condition``, and ``{}`` clears
+    ``policy_data``; the server-owned claims in ``policy_data`` are always kept.
 
     The ``_UNSET`` partial-edit semantics are resolved at this boundary, so the store never sees ``_UNSET``.
 

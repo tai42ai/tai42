@@ -2264,7 +2264,7 @@
         "type": "object"
       },
       "ApiKeyEdit": {
-        "description": "A partial api-key edit — only the fields present are overwritten.\n\nA ``null``/``{}``/``\"\"`` value clears an optional gate; a ``description`` is none, and is\nrefused null or empty.",
+        "description": "A partial api-key edit — only the fields present are overwritten.\n\nA null ``policy_data`` or ``condition`` clears that gate, and so does an empty ``policy_data``;\nan empty ``condition`` is refused. An empty ``scopes`` removes every scope. A null ``scopes`` is\nrefused, and so is a null or empty ``description``. An edit that would leave neither a scope nor\na condition is refused.",
         "properties": {
           "condition": {
             "anyOf": [
