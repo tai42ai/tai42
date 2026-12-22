@@ -509,7 +509,8 @@ class _RecordMixin(_StatesServiceBase):
         scheduled sweep is the ledger's only prune, so a deployment that never runs it keeps a
         growing ``state_applied_ops`` exactly as it keeps un-pruned records. A misconfigured
         global default is refused loudly before any delete; a failing prune raises. Every state's
-        pending saves are applied first; a record that a save not yet applied writes is kept.
+        pending saves are applied first; a record that a save not yet applied writes is kept, a parked
+        save's is not.
 
         Returns the per-state record removal counts and the held saves it skipped.
         """

@@ -177,7 +177,7 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
 async def delete_state(name: str) -> dict[str, Any]:
     """Delete a state with its records, attachments and aliases.
 
-    Refused while a consumer binds it or a save on it is not applied.
+    Refused while a consumer binds it or a save on it, other than a parked one, is not applied.
     """
     with states_door():
         await states_facet().delete_declaration(name)
@@ -665,8 +665,9 @@ async def state_consumers(name: str) -> list[dict[str, Any]]:
 async def prune_state_retention() -> dict[str, Any]:
     """Delete every record past its state's ``retention_days`` horizon.
 
-    Returns the per-state deleted counts and the saves held by a failed save or by a
-    reply's outcome whose records it kept.
+    A record that a save not yet applied writes is kept; a parked save keeps none. Returns
+    the per-state deleted counts and the saves held by a failed save or by a reply's
+    outcome, except one the asking turn itself holds.
     """
     with states_door():
         return (await states_facet().prune_expired()).model_dump(mode="json")

@@ -102,8 +102,9 @@ class AppStates(Protocol):
         """Delete a state with its records and attachments.
 
         Raises :class:`~tai42_contract.states.DeclarationInUseError` when a consumer still binds it, or
-        when a save on it is not applied yet. The state's pending saves are applied first; a failed one
-        raises :class:`~tai42_contract.states.StatePendingSaveFailedError`, and one still not applied
+        when a save on it, other than a parked one, is not applied yet. The state's pending saves are
+        applied first; a failed one raises
+        :class:`~tai42_contract.states.StatePendingSaveFailedError`, and one still not applied
         when the wait runs out raises :class:`~tai42_contract.states.StatePendingSaveTimeoutError`.
         """
         ...
@@ -516,8 +517,8 @@ class AppStates(Protocol):
     async def prune_expired(self) -> PruneResult:
         """Delete records past their state's ``retention_days`` and return the per-state deletion counts.
 
-        A subject held by a failed save or by a reply's outcome keeps its record; the held saves are named in
-        ``held``.
+        A record that a save not yet applied writes is kept; a parked save keeps none. ``held`` names the saves
+        held by a failed save or by a reply's outcome, except one the asking turn itself holds.
         """
         ...
 

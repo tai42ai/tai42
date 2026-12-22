@@ -49557,7 +49557,7 @@
     },
     "/api/state-retention/prune": {
       "post": {
-        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nReturns the per-state deleted counts and the saves held by a failed save or by a\nreply's outcome whose records it kept.",
+        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nA record that a save not yet applied writes is kept; a parked save keeps none. Returns\nthe per-state deleted counts and the saves held by a failed save or by a reply's\noutcome, except one the asking turn itself holds.",
         "operationId": "post_api_state_retention_prune",
         "responses": {
           "200": {
@@ -50006,7 +50006,7 @@
     },
     "/api/states/{name}": {
       "delete": {
-        "description": "Delete a state with its records, attachments and aliases.\n\nRefused while a consumer binds it or a save on it is not applied.",
+        "description": "Delete a state with its records, attachments and aliases.\n\nRefused while a consumer binds it or a save on it, other than a parked one, is not applied.",
         "operationId": "delete_api_states_name",
         "parameters": [
           {
