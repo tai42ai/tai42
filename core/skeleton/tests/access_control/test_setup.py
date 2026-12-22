@@ -607,6 +607,33 @@ async def test_setup_naming_one_id_for_owner_and_key_is_refused_with_an_old_iden
     assert pg.policy_body("root") is None
 
 
+@pytest.mark.parametrize("key_user_id", ["ops-key", "owner-key"])
+async def test_setup_naming_a_key_of_the_deployment_s_own_principal_as_owner_is_refused_and_the_key_stands(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    monkeypatch: pytest.MonkeyPatch,
+    key_user_id: str,
+) -> None:
+    async def refuse_a_key(user_id: str, role: str) -> None:
+        raise ValueError(f"user id {user_id!r} is an api key's id")
+
+    monkeypatch.setattr(roles_module, "apply_role", refuse_a_key)
+    pg.add_policy(
+        "ops-key",
+        scopes=["*"],
+        policy_data={KEY_FINGERPRINT_CLAIM: "fp-1", OWNER_USER_ID_CLAIM: DEPLOYMENT_PRINCIPAL},
+    )
+    provider.identities["ops-key"] = "the deployment's own"
+
+    with pytest.raises(ValueError, match="'ops-key' is an api key's id"):
+        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="ops-key", key_user_id=key_user_id)
+    assert pg.policy_body("ops-key")["policy_data"][KEY_FINGERPRINT_CLAIM] == "fp-1"
+    assert provider.identities == {"ops-key": "the deployment's own"}
+    assert pg.principal("ops-key") is None
+
+
 async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and_leaves_no_owner(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,

@@ -2,8 +2,8 @@
 
 All SQL lives here; service and route code never write SQL. Unique violations are
 split by constraint name so an email conflict and a ``user_id`` collision take
-different paths. Expired/consumed rows are swept opportunistically on the write
-that would create new ones; the sweep has no private error handling, so a sweep
+different paths. Expired sessions and consumed invites are swept opportunistically on
+the write that would create new ones; the sweep has no private error handling, so a sweep
 failure propagates with the enclosing operation.
 """
 
@@ -263,7 +263,8 @@ class InvitesStore:
     async def create(self, token_hash: str, user_id: str, expires_at: Any) -> None:
         """Mint an invite, replacing any prior one for the user (one live invite per user).
 
-        Sweeps consumed/expired rows in the same transaction.
+        Sweeps consumed rows in the same transaction; an expired one stays, listed until it is
+        replaced or cancelled.
         """
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
@@ -272,7 +273,7 @@ class InvitesStore:
             conn.cursor() as cur,
         ):
             await cur.execute("DELETE FROM accounts_invites WHERE user_id = %s", (user_id,))
-            await cur.execute("DELETE FROM accounts_invites WHERE consumed_at IS NOT NULL OR expires_at <= now()")
+            await cur.execute("DELETE FROM accounts_invites WHERE consumed_at IS NOT NULL")
             await cur.execute(
                 "INSERT INTO accounts_invites (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
                 (token_hash, user_id, expires_at),

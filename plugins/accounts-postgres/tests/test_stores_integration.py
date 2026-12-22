@@ -182,6 +182,22 @@ async def test_invite_create_replaces_prior_for_user(accounts_db: PostgresConnec
     assert await invites.consume("inv-new", _now()) == uid
 
 
+async def test_an_expired_invite_stays_listed_when_another_person_is_invited(
+    accounts_db: PostgresConnectionSettings,
+) -> None:
+    users = UsersStore(accounts_db)
+    invites = InvitesStore(accounts_db)
+    expired = await _make_user(users, "alice@a-42.example")
+    await invites.create("inv-expired", expired, _past())
+    consumed = await _make_user(users, "bob@a-42.example")
+    await invites.create("inv-consumed", consumed, _future())
+    assert await invites.consume("inv-consumed", _now()) == consumed
+
+    await invites.create("inv-other", await _make_user(users, "carol@a-42.example"), _future())
+
+    assert "alice@a-42.example" in [row["email"] for row in await invites.list_open()]
+
+
 async def test_list_open_joins_the_invited_person_and_skips_consumed(
     accounts_db: PostgresConnectionSettings,
 ) -> None:

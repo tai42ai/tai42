@@ -24,6 +24,7 @@ from tai42_contract.accounts.models import LoginAttachment, LoginCredential
 from tai42_contract.setup import SetupRequest, SetupResult
 
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, roles
+from tai42_skeleton.access_control.management import is_minted_policy
 from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.setup_gate import (
@@ -81,12 +82,15 @@ async def _compensate(owner_user_id: str, key_user_id: str) -> None:
 
     Deletes the owner's policy row and principal row first, so a fault of a later step never leaves a
     deployment that reads as initialized, then clears the first key (:func:`_clear_first_key`): one a
-    fault leaves here is cleared by the next setup naming it. A teardown fault is logged loudly (the
-    original failure is re-raised by the caller); it never masks the initializing error.
+    fault leaves here is cleared by the next setup naming it. A policy that is an api key's is not the
+    owner's and stands. A teardown fault is logged loudly (the original failure is re-raised by the
+    caller); it never masks the initializing error.
     """
     store = access_control_store()
     try:
-        await store.delete_policy(owner_user_id)
+        body = await store.get_policy_body(owner_user_id)
+        if body is not None and not is_minted_policy(body):
+            await store.delete_policy(owner_user_id)
         await store.delete_principal(owner_user_id)
         await _clear_first_key(key_user_id)
         await policy_version.bump_policy_version()

@@ -168,7 +168,7 @@ async def test_invites_create_replaces_and_sweeps(monkeypatch):
     await InvitesStore(_settings()).create("th", "usr-1", future())
     sqls = [sql for sql, _ in pg.executed]
     assert any("DELETE FROM accounts_invites WHERE user_id" in s for s in sqls)
-    assert any("consumed_at IS NOT NULL OR expires_at" in s for s in sqls)
+    assert any(s.endswith("DELETE FROM accounts_invites WHERE consumed_at IS NOT NULL") for s in sqls)
     assert any("INSERT INTO accounts_invites" in s for s in sqls)
 
 

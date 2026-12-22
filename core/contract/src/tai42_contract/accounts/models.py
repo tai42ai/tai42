@@ -286,8 +286,7 @@ class InviteEntry(BaseModel):
     will hold (only the name — the role's definition is read from the role listing; ``None``
     — the policy is not written from a role template). ``created_at`` and
     ``expires_at`` are timezone-aware (UTC). ``actions`` are the provider's OWN
-    member-action ids applicable to this row. An invitation holds no principal yet, so it
-    carries no ``principal_ids``.
+    member-action ids applicable to this row.
     """
 
     model_config = ConfigDict(extra="forbid")
