@@ -15,7 +15,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json
 
 from tai42_skeleton.states.store.base import _StoreBase
 from tai42_skeleton.states.store.person_gate import PersonAdmission, lock_person_gates_shared
@@ -123,9 +123,9 @@ class _OutboxStore(_StoreBase):
                     run_id,
                     trace_id,
                     parent_span_id,
-                    Jsonb([item.model_dump(mode="json") for item in records]),
-                    Jsonb([item.model_dump(mode="json") for item in subjects]),
-                    Jsonb([call.model_dump(mode="json") for call in calls]),
+                    Json([item.model_dump(mode="json") for item in records]),
+                    Json([item.model_dump(mode="json") for item in subjects]),
+                    Json([call.model_dump(mode="json") for call in calls]),
                     turn_id,
                 ),
             )
@@ -162,7 +162,7 @@ class _OutboxStore(_StoreBase):
             await cur.execute(
                 "INSERT INTO state_outbox (status, turn_id, record_keys, subject_keys, targets, states, run_id, "
                 "trace_id, parent_span_id, records, subjects, calls) "
-                "VALUES ('awaiting_outcome', %s, %s, %s, %s, %s, %s, %s, %s, %s, '[]'::jsonb, %s) RETURNING id",
+                "VALUES ('awaiting_outcome', %s, %s, %s, %s, %s, %s, %s, %s, %s, '[]', %s) RETURNING id",
                 (
                     turn_id,
                     list(record_keys),
@@ -172,8 +172,8 @@ class _OutboxStore(_StoreBase):
                     run_id,
                     trace_id,
                     parent_span_id,
-                    Jsonb([item.model_dump(mode="json") for item in records]),
-                    Jsonb([call.model_dump(mode="json") for call in calls]),
+                    Json([item.model_dump(mode="json") for item in records]),
+                    Json([call.model_dump(mode="json") for call in calls]),
                 ),
             )
             row = await cur.fetchone()
@@ -212,8 +212,8 @@ class _OutboxStore(_StoreBase):
                 f"landed_status = %s, records = %s, calls = %s WHERE id = %s AND {_HELD}",
                 (
                     landed_status,
-                    Jsonb([item.model_dump(mode="json") for item in records]),
-                    Jsonb([call.model_dump(mode="json") for call in calls]),
+                    Json([item.model_dump(mode="json") for item in records]),
+                    Json([call.model_dump(mode="json") for call in calls]),
                     row_id,
                 ),
             )

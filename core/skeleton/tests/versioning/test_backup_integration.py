@@ -2,10 +2,10 @@
 version history across TWO kinds (one with a rollback-independent append log, one
 soft-deleted so its history survives as a ghost), export the two tables, wipe, then import
 and assert the store reads every row back — the two-table ``document_id`` foreign key, the
-opaque JSONB bodies, the tag arrays, and the ``is_active`` soft-delete flag all intact.
+opaque JSON bodies, the tag arrays, and the ``is_active`` soft-delete flag all intact.
 
 The SQL round-trip is pinned without a live store in ``test_backup.py``; only a real
-database exercises the FK link, jsonb, and the ``ON CONFLICT (id) DO UPDATE`` upserts. It is
+database exercises the FK link, the json bodies, and the ``ON CONFLICT (id) DO UPDATE`` upserts. It is
 Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
 Postgres. Selected without them, it fails."""
 
@@ -27,13 +27,14 @@ from tai42_skeleton.versioning.backup import export_versioned_documents, import_
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
+from .._written_order import DOCUMENT, FORM, written
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str, str]]:
-    require_real_pg("the two-table FK + jsonb")
+    require_real_pg("the two-table FK + json")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
     # seeding needs the REAL durable store, so restore the genuine pooled seam.
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
@@ -97,6 +98,28 @@ async def test_backup_round_trip_preserves_history_and_soft_delete(
     again = await import_versioned_documents(payload)
     assert again.created == 0
     assert again.details["skipped_existing"] == 2
+
+
+async def test_a_body_reads_back_as_written_from_the_store_and_through_the_backup(
+    real_store: tuple[PostgresVersionedStore, str, str],
+) -> None:
+    store, kind1, kind2 = real_store
+    await store.create(kind1, "a", DOCUMENT)
+    await store.save_version(kind1, "a", FORM)
+
+    async def bodies() -> dict[int, str]:
+        return {v.version: written(v.body) for v in await store.list_versions(kind1, "a")}
+
+    as_written = {1: written(DOCUMENT), 2: written(FORM)}
+    assert await bodies() == as_written
+    _version, active = await store.get_active_version_and_body(kind1, "a")
+    assert written(active) == written(FORM)
+
+    payload = _scope(await export_versioned_documents(), kind1, kind2)
+    assert {v["version"]: written(v["body"]) for v in payload["versions"]} == as_written
+    await _wipe(kind1, kind2)
+    await import_versioned_documents(payload)
+    assert await bodies() == as_written
 
 
 async def _row_is_active(kind: str, name: str) -> bool:

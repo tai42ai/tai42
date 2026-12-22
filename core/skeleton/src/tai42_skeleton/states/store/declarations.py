@@ -12,7 +12,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
@@ -161,8 +161,8 @@ class _DeclarationStore(_StoreBase):
                 (
                     name,
                     description,
-                    Jsonb(schema),
-                    Jsonb(effective),
+                    Json(schema),
+                    Json(effective),
                     Jsonb(list(subject_kinds)),
                     default_subject_kind,
                     retention_days,
@@ -199,8 +199,8 @@ class _DeclarationStore(_StoreBase):
                 (
                     name,
                     description,
-                    Jsonb(schema),
-                    Jsonb(effective_schema),
+                    Json(schema),
+                    Json(effective_schema),
                     Jsonb(list(subject_kinds)),
                     default_subject_kind,
                     retention_days,
@@ -279,7 +279,7 @@ class _DeclarationStore(_StoreBase):
             count_row = await cur.fetchone()
             records = 0 if count_row is None else int(count_row["n"])
             await cur.execute(
-                "SELECT key, count(*) AS n FROM state_records, jsonb_object_keys(data) AS key "
+                "SELECT key, count(*) AS n FROM state_records, json_object_keys(data) AS key "
                 "WHERE state = %s GROUP BY key",
                 (state,),
             )

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import mcp.types
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_configured, component_store_settings
@@ -74,7 +74,7 @@ async def keep_listing(title: str, connector_id: str, tools: Sequence[mcp.types.
             "INSERT INTO managed_entry_listings (title, connector_id, tools, listed_at) VALUES (%s, %s, %s, %s) "
             "ON CONFLICT (title) DO UPDATE SET connector_id = EXCLUDED.connector_id, tools = EXCLUDED.tools, "
             "listed_at = EXCLUDED.listed_at",
-            (title, connector_id, Jsonb(body), listed_at),
+            (title, connector_id, Json(body), listed_at),
         )
     return KeptListing(title=title, connector_id=connector_id, tools=list(tools), listed_at=listed_at)
 

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from tai42_contract.states.models import CompletedOrigin
 from tai42_kit.clients.impl.postgres import read_connection
 
@@ -64,7 +64,7 @@ class _MigrationStore(_StoreBase):
                 "UPDATE state_records SET data = %s, updated_at = clock_timestamp() "
                 "WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s "
                 "RETURNING extract(epoch FROM updated_at)::float8 AS seq",
-                (Jsonb(data), state, *subject),
+                (Json(data), state, *subject),
             )
             written = await cur.fetchone()
             if written is None:

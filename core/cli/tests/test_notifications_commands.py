@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
+from typing import Any, get_args
 
 import httpx
 import pytest
+from tai42_contract.interactions.models import FormData, FormPage, check_form_data, check_form_pages
+
+from tai42_cli.commands.notifications import notify
 
 from .remote_harness import data_response, error_response, run_cli
 
@@ -710,3 +716,16 @@ def test_notifications_notify_invalid_header_shape_raises_before_request(monkeyp
     )
     assert result.exit_code != 0
     assert "header" in result.output.lower()
+
+
+def _help_example(option: str) -> Any:
+    """The JSON the help of ``notify``'s ``option`` gives as its example."""
+    declared = get_args(inspect.signature(notify, eval_str=True).parameters[option].annotation)[1]
+    [example] = re.findall(r"'([\[{].*[\]}])'", declared.help)
+    return json.loads(example)
+
+
+def test_the_form_options_help_examples_are_accepted_together() -> None:
+    schema = _help_example("schema")
+    check_form_data(schema, FormData.model_validate(_help_example("data")))
+    check_form_pages(schema, [FormPage.model_validate(page) for page in _help_example("pages")])

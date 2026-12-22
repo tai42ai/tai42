@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from psycopg import AsyncConnection
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json
 from tai42_contract.states.pending import HeldPendingSave
 
 from .base import _StoreBase
@@ -89,7 +89,7 @@ class _SchemaChangeStore(_StoreBase):
             await cur.execute(
                 "UPDATE state_declarations SET effective_schema = %s, updated_at = now(), "
                 "version = nextval('state_catalog_versions') WHERE name = %s RETURNING version",
-                (Jsonb(effective_schema), name),
+                (Json(effective_schema), name),
             )
             version = int((await cur.fetchone())["version"])
             migrated: int | None = None

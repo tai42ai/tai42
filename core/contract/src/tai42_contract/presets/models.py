@@ -1,4 +1,4 @@
-"""The preset body model — the typed JSONB ``body`` a preset stores under ``kind="preset"``.
+"""The preset body model — the typed JSON ``body`` a preset stores under ``kind="preset"``.
 
 The store is the generic versioned-document store. This is the SHAPE only. The concrete view that validates
 and reshapes it (and applies the carry-forward sentinel documented on

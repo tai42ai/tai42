@@ -21,12 +21,13 @@ CREATE SEQUENCE IF NOT EXISTS state_catalog_versions AS BIGINT;
 -- resolves to, and an optional per-state `retention_days` (INT4; NULL keeps records
 -- forever unless the global default is set). `version` is drawn from
 -- `state_catalog_versions` on every write to the row (an attachment write or an attached
--- template's replace included).
+-- template's replace included). Both schemas are JSON: they read back with their members in the
+-- order they were written.
 CREATE TABLE IF NOT EXISTS state_declarations (
     name                 TEXT PRIMARY KEY,
     description          TEXT        NOT NULL DEFAULT '',
-    schema               JSONB       NOT NULL DEFAULT '{}'::jsonb,
-    effective_schema     JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    schema               JSON        NOT NULL DEFAULT '{}',
+    effective_schema     JSON        NOT NULL DEFAULT '{}',
     subject_kinds        JSONB       NOT NULL DEFAULT '[]'::jsonb,
     default_subject_kind TEXT        NOT NULL DEFAULT '',
     retention_days       INTEGER,
@@ -38,10 +39,11 @@ CREATE TABLE IF NOT EXISTS state_declarations (
 -- attach-time declarations + trace switch). `shipped_hash` is the seed applier's
 -- canonical-body hash on a shipped default (NULL for an operator upload); it is the
 -- only field that tells an unedited shipped template from an operator-owned one.
--- `version` is drawn from `state_catalog_versions` on every write to the row.
+-- `version` is drawn from `state_catalog_versions` on every write to the row. `body` is JSON: it
+-- reads back with its members in the order they were written.
 CREATE TABLE IF NOT EXISTS state_templates (
     name         TEXT PRIMARY KEY,
-    body         JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    body         JSON        NOT NULL DEFAULT '{}',
     shipped_hash TEXT,
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     version      BIGINT      NOT NULL DEFAULT nextval('state_catalog_versions')
@@ -49,13 +51,14 @@ CREATE TABLE IF NOT EXISTS state_templates (
 
 -- One attachment of a template on a state at `path`, carrying the resolved `parameters`
 -- and the attach-time `declarations` values. The effective schema on the state is
--- recomposed from every attachment in the same transaction as an attach write.
+-- recomposed from every attachment in the same transaction as an attach write. `parameters` and
+-- `declarations` are JSON: they read back with their members in the order they were written.
 CREATE TABLE IF NOT EXISTS state_attachments (
     state        TEXT        NOT NULL,
     template     TEXT        NOT NULL,
     path         JSONB       NOT NULL DEFAULT '[]'::jsonb,
-    parameters   JSONB       NOT NULL DEFAULT '{}'::jsonb,
-    declarations JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    parameters   JSON        NOT NULL DEFAULT '{}',
+    declarations JSON        NOT NULL DEFAULT '{}',
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (state, template)
 );
@@ -65,18 +68,18 @@ CREATE INDEX IF NOT EXISTS state_attachments_template_idx ON state_attachments (
 -- state's effective schema on every write, plus its `updated_at` (the write's
 -- commit-ordered clock, returned as `seq` — the channel ordering key). The subject
 -- is the four columns; equality (and identity across every store method) is all
--- four under `state`.
+-- four under `state`. `data` is JSON: it reads back with its members in the order they were written.
 CREATE TABLE IF NOT EXISTS state_records (
     state        TEXT             NOT NULL,
     target_kind  TEXT             NOT NULL,
     target_name  TEXT             NOT NULL,
     subject_kind TEXT             NOT NULL,
     subject_key  TEXT             NOT NULL,
-    data         JSONB            NOT NULL DEFAULT '{}'::jsonb,
+    data         JSON             NOT NULL DEFAULT '{}',
     updated_at   TIMESTAMPTZ      NOT NULL DEFAULT now(),
     PRIMARY KEY (state, target_kind, target_name, subject_kind, subject_key)
 );
-CREATE INDEX IF NOT EXISTS state_records_data_gin ON state_records USING gin (data jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS state_records_data_gin ON state_records USING gin ((data::jsonb) jsonb_path_ops);
 -- The subject across every state: the PK is led by `state`, so a cross-state delete of one
 -- subject (the conversation reset that forgets a thread's or person's declared-state records
 -- wherever a declaration keeps them) omits `state` and cannot use the PK. This index serves it.
@@ -151,6 +154,8 @@ CREATE INDEX IF NOT EXISTS state_writes_subject_idx
 -- the status is handed into each write's input and each call's arguments, and the row turns 'pending' (or 'calls'
 -- when it holds no write). A 'parked' row holds what a turn that parked held: it is ordered and waited on by
 -- nothing until the resumed turn's commit, or its reply's send, re-arms it as an 'awaiting_outcome' row.
+-- `records`, `subjects` and `calls` are JSON: they read back with their members in the order they were written.
+-- Their checks refuse at the save what a JSONB value cannot hold (a NUL character).
 CREATE TABLE IF NOT EXISTS state_outbox (
     id                 BIGSERIAL   PRIMARY KEY,
     status             TEXT        NOT NULL,             -- 'awaiting_outcome' | 'parked' | 'pending' | 'calls' | 'running' | 'failed'
@@ -161,9 +166,12 @@ CREATE TABLE IF NOT EXISTS state_outbox (
     run_id             TEXT,
     trace_id           TEXT,                             -- the run's monitoring trace, when one was active
     parent_span_id     TEXT,                             -- the span live when the save was staged
-    records            JSONB       NOT NULL,             -- the staged writes in authored order
-    subjects           JSONB       NOT NULL,             -- per subject: base seq, declaration version, projection
-    calls              JSONB       NOT NULL,             -- the deferred calls in authored order
+    -- the staged writes in authored order
+    records            JSON        NOT NULL CHECK ((records::jsonb) IS NOT NULL),
+    -- per subject: base seq, declaration version, projection
+    subjects           JSON        NOT NULL CHECK ((subjects::jsonb) IS NOT NULL),
+    -- the deferred calls in authored order
+    calls              JSON        NOT NULL CHECK ((calls::jsonb) IS NOT NULL),
     calls_done         INTEGER     NOT NULL DEFAULT 0,
     attempts           INTEGER     NOT NULL DEFAULT 0,
     next_attempt_at    TIMESTAMPTZ,

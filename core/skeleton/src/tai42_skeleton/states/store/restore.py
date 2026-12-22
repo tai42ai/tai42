@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, LiteralString
 
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import PERSON_KIND, CompletedOrigin, StateSubject
 from tai42_kit.states.record_validation import validate_document
@@ -88,7 +88,7 @@ class _RestoreStore(_StoreBase):
                 data = row["data"]
                 tk, tn = row["target_kind"], row["target_name"]
                 kind, key = row["subject_kind"], row["subject_key"]
-                await cur.execute(statement, (state, tk, tn, kind, key, Jsonb(data)))
+                await cur.execute(statement, (state, tk, tn, kind, key, Json(data)))
                 seq_row = await cur.fetchone()
                 if seq_row is None:
                     skipped += 1

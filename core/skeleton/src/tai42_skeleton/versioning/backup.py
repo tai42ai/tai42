@@ -8,7 +8,8 @@ policies, any future kind).
 The export is a faithful row copy of BOTH ``versioned_documents`` (soft-deleted
 ghosts included, so history survives) and ``versioned_document_versions``. Each
 row's synthetic ``id`` is carried verbatim so the ``document_id`` foreign key
-survives the round-trip; the opaque ``body`` JSONB is never inspected.
+survives the round-trip; the opaque ``body`` JSON is never inspected, and is
+carried as it was written, the order of an object's members included.
 
 Registered ``secret=True`` (default-OFF in the export UI): the opaque bodies are
 secret-bearing — the ``settings_profile`` kind stores env values verbatim,
@@ -50,7 +51,7 @@ async def export_versioned_documents() -> dict[str, Any]:
     """Export every document row and every version row verbatim.
 
     Each keeps its synthetic ``id`` (so the version-to-document link survives) and ``created_at`` is
-    serialized. The ``body`` and ``ownership`` JSONB are carried as-is.
+    serialized. The ``body`` and ``ownership`` are carried as-is.
     """
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,

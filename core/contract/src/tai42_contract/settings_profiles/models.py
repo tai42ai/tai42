@@ -1,4 +1,4 @@
-"""The settings-profile body model — the typed JSONB ``body`` a profile stores under ``kind="settings_profile"``.
+"""The settings-profile body model — the typed JSON ``body`` a profile stores under ``kind="settings_profile"``.
 
 This is stored in the generic versioned-document store. This is the SHAPE only.
 The concrete view that persists and versions it lives in the skeleton,

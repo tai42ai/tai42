@@ -82,7 +82,7 @@ class _RecordQueryStore(_StoreBase):
     ) -> list[dict[str, Any]]:
         """One keyset page of the subjects whose record data CONTAINS ``containment``.
 
-        Served by ``data @> containment`` over the GIN ``jsonb_path_ops`` index, ordered
+        Served by ``data::jsonb @> containment`` over the GIN ``jsonb_path_ops`` index, ordered
         and cursored over the FULL subject identity ``(target_kind, target_name,
         subject_kind, subject_key)``.
         """
@@ -96,7 +96,7 @@ class _RecordQueryStore(_StoreBase):
                 "SELECT target_kind, target_name, subject_kind, subject_key, "
                 "extract(epoch FROM updated_at)::float8 AS updated_at FROM state_records "
                 "WHERE state = %s AND (target_kind, target_name, subject_kind, subject_key) > (%s, %s, %s, %s) "
-                "AND data @> %s::jsonb ORDER BY target_kind, target_name, subject_kind, subject_key LIMIT %s",
+                "AND data::jsonb @> %s::jsonb ORDER BY target_kind, target_name, subject_kind, subject_key LIMIT %s",
                 (state, *after, Jsonb(containment), limit),
             )
             return list(await cur.fetchall())

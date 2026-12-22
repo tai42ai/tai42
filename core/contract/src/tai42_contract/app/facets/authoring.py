@@ -30,7 +30,8 @@ class AppVersioning(Protocol):
     """The generic versioned-document store namespace (``app.versioning``).
 
     This is the platform persistence primitive — append-only versions + an active
-    pointer + rollback over an opaque JSONB body, discriminated by ``kind``. Direct
+    pointer + rollback over an opaque JSON body, read back as it was written,
+    discriminated by ``kind``. Direct
     consumers (e.g. AC policies under ``kind="ac_policy"``) reach it here; presets
     reach it through :class:`AppPresets`, never as a new kind.
     """

@@ -1,8 +1,8 @@
 """Postgres-backed concrete :class:`~tai42_contract.versioning.VersionedStore`.
 
-The generic versioning primitive: append-only version rows over an opaque JSONB
-``body``, an active-version pointer, and rollback, discriminated by ``kind`` and
-identified by ``(kind, name)``. Two tables (``versioned_documents`` +
+The generic versioning primitive: append-only version rows over an opaque JSON
+``body``, read back as it was written, an active-version pointer, and rollback,
+discriminated by ``kind`` and identified by ``(kind, name)``. Two tables (``versioned_documents`` +
 ``versioned_document_versions``, defined in the skeleton init SQL) hold the state;
 Postgres is the sole store — there is no cache layer, because a document's body is
 read only at registration/startup and then held in the consumer's closure, not on
