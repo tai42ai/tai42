@@ -260,11 +260,12 @@ async def mark_wait_delivered(message_id: str) -> bool:
 
 
 async def redrive_pending() -> None:
-    """Resume every non-terminal record on boot so nothing is stranded.
+    """Resume on boot what a stopped process left unfinished.
 
-    Re-deliver a ``pending_delivery`` record through the exactly-once claim, confirm a
-    ``provisional`` one past its grace, and reschedule the fallback confirmation for
-    one still inside it. Only boot can rebuild the in-process grace timers lost with
+    Re-deliver a ``pending_delivery`` record minted more than a delivery lease ago through the
+    exactly-once claim (a younger one is its minting worker's, and a later sweep's where that
+    worker died), confirm a ``provisional`` one past its grace, and reschedule the fallback
+    confirmation for one still inside it. Only boot can rebuild the in-process grace timers lost with
     the previous process, so the rescheduling lives here and not in the periodic sweep.
     A send record left ``sending`` past its settle deadline is settled, never re-sent.
     """
@@ -286,8 +287,9 @@ async def redrive_pending() -> None:
 async def sweep_stalled_deliveries() -> None:
     """One pass over the records a dead worker could have stranded.
 
-    The exactly-once claim is itself the lease-expiry test, so a re-driven
-    ``pending_delivery`` record is only ever a genuinely abandoned one. A ``provisional``
+    A ``pending_delivery`` record is re-driven only once it was minted more than a delivery lease
+    ago: a younger one is its minting worker's to claim and send. The exactly-once claim is itself
+    the lease-expiry test, so one under a live claim is left to its holder. A ``provisional``
     record past its grace is confirmed here because the in-process fallback confirmation
     died with the worker that scheduled it. A send record left ``sending`` past its settle
     deadline is settled, never re-sent.

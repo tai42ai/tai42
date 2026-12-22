@@ -184,7 +184,7 @@ class ConversationsSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Seconds a delivery worker's claim on an answer stays valid without a refresh; after it lapses the answer "
-            "may be taken over."
+            "may be taken over. An unsent answer this old is also sent by the sweep or a restart."
         ),
     )
 

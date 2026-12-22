@@ -26,6 +26,7 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from .conftest import create_record, sent, sent_ids
+from .delivery_harness import pass_delivery_lease
 
 _LEASE = 120.0
 
@@ -564,7 +565,7 @@ async def test_an_answerless_record_still_refuses_a_receipt(store, lua_redis, re
 # -- the scans that drive the re-drive and the sweep --------------------------
 
 
-async def test_the_scans_report_unfinished_work_and_skip_a_corrupt_row(store, lua_redis):
+async def test_the_scans_report_unfinished_work_and_skip_a_corrupt_row(store, lua_redis, monkeypatch):
     await create_record(store, _record("m-pending"))
     await create_record(store, _record("m-intake", status=DeliveryStatus.ACCEPTED), intake_token="worker-1")
     await create_record(store, _record("m-shed", status=DeliveryStatus.SHED))
@@ -577,6 +578,7 @@ async def test_the_scans_report_unfinished_work_and_skip_a_corrupt_row(store, lu
         ConversationsSettings().keyspace.status_index_key(DeliveryStatus.PENDING_DELIVERY.value),
         {"m-corrupt": float("inf")},
     )
+    pass_delivery_lease(monkeypatch)
 
     work = {item.message_id: item for item in await store.pending_work(due_only=False)}
 
@@ -623,7 +625,7 @@ async def test_every_transition_moves_the_record_to_exactly_one_status_index(sto
 
 
 @pytest.mark.parametrize("terminal", ["delivered", "failed"])
-async def test_a_terminal_write_indexes_the_member_to_expire_with_its_row(store, lua_redis, terminal):
+async def test_a_terminal_write_indexes_the_member_to_expire_with_its_row(store, lua_redis, monkeypatch, terminal):
     await create_record(store, _record("m1"))
     now = time.time()
     if terminal == "delivered":
@@ -636,6 +638,7 @@ async def test_a_terminal_write_indexes_the_member_to_expire_with_its_row(store,
     # never outlives what it names.
     score = await lua_redis.zscore(ConversationsSettings().keyspace.status_index_key(terminal), "m1")
     assert score == pytest.approx(now + ConversationsSettings().answer_retention_ttl_seconds)
+    pass_delivery_lease(monkeypatch)
     assert await store.pending_work(due_only=False) == []
 
 

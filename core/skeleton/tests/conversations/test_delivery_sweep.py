@@ -35,6 +35,7 @@ from .delivery_harness import (
     drain_spawned_deliveries,
     leftover_deliveries_cancelled,
     no_grace_timers,
+    pass_delivery_lease,
     stored_record,
 )
 from .fake_record_redis import FakeRecordRedis
@@ -72,6 +73,7 @@ async def test_sweep_redrives_a_record_whose_lease_has_lapsed(monkeypatch, deliv
     await create_record(store, answered_channel_record("m-dead", "the answer"))
     # The dead worker's lease, taken 200s ago under a 120s lease: long lapsed.
     assert await store.claim_delivery("m-dead", time.time() - 200, "dead-worker", 120) == 1
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()
@@ -87,6 +89,7 @@ async def test_sweep_leaves_another_workers_live_lease_alone(monkeypatch, delive
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-live", "the answer"))
     assert await store.claim_delivery("m-live", time.time(), "other-worker", 120) == 1
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()
@@ -94,6 +97,47 @@ async def test_sweep_leaves_another_workers_live_lease_alone(monkeypatch, delive
     assert channel.sends == []
     assert (await stored_record(store, "m-live")).delivery_status is DeliveryStatus.PENDING_DELIVERY
     assert delivery_claim(delivery_redis, "m-live")[0] == "other-worker"
+
+
+async def _reply_minted(store: ConversationRecordStore, message_id: str) -> None:
+    """A record written with its answer, as a session's reply is."""
+    await create_record(store, answered_channel_record(message_id, "the answer"))
+
+
+async def _late_answer_minted(store: ConversationRecordStore, message_id: str) -> None:
+    """The answer of a message whose turn ran past the delivery lease, written now."""
+    answered = answered_channel_record(message_id, "the answer")
+    accepted_at = answered.created_at - store.settings.delivery_claim_lease_seconds - 60
+    intake = {"delivery_status": DeliveryStatus.ACCEPTED, "answer_status": None, "answer": None}
+    accepted = answered.model_copy(update={**intake, "created_at": accepted_at, "updated_at": accepted_at})
+    await create_record(store, accepted, intake_token="turn-worker")
+    assert await store.complete_turn(answered.model_copy(update={"created_at": accepted_at})) == 1
+
+
+@pytest.mark.parametrize("mint", [_reply_minted, _late_answer_minted])
+@pytest.mark.parametrize("recovery", [delivery_module.sweep_stalled_deliveries, delivery_module.redrive_pending])
+async def test_a_record_a_pass_leaves_to_its_minting_worker_is_driven_by_a_sweep_once_the_lease_has_passed(
+    monkeypatch, delivery_redis, store, recovery, mint
+):
+    """Its worker may still be on the way to its claim, so neither pass drives a record this young; where that
+    worker died instead, a later sweep sends the answer."""
+    channel = ScriptedSendChannel()
+    _wire_channel(monkeypatch, channel)
+    await mint(store, "m-minted")
+
+    await recovery()
+    await drain_spawned_deliveries()
+
+    assert channel.sends == []
+    assert delivery_claim(delivery_redis, "m-minted")[0] == ""
+    assert (await stored_record(store, "m-minted")).delivery_status is DeliveryStatus.PENDING_DELIVERY
+
+    pass_delivery_lease(monkeypatch)
+    await delivery_module.sweep_stalled_deliveries()
+    await drain_spawned_deliveries()
+
+    assert channel.sends == ["the answer"]
+    assert (await stored_record(store, "m-minted")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
 async def test_sweep_confirms_a_provisional_record_past_its_grace(monkeypatch, delivery_redis, store):
@@ -130,6 +174,7 @@ async def test_sweep_fails_a_record_that_has_spent_every_attempt(monkeypatch, de
     await create_record(store, answered_channel_record("m-spent", "the answer"))
     for _ in range(ConversationsSettings().delivery_max_attempts):
         await store.bump_attempt("m-spent")
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()

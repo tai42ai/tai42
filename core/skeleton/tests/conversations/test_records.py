@@ -14,6 +14,7 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from .conftest import create_record, sent, sent_ids, store_on_fake_redis
+from .delivery_harness import pass_delivery_lease
 from .fake_record_redis import FakeRecordRedis
 
 pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
@@ -586,6 +587,7 @@ async def test_pending_work_reports_non_terminal_only(monkeypatch):
     await store.mark_provisional("prov", sent("o"), 1, 1000.0, "tok")
     await create_record(store, _record("done"))
     await store.mark_delivered("done", [], 1, time.time(), "tok")
+    pass_delivery_lease(monkeypatch)
 
     work = {w.message_id: w for w in await store.pending_work(due_only=False)}
     assert set(work) == {"pend", "prov"}
@@ -631,6 +633,7 @@ async def test_pending_work_skips_corrupt_rows_and_still_reports_the_rest(monkey
     ):
         await fake.zadd(settings.keyspace.status_index_key(indexed_as), {message_id: score})
 
+    pass_delivery_lease(monkeypatch)
     work = await store.pending_work(due_only=False)
     assert [w.message_id for w in work] == ["good"]
 
@@ -705,6 +708,7 @@ async def test_a_transition_moves_the_record_between_status_indexes(monkeypatch)
     assert await fake.zrange(failed, 0, -1) == ["m1"]
     # A terminal member is scored to expire with the row it names.
     assert fake._zsets[failed]["m1"] <= time.time() + settings.answer_retention_ttl_seconds
+    pass_delivery_lease(monkeypatch)
     assert await store.pending_work(due_only=False) == []
 
 
@@ -726,6 +730,7 @@ async def test_a_member_whose_row_is_gone_is_unindexed(monkeypatch):
     # The row removed from under the index rather than through ``delete_record``.
     fake._hashes.pop(settings.keyspace.record_key("gone"))
 
+    pass_delivery_lease(monkeypatch)
     assert await store.pending_work(due_only=False) == []
     assert await fake.zrange(settings.keyspace.status_index_key(DeliveryStatus.PENDING_DELIVERY.value), 0, -1) == []
 
@@ -737,6 +742,7 @@ async def test_delete_record_unindexes_the_row_it_removes(monkeypatch):
     await create_record(store, record)
 
     assert await store.delete_record(record) is True
+    pass_delivery_lease(monkeypatch)
     assert await store.pending_work(due_only=False) == []
     assert (
         await fake.zrange(
@@ -768,6 +774,7 @@ async def test_pending_work_moves_a_corrupt_row_to_terminal_failed(monkeypatch):
     )
     await fake.zadd(settings.keyspace.status_index_key("pending_delivery"), {"bad-data": float("inf")})
 
+    pass_delivery_lease(monkeypatch)
     work = await store.pending_work(due_only=False)
     assert [w.message_id for w in work] == ["good"]
     # The corrupt row is now terminal ``failed`` and is not re-enumerated by a second pass.

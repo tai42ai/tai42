@@ -59,6 +59,7 @@ from .delivery_harness import (
     forget_record_before,
     leftover_deliveries_cancelled,
     no_grace_timers,
+    pass_delivery_lease,
     stored_record,
 )
 from .fake_record_redis import FakeRecordRedis
@@ -158,6 +159,7 @@ async def test_a_partial_send_resumes_at_the_first_unsent_chunk(monkeypatch, del
 
     # The dead worker's lease lapses, and the sweep's re-drive picks the record up.
     expire_delivery_claim(delivery_redis, "m-part")
+    pass_delivery_lease(monkeypatch)
     resuming = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, resuming)
     await delivery_module.sweep_stalled_deliveries()
@@ -814,6 +816,7 @@ async def test_a_send_in_flight_holds_the_record_against_a_racing_sweep(monkeypa
 
     sweeper = ScriptedSendChannel("sweeper")
     _wire_channel(monkeypatch, sweeper)
+    pass_delivery_lease(monkeypatch)
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()
 
@@ -994,6 +997,23 @@ async def test_a_resumed_send_forgotten_at_its_attempt_is_not_taken_for_unsent(m
 
     assert channel.sends == []
     assert any("m-forgotten is gone" in message and "after 1/2 chunk(s)" in message for message in caplog.messages)
+
+
+async def test_a_record_forgotten_after_its_full_send_is_logged_gone(monkeypatch, store, caplog):
+    channel = ScriptedSendChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-forgotten", "aaaaaaaaaabbbbbbbbbb"))
+    caplog.clear()
+    forget_record_before(monkeypatch, "m-forgotten", "mark_provisional")
+
+    assert await delivery_module.deliver("m-forgotten") is True
+
+    assert len(channel.sends) == 2
+    assert await store.get_record("m-forgotten") is None
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "conversations: record m-forgotten is gone, its thread was forgotten; it was sent in full and its send ledger "
+        "is left to expire"
+    ]
 
 
 async def test_a_transient_ledger_read_error_leaves_the_record_deliverable(monkeypatch, delivery_redis, store):

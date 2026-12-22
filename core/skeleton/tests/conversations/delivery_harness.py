@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
+import types
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,6 +15,7 @@ from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
+from tai42_skeleton.conversations import record_index as record_index_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -164,6 +166,12 @@ def expire_delivery_claim(fake: FakeRecordRedis, message_id: str) -> None:
     key = ConversationsSettings().keyspace.record_key(message_id)
     token = fake._hashes[key]["claim"].split(":", 1)[0]
     fake._hashes[key]["claim"] = f"{token}:{time.time() - 1}"
+
+
+def pass_delivery_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From here the delivery passes list as if one delivery lease had gone by since every record was minted."""
+    ahead = ConversationsSettings().delivery_claim_lease_seconds + 1
+    monkeypatch.setattr(record_index_module, "time", types.SimpleNamespace(time=lambda: time.time() + ahead))
 
 
 def forget_record_before(monkeypatch: pytest.MonkeyPatch, message_id: str, step: str) -> None:

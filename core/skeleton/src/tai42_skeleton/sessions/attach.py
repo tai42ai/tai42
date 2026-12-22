@@ -109,7 +109,7 @@ class _KeyReach:
         return turn in self._turns
 
 
-def _final_key(frame: dict[str, Any]) -> tuple[int, str | None]:
+def _message_key(frame: dict[str, Any]) -> tuple[int, str | None]:
     """What a message's deltas, its ``message.final`` and the end of what emits it share: its turn and open work."""
     return int(frame["turn"]), frame.get("work_id")
 
@@ -125,7 +125,7 @@ def _ended_message(frame: dict[str, Any]) -> tuple[int, str | None] | None:
     """
     event = frame["event"]
     if event in {"message.final", "turn.ended"}:
-        return _final_key(frame)
+        return _message_key(frame)
     if event in {"background.finished", "background.lost"}:
         return int(frame["turn"]), str(frame["data"]["work_id"])
     return None
@@ -184,7 +184,7 @@ class _Attach:
         frame = json.loads(fields["frame"])
         seq = int(fields["seq"])
         if fields.get("delta"):
-            if max(self.ended.get(_final_key(frame), 0), self.session_ended) <= seq:
+            if max(self.ended.get(_message_key(frame), 0), self.session_ended) <= seq:
                 sent = await self.send(frame)
                 if sent is not None:
                     yield sent

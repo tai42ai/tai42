@@ -483,6 +483,55 @@ async def _run_channel_send_loop(
     return "sent"
 
 
+async def _settle_full_send(
+    store: ConversationRecordStore,
+    ledger: ChannelSendLedger,
+    record: ConversationRecord,
+    sends: list[SentMessage],
+    attempts: int,
+    token: str,
+) -> None:
+    """Move a record whose every chunk went out to provisional, with its fallback confirmation.
+
+    The ledger is cleared only where this worker's write settled the record.
+    """
+    from tai42_skeleton.conversations import delivery as _pkg
+
+    outcome = await store.mark_provisional(record.message_id, sends, attempts, time.time(), token)
+    if outcome == 1:
+        await ledger.clear(record.message_id)
+        # Fallback confirmation for a medium whose receipt never arrives.
+        _pkg._spawn(_pkg._confirm_after_grace(record.message_id, store.settings.delivery_grace_seconds))
+        return
+    if outcome == 2:
+        # A receipt parked during the send terminalised the record delivered in the same step; no
+        # grace fallback is needed, the outcome is already recorded.
+        await ledger.clear(record.message_id)
+        logger.info("conversations: record %s delivered via a receipt parked during send", record.message_id)
+        return
+    if outcome == 3:
+        await ledger.clear(record.message_id)
+        logger.error(
+            "conversations: record %s reported FAILED by the channel via a receipt parked during send",
+            record.message_id,
+        )
+        return
+    if outcome == -1:
+        logger.warning(
+            "conversations: record %s is gone, its thread was forgotten; it was sent in full and its send ledger is "
+            "left to expire",
+            record.message_id,
+        )
+        return
+    # The record left this worker's hands; its ledger belongs to whoever holds it now.
+    logger.warning(
+        "conversations: record %s was not moved to provisional after a full send (provisional write returned "
+        "%d); the send ledger is left for the worker that owns it now",
+        record.message_id,
+        outcome,
+    )
+
+
 async def _deliver_channel(store: ConversationRecordStore, record: ConversationRecord, token: str) -> bool:
     """Drive one channel record's send to provisional, resuming from the ledger.
 
@@ -491,7 +540,6 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
     fresh-send admission → send plan → send loop → mark provisional + fallback confirmation.
     """
     from tai42_skeleton.conversations import cache, working_signal
-    from tai42_skeleton.conversations import delivery as _pkg
 
     # The reply is about to send, so the indicator its user sees stops. A loop running in another
     # process is not in this one's registry; its per-tick read of the record ends it instead.
@@ -540,30 +588,5 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
     if ended != "sent":
         return ended != "forgotten"
 
-    outcome = await store.mark_provisional(record.message_id, sends, attempts, time.time(), token)
-    if outcome == 1:
-        await ledger.clear(record.message_id)
-        # Fallback confirmation for a medium whose receipt never arrives.
-        _pkg._spawn(_pkg._confirm_after_grace(record.message_id, settings.delivery_grace_seconds))
-        return True
-    if outcome == 2:
-        # A receipt parked during the send terminalised the record delivered in the same step; no
-        # grace fallback is needed, the outcome is already recorded.
-        await ledger.clear(record.message_id)
-        logger.info("conversations: record %s delivered via a receipt parked during send", record.message_id)
-        return True
-    if outcome == 3:
-        await ledger.clear(record.message_id)
-        logger.error(
-            "conversations: record %s reported FAILED by the channel via a receipt parked during send",
-            record.message_id,
-        )
-        return True
-    # The record left this worker's hands; its ledger belongs to whoever holds it now.
-    logger.warning(
-        "conversations: record %s was not moved to provisional after a full send (provisional write returned "
-        "%d); the send ledger is left for the worker that owns it now",
-        record.message_id,
-        outcome,
-    )
+    await _settle_full_send(store, ledger, record, sends, attempts, token)
     return True

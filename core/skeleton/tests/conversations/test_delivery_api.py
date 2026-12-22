@@ -333,14 +333,40 @@ async def test_an_api_record_forgotten_before_its_failure_for_a_gone_route_answe
     assert await store.get_record("m-forgotten") is None
 
 
-async def test_a_poll_only_api_record_forgotten_before_it_turns_readable_answers_gone(monkeypatch, store):
+async def test_a_poll_only_api_record_forgotten_before_it_turns_readable_answers_gone(monkeypatch, store, caplog):
     await create_record(store, _no_callback_api_record("m-forgotten", "the answer"))
     monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: FakeManager(_no_callback_api_route()))
+    caplog.clear()
     forget_record_before(monkeypatch, "m-forgotten", "mark_delivered")
 
     assert await delivery_module.deliver("m-forgotten") is False
 
     assert await store.get_record("m-forgotten") is None
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "conversations: api record m-forgotten is gone, its thread was forgotten; it is poll-only and its answer was "
+        "not turned readable"
+    ]
+
+
+async def test_an_api_record_forgotten_before_its_delivered_write_is_logged_gone_after_its_callback(
+    monkeypatch, store, caplog
+):
+    await create_record(store, _api_record("m-forgotten", "the answer"))
+
+    async def _ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    requests, _ = _wire_callback(monkeypatch, _ok)
+    caplog.clear()
+    forget_record_before(monkeypatch, "m-forgotten", "mark_delivered")
+
+    assert await delivery_module.deliver("m-forgotten") is True
+
+    assert len(requests) == 1
+    assert await store.get_record("m-forgotten") is None
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "conversations: api record m-forgotten is gone, its thread was forgotten; its callback had succeeded"
+    ]
 
 
 @pytest.mark.parametrize("forgotten_in", ["the-post", "the-backoff"])
