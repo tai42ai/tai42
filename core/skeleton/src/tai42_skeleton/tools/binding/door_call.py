@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
-from tai42_skeleton.tools.tool_errors import is_body_failure
+from tai42_skeleton.tools.tool_errors import is_tool_failure
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -77,7 +77,7 @@ class InProcessCall:
         scope.observe(value)
 
 
-class BodyFailureNote:
+class ToolFailureNote:
     """The tool's own last failure in a door's call, so the door tells it from the seam's errors around it.
 
     It is one its body raised, or one met making its answer.
@@ -103,7 +103,7 @@ class BodyFailureNote:
         try:
             yield
         except Exception as exc:
-            if is_body_failure(exc):
+            if is_tool_failure(exc):
                 self._failure = exc
             raise
 
@@ -112,4 +112,4 @@ class BodyFailureNote:
         return exc is self._failure
 
 
-__all__ = ["BodyFailureNote", "DoorCall", "InProcessCall"]
+__all__ = ["DoorCall", "InProcessCall", "ToolFailureNote"]

@@ -11,11 +11,10 @@ from enum import Enum
 from types import GeneratorType
 from typing import Any
 
-import orjson
 from fastmcp.tools.base import ToolResult, resolve_serialize_by_alias
 from fastmcp.utilities.types import Audio, File, Image
 from mcp.types import ContentBlock, TextContent
-from pydantic_core import PydanticSerializationError, to_jsonable_python
+from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
 from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.secrets import SecretValue
 from tai42_kit.media import MediaBlock
@@ -91,21 +90,21 @@ def _child_path(path: str, key: Any) -> str:
 def find_lone_surrogate(value: Any, path: str = "$") -> str | None:
     """The JSON path of the first ``str`` KEY or leaf holding a lone UTF-16 surrogate, else ``None``.
 
-    Decided by one C encode first: ``orjson`` visits every key, value and item the walk below
-    visits (``SecretValue`` revealed through ``default``) and refuses any string holding a
-    surrogate, so an encode that succeeds proves the walk would answer ``None``. Any refusal (a
-    surrogate, or anything else orjson does not encode: an integer beyond 64 bits, a non-``str``
-    key, deep nesting, an unknown type) runs the walk, whose answer is the result.
+    Decided by one compiled encode first: ``pydantic_core``'s ``to_json`` visits every key, value and
+    item the walk below visits (``SecretValue`` revealed through ``fallback``) and refuses any string
+    holding a surrogate, so an encode that succeeds proves the walk would answer ``None``. Any refusal
+    (a surrogate, a value that holds itself, nesting past its bound, an unknown type) runs the walk,
+    whose answer is the result.
     """
     try:
-        orjson.dumps(value, default=_reveal_for_encode_check)
-    except TypeError:
+        to_json(value, fallback=_reveal_for_encode_check)
+    except PydanticSerializationError:
         return _walk_lone_surrogate(value, path)
     return None
 
 
 def _reveal_for_encode_check(obj: Any) -> Any:
-    """The ``orjson`` ``default`` of :func:`find_lone_surrogate`: reveals a ``SecretValue``, refuses anything else."""
+    """The ``to_json`` ``fallback`` of :func:`find_lone_surrogate`: reveals a ``SecretValue``, refuses anything else."""
     if isinstance(obj, SecretValue):
         return obj.reveal()
     raise TypeError(f"{type(obj).__name__} is not encoded by the surrogate check")
@@ -157,7 +156,7 @@ def tool_result_structured_value(result: ToolResult) -> Any:
     For a non-object return FastMCP WRAPS the structured content as ``{"result": <value>}`` and
     flags the wrap on ``_meta.fastmcp.wrap_result``; the value is then the wrapped one. ``None``
     where ``result`` has no structured content. The value is the ``ToolResult``'s own object, not a
-    copy; ``ToolResult.__init__`` already reduced it with ``to_jsonable_python``, so it is JSON-native.
+    copy: JSON-native as ``ToolResult.__init__`` made it, and a result changed after that is handed as it stands.
     """
     structured = result.structured_content
     meta = result.meta or {}

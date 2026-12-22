@@ -34,11 +34,11 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.client_result import handed_result
 from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
-from tai42_skeleton.tools.binding.door_call import BodyFailureNote
+from tai42_skeleton.tools.binding.door_call import ToolFailureNote
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
-from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
+from tai42_skeleton.tools.tool_errors import refusal_words, tool_failure_words
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ class BoundClientTool:
         return await self._call(arguments)
 
 
-def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
+def _tool_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
     """The model-visible :class:`ClientToolError` for the tool's OWN failure ``exc``, its body's or its answer's.
 
     A driver's FAILED terminal RAISES :class:`RunTerminalFailed` carrying the outcome WHOLE: an
@@ -83,7 +83,7 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
         return ClientToolError(tool_name, failed_outcome_text(exc.outcome))
     if refusal_words(tool_name, exc) is None:
         logger.warning("in-process tool %r failed: %s", tool_name, error_text(exc), exc_info=exc)
-    return ClientToolError(tool_name, body_failure_words(tool_name, exc))
+    return ClientToolError(tool_name, tool_failure_words(tool_name, exc))
 
 
 class _ClientToolCall:
@@ -102,7 +102,7 @@ class _ClientToolCall:
         """Bind the handle's tool, the registration the handle was built over."""
         self._binding = binding
         self._tool_obj = tool_obj
-        self.body_failure = BodyFailureNote()
+        self.tool_failure = ToolFailureNote()
         self.handed: Any = None
 
     async def target(self, resolved: Tool | None) -> Tool:
@@ -120,11 +120,11 @@ class _ClientToolCall:
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once on ``arguments``."""
-        return await self.body_failure.run_body(self._tool_obj.name, tool, self._binding._app.fastmcp, arguments)
+        return await self.tool_failure.run_body(self._tool_obj.name, tool, self._binding._app.fastmcp, arguments)
 
     async def answer(self, tool: Tool, returned: Any) -> Any:
         """The run's value of ``returned``, noting a failure to make it as the tool's own."""
-        return await self.body_failure.make_answer(self._tool_obj.name, tool, returned)
+        return await self.tool_failure.make_answer(self._tool_obj.name, tool, returned)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make what the handle hands of the run, a park signal excepted, and record the run."""
@@ -187,8 +187,8 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
             try:
                 result = await self.run_tool(name, without_unset(arguments), door_call=door_call)
             except Exception as exc:
-                if door_call.body_failure.is_noted(exc):
-                    raise _body_failure_error(name, exc) from exc
+                if door_call.tool_failure.is_noted(exc):
+                    raise _tool_failure_error(name, exc) from exc
                 if isinstance(exc, _SEAM_REFUSALS):
                     raise ClientToolError(name, str(exc)) from exc
                 raise

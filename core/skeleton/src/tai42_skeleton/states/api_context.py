@@ -98,11 +98,11 @@ def live_door_scope(door: str, subject: StateSubject | None, *, attribute: bool)
 
 
 def unencodable_outcome(tool_name: str, outcome: Any) -> ToolResultEncodingError | None:
-    """The refusal for a failed outcome no JSON encoder can render, or ``None`` when it encodes.
+    """The refusal for a failed ``outcome`` holding a lone UTF-16 surrogate, or ``None`` where it holds none.
 
-    A lone UTF-16 surrogate passes ``json.dumps`` but breaks the utf-8 wire encode; the refusal
-    names the tool and the offending JSON path, and the finding is logged at WARNING. Each door
-    raises it through its own error.
+    The contract promises the rest: an outcome is a plain JSON mapping. A surrogate passes
+    ``json.dumps`` but breaks the utf-8 wire encode; the refusal names the tool and the offending
+    JSON path, and the finding is logged at WARNING. Each door raises it through its own error.
     """
     offending_path = find_lone_surrogate(outcome)
     if offending_path is None:

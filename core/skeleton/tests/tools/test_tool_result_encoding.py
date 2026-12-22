@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests.tools._answer_cases import Spelled
 
 from tai42_skeleton.app.instance import app
@@ -245,10 +246,20 @@ def test_the_255th_container_is_refused_whatever_it_holds(innermost: list[int]) 
     assert refused.value.path == "$" + "[0]" * 254
 
 
-# Encoding a member whose value cannot be read can end the interpreter, which no test of this process would report.
+# An encoder given a value it does not survive ends the interpreter, which no test of this process would report.
+def _run_alone(*program: str) -> subprocess.CompletedProcess[str]:
+    """Run the parts of ``program``, in their order, as one program in an interpreter of its own."""
+    return subprocess.run(
+        [sys.executable, "-c", "\n".join(program)],
+        capture_output=True,
+        text=True,
+        timeout=WAIT_TIMEOUT_S,
+        check=False,
+    )
+
+
 _UNREADABLE_MEMBER = """
 from enum import Enum
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
 
 
 class Unreadable(Enum):
@@ -257,7 +268,10 @@ class Unreadable(Enum):
     @property
     def value(self):
         {body}
+"""
 
+_ANSWERING_THE_MEMBER = """
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
 
 try:
     tool_run_value("probe", [Unreadable.P])
@@ -265,13 +279,86 @@ except ToolResultEncodingError as refusal:
     print(refusal.json_path)
 """
 
+_CHECKING_THE_MEMBER = """
+from tai42_skeleton.tools.run_value import find_lone_surrogate
 
-@pytest.mark.parametrize("body", ['raise ValueError("own")', "return self"], ids=["raising", "itself"])
+print(find_lone_surrogate([Unreadable.P]))
+"""
+
+_UNREADABLE_BODIES = pytest.mark.parametrize(
+    "body", ['raise ValueError("own")', "return self"], ids=["raising", "itself"]
+)
+
+
+@_UNREADABLE_BODIES
 def test_a_member_whose_value_cannot_be_read_is_refused_at_its_place(body: str) -> None:
-    done = subprocess.run(
-        [sys.executable, "-c", _UNREADABLE_MEMBER.format(body=body)], capture_output=True, text=True, check=False
-    )
+    done = _run_alone(_UNREADABLE_MEMBER.format(body=body), _ANSWERING_THE_MEMBER)
     assert (done.returncode, done.stdout.strip()) == (0, "$[0]"), done.stderr
+
+
+@_UNREADABLE_BODIES
+def test_the_surrogate_check_survives_a_member_whose_value_cannot_be_read(body: str) -> None:
+    done = _run_alone(_UNREADABLE_MEMBER.format(body=body), _CHECKING_THE_MEMBER)
+    assert (done.returncode, done.stdout.strip()) == (0, "None"), done.stderr
+
+
+# How far an encoder's buffer is filled when the lists begin decides whether their closing overruns it.
+_LISTS_BEHIND_ZEROS = """
+def lists_behind(zeros):
+    value = 0
+    for _ in range(200):
+        value = [value]
+    return [0] * zeros + [value]
+"""
+
+_ANSWERING_THE_LISTS = """
+from tai42_skeleton.tools.run_value import tool_run_value
+
+for zeros in range(200, 340):
+    value = lists_behind(zeros)
+    for _ in range(20):
+        assert tool_run_value("probe", value) == value
+print("answered")
+"""
+
+_SERVING_THE_LISTS = """
+import asyncio
+import json
+import os
+
+os.environ["ACCESS_CONTROL_ENABLE"] = "false"
+
+from fastmcp import Client
+from tai42_contract.app import tai42_app
+
+from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
+from tai42_skeleton.manifest import Manifest
+
+
+async def main(app):
+    async with app.app_context(Manifest.model_validate({})):
+        app.tools.tool(force=True, name="probe")(lists_behind)
+        async with Client(app._fast_mcp) as client:
+            for zeros in range(200, 340):
+                answer = await client.call_tool("probe", {"zeros": zeros})
+                assert json.loads(answer.content[0].text) == lists_behind(zeros)
+
+
+app = build_app()
+app._bus = app._build_bus(WorkerKind.serve)
+with tai42_app.bound(app), execution_identity_scope(INTERNAL_PRINCIPAL):
+    asyncio.run(main(app))
+print("answered")
+"""
+
+
+@pytest.mark.parametrize("program", [_ANSWERING_THE_LISTS, _SERVING_THE_LISTS], ids=["reduction", "mcp-client"])
+def test_lists_nested_deep_behind_other_items_are_answered(program: str) -> None:
+    done = _run_alone(_LISTS_BEHIND_ZEROS, program)
+    assert (done.returncode, done.stdout.strip()) == (0, "answered"), done.stderr
 
 
 # -- what the reduction runs ------------------------------------------------

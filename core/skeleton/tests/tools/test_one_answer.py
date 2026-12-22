@@ -20,6 +20,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic_core import to_jsonable_python
+from tai42_contract.doors.errors import MissingDoorContextError
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import ClientToolError
@@ -422,6 +423,7 @@ def test_a_bodys_failure_is_framed_alike_for_a_model_and_a_client(way: str, case
     [
         ("generator_raising_a_value_error", ValueError, "own"),
         ("generator_raising_a_key_error", KeyError, "'own'"),
+        ("generator_raising_a_door_error", MissingDoorContextError, "a write ran under no door context"),
         ("image_with_no_file", FileNotFoundError, f"[Errno 2] No such file or directory: '{NO_FILE}'"),
     ],
 )

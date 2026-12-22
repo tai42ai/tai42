@@ -31,12 +31,12 @@ from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.interactions.park_marker import carries_park_marker
 from tai42_kit.media import holds_media_content
 
-from tai42_skeleton.tools.binding.door_call import BodyFailureNote
+from tai42_skeleton.tools.binding.door_call import ToolFailureNote
 from tai42_skeleton.tools.binding.in_process_run import output_mapped
 from tai42_skeleton.tools.binding.preset_tool import base_tool_of
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
 from tai42_skeleton.tools.run_value import content_form
-from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
+from tai42_skeleton.tools.tool_errors import refusal_words, tool_failure_words
 
 if TYPE_CHECKING:
     from fastmcp.server.middleware import MiddlewareContext
@@ -143,7 +143,7 @@ def _failure_error(name: str, exc: Exception) -> ToolError:
     """The tool error a client reads of the failure ``exc`` of a call of ``name``; one that is no refusal is logged."""
     if refusal_words(name, exc) is None:
         logger.exception("Error calling tool %r", name)
-    return ToolError(body_failure_words(name, exc))
+    return ToolError(tool_failure_words(name, exc))
 
 
 class _McpToolCall:
@@ -157,7 +157,7 @@ class _McpToolCall:
         self._binding = binding
         self._context = context
         self._name: str = context.message.name
-        self.body_failure = BodyFailureNote()
+        self.tool_failure = ToolFailureNote()
         self.result: ToolResult | None = None
 
     async def dispatch(self, arguments: dict[str, Any]) -> None:
@@ -168,7 +168,7 @@ class _McpToolCall:
         try:
             await self._binding.run_tool(self._name, arguments, offload_sync=True, door_call=self)
         except Exception as exc:
-            if not self.body_failure.is_noted(exc) or isinstance(exc, RunTerminalFailed):
+            if not self.tool_failure.is_noted(exc) or isinstance(exc, RunTerminalFailed):
                 raise
             raise _failure_error(self._name, exc) from exc
 
@@ -187,11 +187,11 @@ class _McpToolCall:
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once, under the live request's context."""
-        return await self.body_failure.run_body(self._name, tool, self._binding._app.fastmcp, arguments)
+        return await self.tool_failure.run_body(self._name, tool, self._binding._app.fastmcp, arguments)
 
     async def answer(self, tool: Tool, returned: Any) -> Any:
         """The run's value of ``returned``, noting a failure to make it as the tool's own."""
-        return await self.body_failure.make_answer(self._name, tool, returned)
+        return await self.tool_failure.make_answer(self._name, tool, returned)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make the client's result, refuse one that reads as a park no body signalled, and record the run.

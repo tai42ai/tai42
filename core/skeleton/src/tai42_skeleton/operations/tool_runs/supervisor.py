@@ -326,7 +326,8 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     ``status: failed``, the plain :data:`FAILED_TERMINAL_MESSAGE` under ``error`` and ``outcome`` stored
     whole as JSON. An outcome JSON cannot carry records why under ``error`` and no ``outcome``: one
     holding a lone UTF-16 surrogate the named ``ToolResultEncodingError`` text, one holding a
-    non-finite float the :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` text.
+    non-finite float the :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` text, one
+    holding an object JSON has no form for the encoder's own text.
     """
     fields = {
         "status": _FAILED,
@@ -339,7 +340,7 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
         return fields
     try:
         fields["outcome"] = finite_json(outcome, f"the outcome of tool {tool_name!r}")
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         fields["error"] = error_text(exc)
     else:
         fields["error"] = FAILED_TERMINAL_MESSAGE

@@ -340,6 +340,13 @@ def test_a_schema_checked_return_reaches_an_extension_as_the_json_the_schema_rea
     _over(lambda: None, body, output_schema={})
 
 
+def test_a_mapped_tool_result_reaches_an_extension_as_the_mapped_value() -> None:
+    async def body(_runs: list[int]) -> None:
+        assert await _handed_to_an_extension(_RESULT) == {"mapped": "v"}
+
+    _over(lambda: None, body, output_map="{mapped: .k}")
+
+
 def test_a_return_no_stage_reads_reaches_an_extension_as_it_is() -> None:
     returned = {"k": (item for item in (1, 2))}
 

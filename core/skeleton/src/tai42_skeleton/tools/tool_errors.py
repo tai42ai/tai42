@@ -20,12 +20,12 @@ from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 __all__ = [
     "ToolArgumentsRefusedError",
-    "body_failure_words",
     "framed_failure_words",
-    "is_body_failure",
+    "is_tool_failure",
     "refusal_words",
     "refusals_as_tool_errors",
     "staged_value",
+    "tool_failure_words",
 ]
 
 
@@ -60,8 +60,8 @@ async def staged_value(stage: PresetOutputStage, value: Any) -> Any:
     raise ToolError(words)
 
 
-def is_body_failure(exc: BaseException) -> bool:
-    """Whether ``exc``, raised out of a tool's body, is the body's own failure.
+def is_tool_failure(exc: BaseException) -> bool:
+    """Whether ``exc``, raised out of a tool's body or met making its answer, is the tool's own failure.
 
     An undeclared park a dispatch inside the body refused and the ask park seam's refusal of a caller ask
     are not: each ends the run that met it, never as a failure of the tool.
@@ -70,8 +70,9 @@ def is_body_failure(exc: BaseException) -> bool:
 
 
 def refusal_words(name: str, exc: BaseException) -> str | None:
-    """The words the refusal ``exc`` that ``name``'s body met answers its caller in, or ``None`` where it is none.
+    """The words a refusal answers its caller in, or ``None`` where ``exc`` is none.
 
+    ``exc`` is the failure of the tool ``name``, its body's or one met making its answer.
     A refusal of ``name``'s own arguments or answer, a platform refusal and a tool error answer their own
     words, a tool error whatever its cause. Any other failure is ``None``: the door frames it.
     """
@@ -84,15 +85,19 @@ def refusal_words(name: str, exc: BaseException) -> str | None:
     return None
 
 
-def body_failure_words(name: str, exc: BaseException) -> str:
-    """The words a model or a client reads of the failure ``exc`` of ``name``'s body, a refusal's or the frame."""
+def tool_failure_words(name: str, exc: BaseException) -> str:
+    """The words a model or a client reads of the tool ``name``'s failure ``exc``, a refusal's or the frame.
+
+    The failure is its body's or one met making its answer.
+    """
     words = refusal_words(name, exc)
     return words if words is not None else framed_failure_words(name, exc)
 
 
 def framed_failure_words(name: str, exc: BaseException) -> str:
-    """The words a model or a client reads of the failure ``exc`` of ``name``'s body, one that is no refusal.
+    """The words a model or a client reads of the tool ``name``'s failure ``exc``, one that is no refusal.
 
+    The failure is its body's or one met making its answer.
     ``exc``'s own text is left out where the deployment masks error details.
     """
     framed = f"Error calling tool {name!r}"

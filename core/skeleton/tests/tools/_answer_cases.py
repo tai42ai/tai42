@@ -173,6 +173,7 @@ CASES: dict[str, Callable[[], Any]] = {
     "generators_inside": lambda: {"a": _yielding(b"hi", 2), "b": [_yielding(1, 2)]},
     "generator_raising_a_value_error": lambda: {"a": _yielding(1, ValueError("own"))},
     "generator_raising_a_key_error": lambda: {"a": _yielding(1, KeyError("own"))},
+    "generator_raising_a_door_error": lambda: {"a": _yielding(1, MissingDoorContextError("a write"))},
     "image_with_no_file": lambda: {"img": Image(path=NO_FILE)},
     "image_generator": lambda: (item for item in (IMAGE, "t")),
     "failed": lambda: FAILED,

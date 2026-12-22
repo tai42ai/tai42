@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -262,6 +263,23 @@ async def test_a_failed_terminal_whose_outcome_holds_a_non_finite_float_records_
     data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
     assert data["error"] == "the outcome of tool 'alpha' holds a number JSON cannot carry (nan)"
+    assert "outcome" not in data
+
+
+class _Colour(Enum):
+    """An enum whose member is no JSON value."""
+
+    RED = "red"
+
+
+async def test_a_failed_terminal_whose_outcome_holds_an_object_json_has_no_form_for_records_why_and_no_outcome(wired):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": {"colour": _Colour.RED}})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == "Object of type _Colour is not JSON serializable"
     assert "outcome" not in data
 
 
