@@ -1,7 +1,8 @@
 """A session's reply to an address goes out through the one sender the app sets; none set is an error.
 
 A reply's text is the session's own words and names the session; the turn it answers is named only by a text of a
-route-delivered input's turn; a catalogue line names neither."""
+route-delivered input's turn; a catalogue line names neither. An input's turn answers to the address its ``reply_to``
+names, of a message's or an event's kind."""
 
 from __future__ import annotations
 
@@ -12,9 +13,10 @@ from typing import cast
 import pytest
 
 from tai42_skeleton.sessions import address_reply
-from tai42_skeleton.sessions.actor.address_replies import send_turn_final
+from tai42_skeleton.sessions.actor.address_replies import input_address, send_turn_final
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
 from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply, set_address_reply_sender
+from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.log import LoggedEvent
 
 _REPLY = SessionReply(
@@ -151,3 +153,28 @@ async def test_a_turn_s_final_is_sent_as_the_session_s_own_words(
             turn_message_id=turn_message_id,
         )
     ]
+
+
+def _input_from(inbound_kind: str) -> InputRecord:
+    return InputRecord(
+        input_id="i1",
+        session_id="s1",
+        received_at=datetime.now(UTC),
+        text="hi",
+        attachments=[],
+        door="channel:stub",
+        key=None,
+        reply_to={"route": "line", "address": "+1", "message_id": "e-1", "inbound_kind": inbound_kind},
+        turn=2,
+    )
+
+
+def test_an_input_whose_reply_to_names_an_event_answers_to_an_address_of_the_event_kind() -> None:
+    assert input_address(_input_from("event")) == TurnAddress(
+        route="line", address="+1", inbound_kind="event", message_id="e-1"
+    )
+
+
+def test_an_input_whose_reply_to_names_any_other_kind_is_refused_naming_the_kind() -> None:
+    with pytest.raises(ValueError, match="input i1's reply_to names the inbound kind 'reaction'"):
+        input_address(_input_from("reaction"))
