@@ -48227,7 +48227,7 @@
     },
     "/api/sessions/{session_id}/agent-version": {
       "post": {
-        "description": "Move the session to ``version`` of its template (the active one without one).\n\nRefused while a turn runs or waits or work is open, and once the session has ended.",
+        "description": "Move the session to ``version`` of its template (the active one without one).\n\nRefused while a turn runs or waits or work is open, once the session has ended, and for a version of another kind\nthan the session's.",
         "operationId": "post_api_sessions_session_id_agent_version",
         "parameters": [
           {

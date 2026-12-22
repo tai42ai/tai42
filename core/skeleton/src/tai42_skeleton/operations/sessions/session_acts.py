@@ -233,7 +233,8 @@ async def close_session(session_id: str, force: bool = False) -> dict[str, Any]:
 async def move_session_version(session_id: str, version: int | None = None) -> dict[str, Any]:
     """Move the session to ``version`` of its template (the active one without one).
 
-    Refused while a turn runs or waits or work is open, and once the session has ended.
+    Refused while a turn runs or waits or work is open, once the session has ended, and for a version of another kind
+    than the session's.
     """
     record = await reached_session(session_id)
     refuse_busy(record)
@@ -247,6 +248,10 @@ async def move_session_version(session_id: str, version: int | None = None) -> d
     if version not in known:
         raise NotFoundError(f"agent {record.agent} has no version {version}")
     target = await template_at(record.agent, version)
+    if target.kind != record.kind:
+        raise BadRequestError(
+            f"version {version} of agent {record.agent} is of kind {target.kind}; this session runs kind {record.kind}"
+        )
     await reached_build_sources(target)
     await refuse_beyond_calling_session(target)
     limits = await effective_limits(caller())

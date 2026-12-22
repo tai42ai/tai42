@@ -2,7 +2,8 @@
 
 The open, a fire's open, a record key's open, the fork and the version move each refuse a stored version whose
 environment its kind, the acting person's environment reach or the deployment's images do not allow at that moment: no
-record is written, and a session refused its move keeps its version.
+record is written, and a session refused its move keeps its version. The move also refuses a version of another kind
+than the session's.
 """
 
 from __future__ import annotations
@@ -23,9 +24,12 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import fork_session, move_session_version, open_session
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.operations.sessions.session_open import fire_session_opened, record_key_session_opened
+from tai42_skeleton.sessions.kind_registry import register_agent_kind
 from tai42_skeleton.sessions.store import count_open_sessions_of_agent, read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 
+from ..operations.sessions._kinds import kind_item
+from ._scripted_kind import ScriptedKind
 from .conftest import SessionWorld
 
 pytestmark = pytest.mark.integration
@@ -59,9 +63,9 @@ _DOORS: dict[str, Callable[[str, _Sessions], Awaitable[object]]] = {
 }
 
 
-async def _save(world: SessionWorld, environment: TemplateEnvironment) -> None:
-    """A new active version of the world's template, its environment ``environment``."""
-    body = AgentTemplateBody(kind=world.kind.name, instructions="be brief", environment=environment)
+async def _save(world: SessionWorld, environment: TemplateEnvironment, *, kind: str | None = None) -> None:
+    """A new active version of the world's template with ``environment``, of the world's kind where none is given."""
+    body = AgentTemplateBody(kind=kind or world.kind.name, instructions="be brief", environment=environment)
     await agent_template_store().save_version(world.agent, body)
 
 
@@ -141,3 +145,17 @@ async def test_an_image_for_a_kind_that_takes_none_is_refused(
     _set(monkeypatch, "TAI_SANDBOX_IMAGES", json.dumps([_LISTED_IMAGE]))
     await _save(world, TemplateEnvironment(image=_LISTED_IMAGE))
     await _refused(world, open_session(agent=world.agent), f"kind {world.kind.name} takes no custom image")
+
+
+async def test_a_move_to_a_version_of_another_kind_is_refused_and_the_session_keeps_its_version(
+    world: SessionWorld,
+) -> None:
+    plain = await world.opened_with_a_turn()
+    other = ScriptedKind(f"{world.kind.name}-other")
+    register_agent_kind(other, kind_item(other.name))
+    await _save(world, TemplateEnvironment(), kind=other.name)
+    refusal = (
+        f"version {_SECOND} of agent {world.agent} is of kind {other.name}; this session runs kind {world.kind.name}"
+    )
+    await _refused(world, move_session_version(plain, version=_SECOND), refusal)
+    assert (await _agent_version(plain), await _version_moves(plain)) == (1, 0)
