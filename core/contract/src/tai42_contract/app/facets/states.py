@@ -78,13 +78,14 @@ class AppStates(Protocol):
         schema that removes or narrows a field or that a stored record does not fit raises
         :class:`~tai42_contract.states.SchemaNarrowsError`, and removing a subject kind
         still present in records raises :class:`~tai42_contract.states.DeclarationInUseError`.
-        Never a silent overwrite. The state's pending saves are applied first; a save held by a
-        failed save or by a reply's outcome counts as records present, so a re-declare that
-        would refuse its document or remove a kind it writes raises
-        :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one names it in
-        ``held``. A save the re-declare did not count, written meanwhile or held for the asking
-        turn's own reply, raises :class:`~tai42_contract.states.DeclarationInUseError`; retry once
-        it is applied.
+        Never a silent overwrite. The state's pending saves are applied first. A re-declare that
+        removes a subject kind a save held by a failed save or by a reply's outcome writes, or whose
+        schema refuses the document such a save was staged with, raises
+        :class:`~tai42_contract.states.DeclarationInUseError`; an accepted one names the save in
+        ``held``. A save of writes on a reply's outcome has no document before it is applied: a
+        schema that refuses what it then writes fails that save. A save the re-declare
+        did not count, written meanwhile or held for the asking turn's own reply, raises
+        :class:`~tai42_contract.states.DeclarationInUseError`; retry once it is applied.
 
         ``migration`` rewrites every stored document into the new shape in the re-declare's own
         transaction, so a schema that narrows is accepted: each result is validated against the new

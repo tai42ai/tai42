@@ -44,17 +44,6 @@ def _row_id(value: str) -> int:
     return row_id
 
 
-def _written_subjects(row: OutboxRow) -> list[StatePendingSaveSubject]:
-    """The subjects a save writes: its staged subjects, else the subjects of the writes it holds."""
-    if row.subjects:
-        return [StatePendingSaveSubject(state=s.state, subject=s.canonical) for s in row.subjects]
-    return [
-        StatePendingSaveSubject(state=item.write.state, subject=item.write.subject)
-        for item in row.records
-        if item.write is not None
-    ]
-
-
 def pending_save_view(row: OutboxRow) -> dict[str, Any]:
     """A pending save as the doors serve it: no record data, no call arguments."""
     return StatePendingSave(
@@ -63,7 +52,7 @@ def pending_save_view(row: OutboxRow) -> dict[str, Any]:
         landed_status=row.landed_status,
         run_id=row.run_id,
         states=list(row.states),
-        subjects=_written_subjects(row),
+        subjects=[StatePendingSaveSubject(state=state, subject=subject) for state, subject in row.written_subjects()],
         calls=[StatePendingSaveCall(kind=c.kind, target=c.target) for c in row.calls],
         attempts=row.attempts,
         last_error=row.last_error,
