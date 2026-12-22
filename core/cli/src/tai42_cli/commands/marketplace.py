@@ -224,28 +224,31 @@ def _refuse_missing_env(preview: Any, supplied: set[str]) -> None:
 
 
 def _preview_lines(preview: dict[str, Any]) -> Iterator[str]:
-    """An install preview as human lines: routes, collisions, public routes, delivery, env; every route is visible."""
+    """An install preview as human lines: routes, collisions, public routes, delivery, env; every route is visible.
+
+    A value's own line breaks never start a line, so no name reads as a line of the preview.
+    """
     delivery = preview.get("delivery")
     if delivery is not None:
-        yield f"delivery: {delivery}"
+        yield one_line(f"delivery: {delivery}")
     required_env = preview.get("required_env") or []
     if required_env:
         yield "required env:"
         for entry in required_env:
             mark = "secret" if entry.get("secret") else "plain"
-            yield f"  {entry.get('name')} [{mark}]"
+            yield "  " + one_line(f"{entry.get('name')} [{mark}]")
     missing_env = preview.get("missing_env") or []
     if missing_env:
-        yield f"missing env (supply with --env): {', '.join(missing_env)}"
+        yield one_line(f"missing env (supply with --env): {', '.join(missing_env)}")
     for item in preview.get("items", []):
-        yield f"item {item.get('item')} (base {item.get('base')}):"
+        yield one_line(f"item {item.get('item')} (base {item.get('base')}):")
         for route in item.get("routes", []):
             flag = "public" if route.get("public") else "authed"
             methods = ",".join(route.get("methods", []))
-            yield f"  {methods} {route.get('full_path')} [{flag}]"
+            yield "  " + one_line(f"{methods} {route.get('full_path')} [{flag}]")
     for collision in preview.get("collisions", []):
         methods = ",".join(collision.get("methods", []))
-        yield (
+        yield one_line(
             f"collision: {methods} {collision.get('full_path')} clashes with "
             f"{collision.get('conflict_owner')} {collision.get('conflict_path')} — remap the item base"
         )
@@ -253,7 +256,7 @@ def _preview_lines(preview: dict[str, Any]) -> Iterator[str]:
         yield "public routes answer WITHOUT authentication; pass --accept-public-routes to install:"
         for row in preview.get("new_public_routes", []):
             methods = ",".join(row.get("methods", []))
-            yield f"  {methods} {row.get('full_path')}"
+            yield "  " + one_line(f"{methods} {row.get('full_path')}")
 
 
 def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any]) -> None:

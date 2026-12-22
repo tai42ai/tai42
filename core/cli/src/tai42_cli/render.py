@@ -1,8 +1,8 @@
 """Output rendering for the ``tai`` CLI.
 
 Human-readable tables by default; raw JSON under the global ``--json`` flag for
-scripting and piping. All human-readable output, on stdout and stderr, is written by
-:func:`write_text`, which treats it as untrusted: control characters (which include
+scripting and piping. All human-readable output of this package, on stdout and stderr,
+is written by :func:`write_text`, which treats it as untrusted: control characters (which include
 terminal escape sequences) are stripped as it is written, so a malicious tool/resource
 name cannot inject cursor moves or colour codes. The raw JSON and a download's body are
 printed exact, never stripped. A table cell first reads each whitespace run
