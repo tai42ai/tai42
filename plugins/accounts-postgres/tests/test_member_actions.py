@@ -516,7 +516,7 @@ async def test_remove_member_removes_the_person_s_limits_after_the_principal(wir
 
 async def test_cancel_invite_removes_the_person_s_limits(wire):
     _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
-    _add_user(wire, "usr-2", role="viewer")
+    _add_user(wire, "usr-2", role="viewer", password_hash=None)
     wire.invites.rows["ih"] = {"user_id": "usr-2", "expires_at": future(), "consumed_at": None}
     await _provider(wire).invoke_member_action(CANCEL_INVITE, target="usr-2", payload=NoInput())
     assert ("remove_person_limits", "usr-2") in wire.admin.calls
@@ -649,6 +649,15 @@ async def test_cancel_invite_deletes_the_invited_user(wire):
     await _provider(wire).invoke_member_action(CANCEL_INVITE, target="usr-pending", payload=NoInput())
     assert "usr-pending" not in wire.users.rows
     assert wire.invites.rows == {}
+
+
+async def test_cancel_invite_refuses_a_person_who_has_joined(wire):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer", password_hash="h")
+    with pytest.raises(MemberActionConflictError, match="already has a password"):
+        await _provider(wire).invoke_member_action(CANCEL_INVITE, target="usr-2", payload=NoInput())
+    assert "usr-2" in wire.users.rows
+    assert "usr-2" in await wire.admin.principal_roles(["usr-2"])
 
 
 # -- resend_invite --------------------------------------------------------------

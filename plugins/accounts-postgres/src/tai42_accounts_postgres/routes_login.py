@@ -196,7 +196,7 @@ async def login_invite_accept(request: Request) -> Response:
 
     user_id = await service.invites_store().consume(service.invite_token_hash(body.invite_token), _now())
     if user_id is None:
-        logger.warning("accounts: invite consume miss (unknown/expired/consumed) from ip=%s", ip)
+        logger.warning("accounts: invite consume miss (unknown/expired/consumed/password already set) from ip=%s", ip)
         # A replayed or guessed invite is a security signal — throttle per IP.
         try:
             await _limiter().record_failure(None, ip)

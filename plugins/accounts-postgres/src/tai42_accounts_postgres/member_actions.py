@@ -153,7 +153,7 @@ async def invoke(
     if action_id == RESEND_INVITE:
         return await _resend_invite(target)
     if action_id == CANCEL_INVITE:
-        return await _remove_user(settings, target)
+        return await _cancel_invite(settings, target)
     if action_id == UPDATE_MEMBER:
         return await _update_member(settings, target, cast("UpdateMemberInput", payload))
     if action_id == REMOVE_MEMBER:
@@ -220,14 +220,26 @@ async def _resend_invite(target: str | None) -> InviteLinkResult:
     """
     if target is None:
         raise MemberActionBadRequestError("sending a login link requires a target invitation")
-    existing = await service.users_store().get_by_user_id(target)
+    await _require_no_password(target)
+    raw_invite = await service.mint_invite(target)
+    return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
+
+
+async def _cancel_invite(settings: AccountsProviderSettings, target: str | None) -> NoResult:
+    """Remove the invited person; a conflict once a password is set, for they are a member then."""
+    if target is None:
+        raise MemberActionBadRequestError("cancelling an invitation requires a target invitation")
+    await _require_no_password(target)
+    return await _remove_user(settings, target)
+
+
+async def _require_no_password(user_id: str) -> None:
+    """Refuse an invitation's action on a person who is gone or has set a password."""
+    existing = await service.users_store().get_by_user_id(user_id)
     if existing is None:
         raise MemberActionNotFoundError("user not found")
     if existing["password_hash"] is not None:
         raise MemberActionConflictError("user already has a password")
-
-    raw_invite = await service.mint_invite(target)
-    return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
 
 
 async def _update_member(
@@ -303,7 +315,7 @@ async def _require_principal(admin: AccountsAdminServices, user_id: str) -> None
 
 
 async def _remove_user(settings: AccountsProviderSettings, target: str | None) -> NoResult:
-    """Delete a member or cancel an invitation.
+    """Delete a person, member or invited.
 
     The principal's policy goes first through the admin services (revoking owned keys),
     which refuse the last enabled admin and an end that holds things nobody can receive (each a
