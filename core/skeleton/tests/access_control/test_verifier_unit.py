@@ -356,6 +356,16 @@ async def test_public_exact_and_protected_pattern_both_resolve(monkeypatch):
     assert set(await v.resolve_resource_ids("/mixed")) == {"public", "protected"}
 
 
+async def test_every_row_of_one_pattern_resolves(monkeypatch):
+    settings = AccessControlSettings()
+    pg = FakeAccessControlPg()
+    pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
+    pg.add_route("/public-template", "public", pattern=r"^/mixed$")
+    _wire(monkeypatch, pg)
+    v = _verifier(settings)
+    assert set(await v.resolve_resource_ids("/mixed")) == {"public", "protected"}
+
+
 async def test_public_auto_normalized_and_protected_explicit_pattern_both_resolve(monkeypatch):
     # Same deny-wins guarantee across the auto-normalized tier and an explicit
     # pattern: an auto-normalized public match must not short-circuit past a

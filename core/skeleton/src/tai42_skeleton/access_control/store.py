@@ -158,20 +158,20 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             row = await cur.fetchone()
         return row[0] if row is not None else None
 
-    async def fetch_dynamic_patterns(self) -> dict[str, str]:
-        """Every dynamic pattern as ``{regex: url_template}``.
+    async def fetch_dynamic_patterns(self) -> list[tuple[str, str]]:
+        """Every dynamic route row as a ``(regex, url_template)`` pair, ordered by url.
 
-        The verifier compiles each regex and, on a full match, resolves the url template's route.
-        Empty when no dynamic pattern is registered.
+        Two rows may carry one regex; each is its own pair. The verifier compiles each regex and, on a
+        full match, resolves the url template's route. Empty when no dynamic pattern is registered.
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
-            await cur.execute("SELECT pattern, url FROM access_control_routes WHERE pattern IS NOT NULL")
+            await cur.execute("SELECT pattern, url FROM access_control_routes WHERE pattern IS NOT NULL ORDER BY url")
             rows = await cur.fetchall()
-        return dict(rows)
+        return [(pattern, url) for pattern, url in rows]
 
     # -- route / scope mutations ---------------------------------------------
 

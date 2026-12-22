@@ -488,7 +488,7 @@ class AccessControlVerifier(TokenVerifier):
             return []
 
         compiled = []
-        for regex, template in raw_patterns.items():
+        for regex, template in raw_patterns:
             try:
                 compiled.append((re.compile(regex), template))
             except re.error as e:

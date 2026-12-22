@@ -243,6 +243,19 @@ def test_route_resolution_failure_denies_fail_closed(ac_env, bound_app):
         asyncio.run(check(CallerIdentity(user_id="alice"), meta, {}, settings=settings))
 
 
+def test_every_route_row_of_one_pattern_counts_at_the_tool_edge(ac_env, bound_app):
+    settings = AccessControlSettings()
+    ac_env.add_route("/things-a", "things", pattern=r"^/api/things/wipe$")
+    ac_env.add_route("/things-b", settings.public_resource_id, pattern=r"^/api/things/wipe$")
+    ac_env.add_route("/elsewhere", "other")
+    ac_env.add_policy("alice", scopes=["other"])
+    ac_env.add_policy("bob", scopes=["things"])
+    meta = _op(OperationRegistry())
+    with pytest.raises(PermissionDeniedError, match="access denied"):
+        asyncio.run(check(CallerIdentity(user_id="alice"), meta, {}, settings=settings))
+    asyncio.run(check(CallerIdentity(user_id="bob"), meta, {}, settings=settings))
+
+
 def test_policy_fetch_failure_denies_fail_closed(ac_env, bound_app):
     settings = AccessControlSettings()
     ac_env.add_route("/api/things/wipe", "things")

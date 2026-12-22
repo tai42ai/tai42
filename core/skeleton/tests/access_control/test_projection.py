@@ -327,6 +327,16 @@ async def test_route_patterns_scope_and_jq_filtered_no_topology_leak(env: _Env):
     assert result.route_patterns[0].scope_id == "pub-dyn"
 
 
+async def test_route_patterns_project_every_row_of_one_pattern_to_a_holder_of_every_scope(env: _Env):
+    env.pg.add_policy("one", scopes=["dyn-b"])
+    env.pg.add_policy("both", scopes=["dyn-a", "dyn-b"])
+    env.pg.add_route("/api/dyn/{id}", "dyn-a", pattern=r"^/api/dyn/[a-z]+$")
+    env.pg.add_route("/api/dyn/{name}", "dyn-b", pattern=r"^/api/dyn/[a-z]+$")
+    assert (await build_projection("one", ["dyn-b"], {})).route_patterns == []
+    both = (await build_projection("both", ["dyn-a", "dyn-b"], {})).route_patterns
+    assert [(p.pattern, p.scope_id) for p in both] == [(r"^/api/dyn/[a-z]+$", "dyn-a"), (r"^/api/dyn/[a-z]+$", "dyn-b")]
+
+
 async def test_route_patterns_serve_the_open_prefix_parsed_from_the_stored_regex(env: _Env):
     env.pg.add_policy("u1", scopes=["dyn"])
     env.pg.add_route("/api/x/{rest}", "dyn", pattern=r"^/api/x/.*$")

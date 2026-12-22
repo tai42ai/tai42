@@ -92,7 +92,16 @@ async def test_remove_and_unpin_address_a_row_by_any_spelling_of_its_canonical_u
 async def test_add_url_with_pattern_registers_dynamic_pattern(pg: FakeAccessControlPg) -> None:
     await STORE().add_url_to_scope("scope-a", "/events/{id}", pattern=r"/events/\d+")
     assert await STORE().get_all_existing_patterns() == {"/events/{id}": r"/events/\d+"}
-    assert await STORE().fetch_dynamic_patterns() == {r"/events/\d+": "/events/{id}"}
+    assert await STORE().fetch_dynamic_patterns() == [(r"/events/\d+", "/events/{id}")]
+
+
+async def test_dynamic_patterns_answer_every_row_of_one_pattern_by_url(pg: FakeAccessControlPg) -> None:
+    await STORE().add_url_to_scope("scope-a", "/events/{id}", pattern=r"/events/\d+")
+    await STORE().pin_route_public("/events/{event}", pattern=r"/events/\d+")
+    assert await STORE().fetch_dynamic_patterns() == [
+        (r"/events/\d+", "/events/{event}"),
+        (r"/events/\d+", "/events/{id}"),
+    ]
 
 
 async def test_repoint_url_replaces_scope_and_pattern(pg: FakeAccessControlPg) -> None:
@@ -189,7 +198,7 @@ async def test_pin_route_public_repoints_off_scope_and_clears_pattern(pg: FakeAc
 async def test_pin_route_public_with_pattern_registers_it(pg: FakeAccessControlPg) -> None:
     await STORE().pin_route_public("/events/{id}", pattern=r"/events/\d+")
     assert pg.route("/events/{id}")["scope_id"] == PUBLIC
-    assert await STORE().fetch_dynamic_patterns() == {r"/events/\d+": "/events/{id}"}
+    assert await STORE().fetch_dynamic_patterns() == [(r"/events/\d+", "/events/{id}")]
 
 
 async def test_pin_route_public_stores_the_canonical_form(pg: FakeAccessControlPg) -> None:
@@ -241,7 +250,7 @@ async def test_unpin_public_route_removes_route_and_pattern(pg: FakeAccessContro
     assert await STORE().unpin_public_route("/open") is True
     assert pg.route("/open") is None
     assert await STORE().get_public_route_pins() == []
-    assert await STORE().fetch_dynamic_patterns() == {}
+    assert await STORE().fetch_dynamic_patterns() == []
 
 
 async def test_unpin_scope_mapped_url_is_false_and_leaves_scope_row(pg: FakeAccessControlPg) -> None:
