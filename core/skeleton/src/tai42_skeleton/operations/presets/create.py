@@ -340,7 +340,7 @@ async def _create_preset_core(
         raise BadRequestError(input_schema_error)
     # The base tool's own write validator over the full body about to persist — a
     # body its base tool rejects is a 400 that never persists a row.
-    write_validator_error = await _write_validator_error(body)
+    write_validator_error = await _write_validator_error(name, body)
     if write_validator_error is not None:
         raise BadRequestError(write_validator_error)
     # Every name the body composes resolves, read after the base tool's validator vouched for its shape.

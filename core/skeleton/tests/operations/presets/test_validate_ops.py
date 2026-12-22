@@ -44,7 +44,7 @@ def test_validate_verdict_carries_write_validator_issues(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return ["draft would be rejected"]
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -66,7 +66,7 @@ def test_validate_create_write_validator_sees_the_state_binding(versioning_pg) -
         async with instance.app.app_context(_manifest()):
             seen: dict[str, object] = {}
 
-            async def validator(body):
+            async def validator(name, body):
                 seen["state_binding"] = body.state_binding
                 return []
 

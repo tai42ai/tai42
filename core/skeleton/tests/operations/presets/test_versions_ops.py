@@ -146,7 +146,7 @@ def test_save_version_rejected_by_write_validator_400(versioning_pg) -> None:
         async with instance.app.app_context(_manifest()):
             issues: list[str] = []
 
-            async def validator(body):
+            async def validator(name, body):
                 return list(issues)
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -188,7 +188,7 @@ def test_save_version_write_validator_sees_the_state_binding(versioning_pg) -> N
 
             seen: dict[str, object] = {}
 
-            async def validator(body):
+            async def validator(name, body):
                 seen["state_binding"] = body.state_binding
                 return []
 
@@ -213,7 +213,7 @@ def test_rollback_rejected_by_write_validator_400(versioning_pg) -> None:
         async with instance.app.app_context(_manifest()):
             issues: list[str] = []
 
-            async def validator(body):
+            async def validator(name, body):
                 return list(issues)
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -301,5 +301,31 @@ def test_rollback_refuses_a_stored_version_with_a_blank_description_by_the_body_
                 await preset_ops.rollback_preset(name="r", version=1)
             assert caught.value.message == "a preset description must not be empty"
             assert (await instance.app.presets.store.get_preset("r")).active_version == 2
+
+    asyncio.run(run())
+
+
+def test_every_write_door_names_the_preset_to_its_write_validator(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            seen: list[tuple[str, object]] = []
+
+            async def validator(name, body):
+                seen.append((name, body.fixed_kwargs["units"]))
+                return []
+
+            instance.app.presets.register_write_validator("weather", validator)
+            await preset_ops.validate_preset(name="w", base_tool="weather", fixed_kwargs={"units": "draft"})
+            await _create("w", fixed_kwargs={"units": "v"})
+            await preset_ops.save_version(
+                name="w",
+                fixed_kwargs={"units": "z"},
+                extensions=None,
+                output_schema=None,
+                output_schema_provided=False,
+                description=None,
+            )
+            await preset_ops.rollback_preset(name="w", version=1)
+            assert seen == [("w", "draft"), ("w", "v"), ("w", "z"), ("w", "v")]
 
     asyncio.run(run())

@@ -174,8 +174,8 @@ async def _assert_body_binds(body: PresetBody, *, name: str) -> None:
         raise BadRequestError(bind_error)
 
 
-async def _write_validator_error(body: PresetBody) -> str | None:
-    """The base tool's write-validator verdict for the FULL body about to persist.
+async def _write_validator_error(name: str, body: PresetBody) -> str | None:
+    """The base tool's write-validator verdict for the FULL body about to persist under ``name``.
 
     A 400 message joining its blocking issues (one per line), or ``None`` when the base tool
     has no registered validator or it passes. Any exception the validator raises propagates
@@ -184,7 +184,7 @@ async def _write_validator_error(body: PresetBody) -> str | None:
     validator = instance.app.presets.write_validator(body.base_tool)
     if validator is None:
         return None
-    issues = await validator(body)
+    issues = await validator(name, body)
     if issues:
         return "\n".join(issues)
     return None

@@ -46,10 +46,11 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
-#: A per-base-tool write validator: given the FULL body about to persist, returns
-#: the BLOCKING issue lines that forbid the write (empty = pass). Blocking only —
-#: warnings are not a write-path concept.
-PresetWriteValidator = Callable[[PresetBody], Awaitable[Sequence[str]]]
+#: A per-base-tool write validator: given the preset's name and the FULL body about to
+#: persist under it, returns the BLOCKING issue lines that forbid the write (empty = pass).
+#: Blocking only — warnings are not a write-path concept. While it runs, a read of the name
+#: still answers with the version active before the write, or none on a create.
+PresetWriteValidator = Callable[[str, PresetBody], Awaitable[Sequence[str]]]
 
 
 @runtime_checkable

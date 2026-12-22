@@ -141,10 +141,11 @@ class AppPresets(Protocol):
         """Register the write validator for ``base_tool`` (one per base tool; duplicate registration raises).
 
         A base-tool plugin calls this through the ``tai42_app`` handle when its tool
-        module loads. The validator runs on every write that persists a body —
-        create / save-version / rollback — and in the dry-run ``validate`` verdict,
-        so a body its base tool cannot accept is a loud 400 that never persists. A
-        base tool with no registered validator gets no extra check.
+        module loads. The validator is given the preset's name and the body. It runs on
+        every write that persists a body — create / save-version / rollback — and in
+        the dry-run ``validate`` verdict, so a body its base tool cannot accept is a
+        loud 400 that never persists. A base tool with no registered validator gets no
+        extra check.
         """
         ...
 

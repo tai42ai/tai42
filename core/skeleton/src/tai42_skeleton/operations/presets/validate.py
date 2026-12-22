@@ -177,7 +177,7 @@ async def _verdict_bind_chain(
     input_schema_error = _input_schema_authoring_error(body)
     if input_schema_error is not None:
         return _verdict(input_schema_error)
-    write_validator_error = await _write_validator_error(body)
+    write_validator_error = await _write_validator_error(name, body)
     if write_validator_error is not None:
         return _verdict(write_validator_error)
     # The write doors' reference check; an extractor fault is not a verdict on the draft and propagates.
