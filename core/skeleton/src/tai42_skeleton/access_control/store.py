@@ -9,7 +9,7 @@ Scope of this store — POLICY RULES ONLY. Two live counter surfaces stay in Red
 and never touch this store: the plain-Redis ``ac:policy_version`` cache-buster and
 the plain-Redis ``ac:context:*`` per-user live-counter hashes (deleted by the
 revoke orchestration in ``management``; created by the first counter write). The
-api-key IDENTITY record (key hash -> ``{user_id, description}``) is owned by the
+api-key IDENTITY record (key hash -> ``{user_id, owner_user_id, description}``) is owned by the
 identity provider's own storage, reached only through the ``ApiKeyIdentityProvider``
 API — never here.
 

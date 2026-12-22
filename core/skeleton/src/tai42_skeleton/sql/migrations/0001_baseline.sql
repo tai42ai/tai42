@@ -425,7 +425,7 @@ CREATE INDEX IF NOT EXISTS session_commands_pending_idx
 -- these rules. Two live counter surfaces stay in Redis and are NOT tables here:
 -- the plain-Redis `ac:policy_version` cache-buster and the plain-Redis `ac:context:*`
 -- per-user live-counter hashes; and the api-key IDENTITY record (key hash ->
--- `{user_id, description}`) is owned by the identity provider's own storage.
+-- `{user_id, owner_user_id, description}`) is owned by the identity provider's own storage.
 -- Single-tenant: no tenant column (each user runs their own full stack).
 
 -- ------------------------------------------------------------

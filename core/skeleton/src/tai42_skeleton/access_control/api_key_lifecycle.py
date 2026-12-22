@@ -2,7 +2,7 @@
 
 A key spans three homes, and every op here keeps them in step:
 
-- The api-key IDENTITY record (key hash → ``{user_id, description}`` plus its
+- The api-key IDENTITY record (key hash → ``{user_id, owner_user_id, description}`` plus its
   ``user_id`` → hash reverse lookup) is OWNED by the active identity provider plugin,
   reached ONLY through the ``ApiKeyIdentityProvider`` API (``provision``/``revoke``/
   ``update_description``/``has_identity``) resolved by
