@@ -11,7 +11,7 @@ import pytest
 from tai42_kit.clients import background_end
 from tai42_kit.clients.background_end import end_in_background, wait_for_background_ends
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.time_testing import park_until, poll_until
+from tai42_kit.time_testing import STAYS_CLEAR_S, park_until, poll_until
 
 
 async def test_the_release_waits_for_every_end_of_its_loop():
@@ -33,19 +33,24 @@ async def test_the_release_waits_for_every_end_of_its_loop():
     assert ended == [0, 1]
 
 
-async def test_an_end_begun_by_an_end_is_waited_for_too():
+async def test_an_end_begun_while_the_release_waits_is_waited_for_too():
+    released = {"first": asyncio.Event(), "second": asyncio.Event()}
     ended: list[str] = []
 
-    async def second() -> None:
-        await asyncio.sleep(0)
-        ended.append("second")
+    async def end(name: str) -> None:
+        await park_until(released[name])
+        ended.append(name)
 
-    async def first() -> None:
-        end_in_background(second(), what="the second end")
-        ended.append("first")
-
-    end_in_background(first(), what="the first end")
-    await wait_for_background_ends()
+    end_in_background(end("first"), what="the first end")
+    waiting = asyncio.create_task(wait_for_background_ends())
+    await asyncio.sleep(0)  # the wait now holds the first end alone
+    end_in_background(end("second"), what="the second end")
+    released["first"].set()
+    await poll_until(lambda: ended == ["first"])
+    await asyncio.sleep(STAYS_CLEAR_S)
+    assert not waiting.done()
+    released["second"].set()
+    await waiting
     assert ended == ["first", "second"]
 
 
@@ -115,8 +120,9 @@ async def test_a_failed_end_is_logged_and_a_cancelled_one_is_silent(caplog: pyte
         end_in_background(fails(), what="the failing end")
         end_in_background(cancelled(), what="the cancelled end")
         await wait_for_background_ends()
-    [record] = [r for r in caplog.records if r.name == background_end.__name__]
-    assert record.levelno == logging.ERROR
+    # A callback that raises is logged by asyncio, so every logger's errors count.
+    [record] = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert record.name == background_end.__name__
     assert "the failing end" in record.getMessage()
     assert record.exc_info is not None
     assert isinstance(record.exc_info[1], OSError)

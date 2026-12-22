@@ -272,7 +272,9 @@ class McpReloadMixin(LifecycleState):
         """Detach one MCP server's tools and close its pooled sessions — the removal counterpart of ``reload_mcp``.
 
         Idempotent: a process that never bound the title reports ``absent``, not an error. A session
-        with a call running closes when that call ends. A failed close raises, the tools already gone.
+        with a call running, or still connecting for one, closes when that call ends. A call that
+        connects after this with a config it already held keeps its session until the next config
+        reload or the stop. A failed close raises, the tools already gone.
         """
         self._refresh_manifest_mcp()
         bound = sorted(self._mcp_bound_tools.pop(title, set()))

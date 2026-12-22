@@ -7,6 +7,7 @@ from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.clients import ClientSettings, advance_client_epoch, client_ctx, drain_epoch
 from tai42_kit.clients.base import _shutdown_all_clients
+from tai42_kit.time_testing import park_until, wait_reached
 
 from ._counting_pooled_client import CountingPooledClient, counting_client_class
 
@@ -155,6 +156,112 @@ async def test_a_disconnection_on_an_evicted_client_closes_it_once(evict):
         assert held.closed is True
     await _shutdown_all_clients()
     assert cls.closed == 1
+
+
+async def _stop_pooled(cls) -> None:
+    await _shutdown_all_clients()
+
+
+async def _stop_evicted(cls) -> None:
+    assert await cls().close_where(lambda identity: True) == 2
+    await _shutdown_all_clients()
+
+
+async def _drain_past_its_deadline(cls) -> None:
+    await drain_epoch(advance_client_epoch(), 0.0)
+
+
+@pytest.mark.parametrize("close_all", [_stop_pooled, _stop_evicted, _drain_past_its_deadline])
+async def test_a_client_lost_while_an_earlier_one_is_closing_is_closed_once(close_all):
+    closing_first, first_may_close = asyncio.Event(), asyncio.Event()
+    closed: list[str] = []
+
+    class _SlowFirstClose(counting_client_class()):
+        async def _close(self, client):
+            closed.append(client.kwargs["url"])
+            if client.kwargs["url"] == "first":
+                closing_first.set()
+                await park_until(first_may_close)
+            await super()._close(client)
+
+    first, second = _SlowFirstClose().current(url="first"), _SlowFirstClose().current(url="second")
+    await first.__aenter__()
+    await second.__aenter__()
+    closing = asyncio.create_task(close_all(_SlowFirstClose))
+    await wait_reached(closing_first, "the first client's close")
+    with pytest.raises(ClientDisconnectedError):
+        await second.__aexit__(ConnectionError, ConnectionError("the server went away"), None)
+    first_may_close.set()
+    await closing
+    await first.__aexit__(None, None, None)
+    assert closed == ["first", "second"]
+
+
+async def _close_where_while_creating(cls, url: str) -> None:
+    assert await cls().close_where(lambda identity: identity["url"] == url) == 0
+
+
+both_evictions_while_creating = pytest.mark.parametrize(
+    "evict", [_close, _close_where_while_creating], ids=["close", "close_where"]
+)
+
+
+@both_evictions_while_creating
+async def test_a_client_evicted_while_it_is_created_serves_its_first_caller_alone(evict):
+    creating, may_finish = asyncio.Event(), asyncio.Event()
+
+    class _SlowFirstCreate(counting_client_class()):
+        async def _create(self, **kwargs):
+            conn = await super()._create(**kwargs)
+            if not creating.is_set():
+                creating.set()
+                await park_until(may_finish)
+            return conn
+
+    leases = [_SlowFirstCreate().current(url="a") for _ in range(3)]
+    first = asyncio.create_task(leases[0].__aenter__())
+    await wait_reached(creating, "the first creation")
+    waiting = asyncio.create_task(leases[1].__aenter__())
+    await asyncio.sleep(0)  # the second caller now waits on the first one's creation
+    await evict(_SlowFirstCreate, "a")
+    later = asyncio.create_task(leases[2].__aenter__())
+    may_finish.set()
+    evicted, rebuilt = await first, await waiting
+    assert rebuilt is not evicted
+    assert await later is rebuilt
+    assert evicted.closed is False
+    await leases[0].__aexit__(None, None, None)
+    assert evicted.closed is True
+    for lease in leases[1:]:
+        await lease.__aexit__(None, None, None)
+    assert rebuilt.closed is False
+    assert (_SlowFirstCreate.created, _SlowFirstCreate.closed) == (2, 1)
+
+
+@both_evictions_while_creating
+async def test_a_client_evicted_while_it_is_created_is_closed_once_when_its_first_caller_is_cancelled(evict):
+    creating, may_finish, created = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class _SignallingClient(counting_client_class()):
+        async def _create(self, **kwargs):
+            creating.set()
+            await park_until(may_finish)
+            conn = await super()._create(**kwargs)
+            created.set()
+            return conn
+
+    caller = asyncio.create_task(_SignallingClient().current(url="a").__aenter__())
+    await wait_reached(creating, "the creation's start")
+    await evict(_SignallingClient, "a")
+    may_finish.set()
+    # Woken before the caller, whose wake-up is queued only once the creation has finished.
+    await wait_reached(created, "the end of the creation")
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert (_SignallingClient.created, _SignallingClient.closed) == (1, 1)
+    await _shutdown_all_clients()
+    assert _SignallingClient.closed == 1
 
 
 async def test_fresh_path_builds_and_closes_off_pool():

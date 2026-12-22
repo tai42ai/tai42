@@ -693,8 +693,8 @@ async def evict_pooled_sessions(title: str, mcp_client: FastMCPClient) -> None:
     A managed entry serves every principal with their own credential, so the pool holds one session
     per caller; each is the entry's by its title. A probe passes on a throwaway off-pool client, so a
     dead pooled session survives it; closing them forces each caller's next dispatch to build a
-    fresh one. A session with a call running closes when that call ends. Nothing is resolved. A
-    failed close raises once every session of the entry is dropped and each idle one's close
-    attempted; the reload or deregister op reports it.
+    fresh one. A session with a call running, or still connecting for one, closes when that call
+    ends. Nothing is resolved. A failed close raises once every session of the entry is dropped and
+    each idle one's close attempted; the reload or deregister op reports it.
     """
     await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == title)
