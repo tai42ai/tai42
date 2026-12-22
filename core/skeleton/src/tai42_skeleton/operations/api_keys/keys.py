@@ -165,8 +165,9 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
 async def _edit_key_policy(user_id: str, **updates: Any) -> dict[str, Any]:
     """Write a partial key edit to the enforced store; return the committed body.
 
-    An unknown scope is a 400, an edit that would leave no enabled admin principal or make the
-    deployment's own principal an admin a 409, and an unprovisioned ``user_id`` a 404.
+    An unknown scope and a description for an id with no identity record are a 400, an edit that
+    would leave no enabled admin principal or make the deployment's own principal an admin a 409,
+    and an unprovisioned ``user_id`` a 404.
     """
     try:
         updated = await api_key_lifecycle.edit_user_payload(user_id=user_id, **updates)

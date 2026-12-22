@@ -38,6 +38,7 @@ RAW reads this store exposes; the store does no caching of its own.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Final
 
@@ -491,7 +492,13 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             )
         return body
 
-    async def update_policy_fields(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+    async def update_policy_fields(
+        self,
+        user_id: str,
+        updates: dict[str, Any],
+        *,
+        before_commit: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> dict[str, Any] | None:
         """Partially update a key's POLICY fields and return the committed body (``None`` when the row is absent).
 
         ``None`` is a falsy sentinel the route's 404 guard tests. ``updates`` carries only the fields the caller
@@ -501,17 +508,21 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         of a scope's last route serializes rather than committing against a dead
         scope. Raises ``ValueError`` if any supplied scope does not exist, or if the edit leaves
         neither a scope nor a condition (worded for a key).
+
+        ``before_commit`` runs inside the transaction on the body written, once every refusal here
+        has passed: what it raises rolls the edit back and propagates. An absent row never reaches it.
+        The connection held through it is the guard pool's, so the step may lease the skeleton pool.
         """
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-        ):
+        pool = await self._guard_pool()
+        async with pool.connection() as conn:
             async with conn.transaction(), conn.cursor() as cur:
                 body = await resolve_policy_update(self, cur, user_id, updates)
                 if body is None:
                     return None
                 refuse_empty_policy_edit(updates, body, principal=False)
                 await write_policy_body(cur, user_id, body)
+                if before_commit is not None:
+                    await before_commit(body)
             return body
 
     async def restore_policy_body(self, user_id: str, body: dict[str, Any]) -> dict[str, Any] | None:

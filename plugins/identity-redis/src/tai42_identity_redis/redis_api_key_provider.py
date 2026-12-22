@@ -203,21 +203,31 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
 
     async def update_description(self, user_id: str, description: str) -> bool:
         """Update ``user_id``'s stored description; return whether the identity existed."""
-        async with client_ctx(RedisClient, self._redis_settings()) as r:
-            hashed = cast("str | None", await r.get(self._reverse_key(user_id)))
-            if not hashed:
-                return False
-            identity_key = self._identity_key(hashed)
-            identity = await hgetall(r, identity_key)
-            if not identity:
-                return False
-            # A present record MUST carry the owner claim (every api key belongs to a
-            # principal). Refuse a claim-less record loudly rather than editing corrupt
-            # storage in place.
-            _require_owner_claim(identity, user_id)
-            # Overwrite only ``description``; the pre-write existence check avoids
-            # creating a partial record on a missing key.
-            await hset_mapping(r, identity_key, {"description": description})
+        reverse_key = self._reverse_key(user_id)
+        # WATCH both keys of the record through the write: one that goes in between aborts the
+        # EXEC and is read again, so the write never makes a record of the description alone.
+        async with client_ctx(RedisClient, self._redis_settings()) as r, r.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(reverse_key)
+                    hashed = cast("str | None", await pipe.get(reverse_key))
+                    if not hashed:
+                        return False
+                    identity_key = self._identity_key(hashed)
+                    await pipe.watch(identity_key)
+                    identity = await hgetall(pipe, identity_key)
+                    if not identity:
+                        return False
+                    # A present record MUST carry the owner claim (every api key belongs to a
+                    # principal). Refuse a claim-less record loudly rather than editing corrupt
+                    # storage in place.
+                    _require_owner_claim(identity, user_id)
+                    pipe.multi()
+                    hset_mapping(pipe, identity_key, {"description": description})
+                    await pipe.execute()
+                    break
+                except WatchError:
+                    continue
         return True
 
     async def list_identities(self) -> list[tuple[str, str]]:

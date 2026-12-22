@@ -3,7 +3,7 @@
 A small in-memory async stand-in for the kit ``RedisClient`` surface the provider
 touches — ``get``/``set``/``delete`` (the ``user_id -> hash`` reverse lookup),
 ``hgetall``/``hset(key, mapping=...)`` (the identity record hash), ``scan_iter``
-(enumeration), and a WATCH/MULTI pipeline (the provision write) — plus a factory
+(enumeration), and a WATCH/MULTI pipeline (the provision and description writes) — plus a factory
 that yields it through the ``client_ctx`` seam the provider imports. No real redis.
 """
 
@@ -96,10 +96,16 @@ class _FakePipeline:
         self._watched = {}
         return False
 
+    def _stored(self, key: str) -> object:
+        """The key's current value, a string's or a copy of a hash's; ``None`` for a missing key."""
+        if key in self._fake._hashes:
+            return dict(self._fake._hashes[key])
+        return self._fake._strings.get(key)
+
     async def watch(self, *keys: str) -> None:
         # Snapshot each watched key's current value; a later EXEC compares against it.
         for key in keys:
-            self._watched[key] = self._fake._strings.get(key)
+            self._watched[key] = self._stored(key)
 
     async def unwatch(self) -> None:
         self._watched = {}
@@ -111,6 +117,9 @@ class _FakePipeline:
     async def get(self, key):
         # Immediate mode (post-watch, pre-multi) reads the live value directly.
         return self._fake._strings.get(key)
+
+    async def hgetall(self, key):
+        return await self._fake.hgetall(key)
 
     def set(self, key, value) -> _FakePipeline:
         self._queue.append(("set", (key, value)))
@@ -132,7 +141,7 @@ class _FakePipeline:
             self._fake.on_first_exec = None
             hook()
         for key, snapshot in self._watched.items():
-            if self._fake._strings.get(key) != snapshot:
+            if self._stored(key) != snapshot:
                 self._queue = []
                 self._watched = {}
                 raise WatchError("watched key changed")

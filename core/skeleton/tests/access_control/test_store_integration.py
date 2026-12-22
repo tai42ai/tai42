@@ -22,6 +22,7 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
@@ -33,6 +34,13 @@ from tai42_skeleton.db import skeleton_entry
 from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def one_connection_pools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The skeleton database's pools sized one connection, read at the next settings reset."""
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_MIN_CONNECTIONS", "1")
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_MAX_CONNECTIONS", "1")
 
 
 @pytest.fixture
@@ -547,6 +555,42 @@ async def test_a_key_row_policy_edit_refuses_the_disabled_marker(store: tuple[Po
     restored = await s.restore_policy_body(key, {"scopes": [], "policy_data": {"disabled": True}, "condition": None})
     assert restored == {"scopes": [], "policy_data": {KEY_FINGERPRINT_CLAIM: "fp-1"}, "condition": None}
     assert await s.get_policy_body(key) == restored
+
+
+async def test_a_key_edit_whose_joined_step_raises_rolls_back(store: tuple[PostgresAccessControlStore, str]) -> None:
+    s, token = store
+    key = f"{token}-key"
+    before = await s.create_policy(key, ["*"], {KEY_FINGERPRINT_CLAIM: "fp-1"})
+    seen: list[dict[str, Any]] = []
+
+    async def refuse(body: dict[str, Any]) -> None:
+        seen.append(body)
+        raise ValueError("refused")
+
+    with pytest.raises(ValueError, match="refused"):
+        await s.update_policy_fields(key, {"policy_data": {"tier": "x"}}, before_commit=refuse)
+    assert seen == [{"scopes": ["*"], "policy_data": {"tier": "x", KEY_FINGERPRINT_CLAIM: "fp-1"}, "condition": None}]
+    assert await s.get_policy_body(key) == before
+
+
+async def test_a_key_edit_s_joined_step_leases_the_skeleton_pool(
+    one_connection_pools: None, store: tuple[PostgresAccessControlStore, str]
+) -> None:
+    """The step may be an identity provider's write to this same database: an edit holds none of the
+    connections the step leases, so a pool of one connection serves both."""
+    s, token = store
+    key = f"{token}-key"
+    before = await s.create_policy(key, ["*"], {KEY_FINGERPRINT_CLAIM: "fp-1"})
+    read: list[dict[str, Any] | None] = []
+
+    async def lease(_body: dict[str, Any]) -> None:
+        read.append(await s.get_policy_body(key))
+
+    edit = s.update_policy_fields(key, {"policy_data": {"tier": "x"}}, before_commit=lease)
+    committed = await asyncio.wait_for(edit, WAIT_TIMEOUT_S)
+    # The step ran before the commit: its own read is of the row as it stood.
+    assert read == [before]
+    assert await s.get_policy_body(key) == committed
 
 
 async def test_guard_write_policy_creates_the_row_when_absent(store: tuple[PostgresAccessControlStore, str]) -> None:

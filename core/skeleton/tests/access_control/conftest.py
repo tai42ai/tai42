@@ -233,6 +233,9 @@ class _FakePipeline:
     async def get(self, key):
         return await self._fake.get(key)
 
+    async def hgetall(self, key):
+        return await self._fake.hgetall(key)
+
     # -- queued writes (after MULTI) -----------------------------------------
 
     def set(self, key, value) -> _FakePipeline:

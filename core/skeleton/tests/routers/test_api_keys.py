@@ -760,6 +760,58 @@ async def test_description_only_edit_does_not_pollute_history(store: _Fakes, pg_
     assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
 
 
+def _lose_identity(store: _Fakes, user_id: str) -> None:
+    """Drop ``user_id``'s identity record and its reverse lookup, as an identity store flush does."""
+    hashed = store.redis._strings.pop(f"ac:management:key:{user_id}")
+    del store.redis._hashes[f"ac:key:{hashed}"]
+
+
+async def test_edit_describing_an_orphaned_key_is_400_with_nothing_written(
+    store: _Fakes, pg_store: MemoryVersionedStore
+) -> None:
+    await _seed_key(store, condition="a")
+    _lose_identity(store, "u1")
+    before = store.pg.policy_body("u1")
+    version_before = store.redis.policy_version()
+    minted = await api_keys.create_api_key(_req(body={"user_id": "u1", "description": "d", "scopes": ["scope-a"]}))
+
+    resp = await api_keys.edit_api_key(
+        _req(path_params={"user_id": "u1"}, body={"description": "d2", "condition": _cond("b")})
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == response_error(minted)
+    assert "orphaned policy row" in response_error(resp)
+    assert store.pg.policy_body("u1") == before
+    assert store.redis.policy_version() == version_before
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
+
+
+async def test_edit_of_an_orphaned_key_s_policy_alone_lands_and_is_recorded(
+    store: _Fakes, pg_store: MemoryVersionedStore
+) -> None:
+    await _seed_key(store, condition="a")
+    _lose_identity(store, "u1")
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": _cond("b")}))
+    assert resp.status_code == 200
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
+    assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1, 2]
+
+
+async def test_edit_describing_a_principal_s_own_id_is_400_naming_the_principals_door(
+    store: _Fakes, pg_store: MemoryVersionedStore
+) -> None:
+    before = store.pg.policy_body("test-admin")
+    resp = await api_keys.edit_api_key(
+        _req(path_params={"user_id": "test-admin"}, body={"description": "d", "policy_data": {"tier": "x"}})
+    )
+    assert resp.status_code == 400
+    assert "is not an api key" in response_error(resp)
+    assert "principals door" in response_error(resp)
+    assert "orphaned" not in response_error(resp)
+    assert store.pg.policy_body("test-admin") == before
+    assert ("ac_policy", "test-admin") not in pg_store.docs
+
+
 async def test_policy_version_history_lists_from_pg(store: _Fakes, pg_store: MemoryVersionedStore) -> None:
     await _seed_key(store, condition="a")
     await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": _cond("b")}))

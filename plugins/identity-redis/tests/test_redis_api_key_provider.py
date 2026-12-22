@@ -246,6 +246,27 @@ async def test_update_description_dangling_reverse_lookup_returns_false(monkeypa
     assert await _provider(fake, monkeypatch).update_description("u1", "x") is False
 
 
+@pytest.mark.parametrize("record_alone", [True, False])
+async def test_update_description_record_lost_before_the_write_returns_false(monkeypatch, record_alone):
+    """A record that goes between the read and the write is a miss: ``False``, and no record is made of the
+    description alone."""
+    fake = FakeRedis()
+    provider = _provider(fake, monkeypatch)
+    await provider.provision("u1", "old", owner_user_id="owner-1")
+    read = fake.hgetall
+
+    async def read_then_lose(key):
+        record = await read(key)
+        fake._hashes.pop(key, None)
+        if not record_alone:
+            fake._strings.pop(f"{_REVERSE_PREFIX}u1", None)
+        return record
+
+    monkeypatch.setattr(fake, "hgetall", read_then_lose)
+    assert await provider.update_description("u1", "new") is False
+    assert fake._hashes == {}
+
+
 async def test_update_description_record_without_owner_claim_raises(monkeypatch):
     """A present record carrying no owner claim is an invariant breach: editing its
     description refuses loudly rather than rewriting corrupt storage in place."""

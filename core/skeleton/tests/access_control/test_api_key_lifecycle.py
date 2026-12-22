@@ -10,6 +10,8 @@ makes — not the store SQL (that is ``test_store.py``).
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplatedText
@@ -390,14 +392,49 @@ async def test_edit_rejects_unknown_scope(
         await api_key_lifecycle.edit_user_payload("u1", scopes=["ghost"])
 
 
-async def test_edit_missing_identity_while_a_policy_row_exists_raises(
+async def test_edit_refused_by_the_policy_leaves_the_description(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
-    # A policy row with no matching identity record is orphaned: a supplied description
-    # that the provider cannot find raises loudly, naming the orphaned state.
-    pg.add_policy("u1", scopes=[])
-    with pytest.raises(RuntimeError, match="orphaned policy row"):
-        await api_key_lifecycle.edit_user_payload("u1", description="x")
+    await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
+    with pytest.raises(ValueError, match="does not exist"):
+        await api_key_lifecycle.edit_user_payload("u1", description="new", scopes=["ghost"])
+    assert provider.identities["u1"] == "old"
+
+
+async def test_edit_whose_description_write_fails_leaves_the_policy(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _raw, body, _fingerprint = await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
+    bumps.clear()
+
+    async def _down(_user_id: str, _description: str) -> bool:
+        raise ConnectionError("identity store down")
+
+    monkeypatch.setattr(provider, "update_description", _down)
+    with pytest.raises(ConnectionError, match="identity store down"):
+        await api_key_lifecycle.edit_user_payload("u1", description="new", policy_data={"tier": "x"})
+    assert pg.policy_body("u1") == body
+    assert bumps == []
+
+
+@pytest.mark.parametrize("is_principal", [True, False])
+async def test_edit_describing_an_id_no_key_was_minted_on_is_refused_as_no_api_key(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int], is_principal: bool
+) -> None:
+    # Another admin stands, so the last-admin guard admits the policy half.
+    pg.add_policy(OWNER, scopes=["*"])
+    if is_principal:
+        pg.add_principal("p1")
+    pg.add_policy("p1", scopes=["*"])
+    before = pg.policy_body("p1")
+    with pytest.raises(ValueError, match="not an api key") as refused:
+        await api_key_lifecycle.edit_user_payload("p1", description="x", policy_data={"tier": "x"})
+    assert str(refused.value) == (
+        "user id 'p1' is not an api key: no key was minted on it, so it has no key description to edit; "
+        "a principal's display name is changed through the principals door"
+    )
+    assert pg.policy_body("p1") == before
+    assert bumps == []
 
 
 # -- orphaned policy rows (partial-restore state) ------------------------------
@@ -424,6 +461,31 @@ async def test_mint_on_an_orphaned_id_raises_naming_the_orphan_case(
         await api_key_lifecycle.add_user_api_key("orphan", "d", ["*"], owner_user_id=OWNER)
     # No auto-heal: the provider mints nothing on a plain mint over an orphan.
     assert provider.provision_calls == []
+
+
+@pytest.mark.parametrize("fields", [{}, {"policy_data": {"tier": "x"}, "scopes": ["*"]}])
+async def test_edit_describing_an_orphan_is_refused_whole_in_the_mint_s_words(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int], fields: dict[str, Any]
+) -> None:
+    pg.add_policy("orphan", scopes=[], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
+    before = pg.policy_body("orphan")
+    with pytest.raises(ValueError, match="orphaned policy row") as minted:
+        await api_key_lifecycle.add_user_api_key("orphan", "d", ["*"], owner_user_id=OWNER)
+    with pytest.raises(ValueError, match="orphaned policy row") as edited:
+        await api_key_lifecycle.edit_user_payload("orphan", description="x", **fields)
+    assert str(edited.value) == str(minted.value)
+    assert pg.policy_body("orphan") == before
+    assert bumps == []
+
+
+async def test_edit_of_an_orphan_s_policy_alone_lands(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int]
+) -> None:
+    pg.add_policy("orphan", scopes=[], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
+    updated = await api_key_lifecycle.edit_user_payload("orphan", scopes=["*"])
+    assert updated == {"scopes": ["*"], "policy_data": {KEY_FINGERPRINT_CLAIM: "fp"}, "condition": None}
+    assert pg.policy_body("orphan") == updated
+    assert bumps == [1]
 
 
 async def test_remint_orphan_rehomes_the_owner_and_leaves_the_policy_byte_equal(
