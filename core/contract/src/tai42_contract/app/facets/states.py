@@ -518,7 +518,8 @@ class AppStates(Protocol):
         """Delete records past their state's ``retention_days`` and return the per-state deletion counts.
 
         A record that a save not yet applied writes is kept; a parked save keeps none. ``held`` names the saves
-        held by a failed save or by a reply's outcome, except one the asking turn itself holds.
+        found held by a failed save or by a reply's outcome before the delete, except one the asking turn
+        itself holds.
         """
         ...
 

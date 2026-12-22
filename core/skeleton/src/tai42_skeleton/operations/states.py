@@ -666,8 +666,8 @@ async def prune_state_retention() -> dict[str, Any]:
     """Delete every record past its state's ``retention_days`` horizon.
 
     A record that a save not yet applied writes is kept; a parked save keeps none. Returns
-    the per-state deleted counts and the saves held by a failed save or by a reply's
-    outcome, except one the asking turn itself holds.
+    the per-state deleted counts and the saves found held by a failed save or by a reply's
+    outcome before the delete, except one the asking turn itself holds.
     """
     with states_door():
         return (await states_facet().prune_expired()).model_dump(mode="json")

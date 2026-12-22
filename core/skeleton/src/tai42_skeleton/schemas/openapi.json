@@ -16517,7 +16517,7 @@
         "type": "object"
       },
       "PruneResult": {
-        "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves held by a failed save or by a reply's outcome whose subjects kept their\nrecords.",
+        "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves found held by a failed save or by a reply's outcome before the delete,\nexcept one the asking turn itself holds.",
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList"
@@ -49557,7 +49557,7 @@
     },
     "/api/state-retention/prune": {
       "post": {
-        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nA record that a save not yet applied writes is kept; a parked save keeps none. Returns\nthe per-state deleted counts and the saves held by a failed save or by a reply's\noutcome, except one the asking turn itself holds.",
+        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nA record that a save not yet applied writes is kept; a parked save keeps none. Returns\nthe per-state deleted counts and the saves found held by a failed save or by a reply's\noutcome before the delete, except one the asking turn itself holds.",
         "operationId": "post_api_state_retention_prune",
         "responses": {
           "200": {

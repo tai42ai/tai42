@@ -342,8 +342,8 @@ class PruneResult(BaseModel):
     """The ``prune_state_retention`` report.
 
     ``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its
-    horizon); ``held`` names the saves held by a failed save or by a reply's outcome whose subjects kept their
-    records.
+    horizon); ``held`` names the saves found held by a failed save or by a reply's outcome before the delete,
+    except one the asking turn itself holds.
     """
 
     pruned: dict[str, int]
