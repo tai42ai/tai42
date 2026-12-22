@@ -198,9 +198,8 @@ async def test_get_schedule_cron_definition(monkeypatch):
     assert result["next_run_at_ts"] is None
 
 
-async def test_run_schedule_now_enqueues_via_scheduler(monkeypatch):
-    """The fetched job is handed to the scheduler's ``enqueue_job`` (which fires
-    it now and re-arms the recurrence)."""
+async def test_run_schedule_now_runs_the_stored_job_by_hand(monkeypatch):
+    """The fetched job is handed to the scheduler's ``run_by_hand``, which queues it and keeps its next run."""
     job = FakeScheduledJob()
     enqueued: list[FakeScheduledJob] = []
     monkeypatch.setattr(
@@ -333,7 +332,7 @@ async def test_update_schedule_refuses_a_relative_interval_keeping_the_old(monke
     [("61 * * * *", CroniterBadCronError), ("0 0 31 2 *", CroniterBadDateError)],
     ids=["invalid", "matches-no-time"],
 )
-@pytest.mark.parametrize("next_run_at_ts", [None, datetime(2031, 5, 1, tzinfo=UTC).timestamp()], ids=["now", "given"])
+@pytest.mark.parametrize("next_run_at_ts", [None, datetime(2031, 5, 1, tzinfo=UTC).timestamp()], ids=["alone", "given"])
 async def test_update_schedule_refuses_an_unrepresentable_crontab_keeping_the_old(
     monkeypatch, cron, refusal, next_run_at_ts
 ):

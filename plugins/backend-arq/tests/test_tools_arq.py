@@ -837,6 +837,17 @@ async def test_run_schedule_now_enqueues_target(fake_redis, bind_pool) -> None:
     assert await backend_tools().backend_run_schedule_now("nope") == {"status": "not_found", "name": "nope"}
 
 
+async def test_run_schedule_now_runs_a_paused_schedule_once_and_leaves_it_paused(fake_redis, bind_pool) -> None:
+    bind_pool(fake_redis)
+    key = _seed_schedule(fake_redis, paused=True)
+    before = dict(fake_redis._store[key])
+
+    assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
+
+    assert fake_redis.enqueued == [("tool_execution",)]
+    assert fake_redis._store[key] == before
+
+
 async def test_run_schedule_now_enqueues_on_the_settings_queue(arq_redis) -> None:
     arq_redis.default_queue_name = f"{SETTINGS_QUEUE}.gpu"
     await arq_redis.hset(

@@ -219,7 +219,7 @@ class RqScheduleStore:
             return await asyncio.to_thread(_set)
 
     async def run_now(self, name: str) -> bool:
-        """Fire the scheduled job at once, as a job of its own; the scheduler's ``enqueue_job`` re-arms it."""
+        """Queue a fire of the scheduled job at once, as a job of its own; its next run is left as it is."""
         async with _sync_redis() as r:
             scheduler = scheduler_for(r)
 
@@ -227,7 +227,7 @@ class RqScheduleStore:
                 job = _fetch(scheduler, r, name)
                 if job is None:
                     return False
-                scheduler.enqueue_job(job)
+                scheduler.run_by_hand(job)
                 return True
 
             return await asyncio.to_thread(_run)
@@ -242,9 +242,9 @@ class RqScheduleStore:
         """Re-create the job under a new cadence, or move its next run in place.
 
         A new cadence cancels the job and re-creates it under the same id with its args, kwargs
-        and custom meta; the replaced kind's meta key is dropped, so it reads back as one kind. A
-        new interval runs first at ``next_run_at_ts``, or now when none is given; a new crontab
-        runs first at ``next_run_at_ts``, or its next matching time when none is given. A next run
+        and custom meta; the replaced kind's meta key is dropped, so it reads back as one kind. It
+        runs first at ``next_run_at_ts``, or, when none is given, at the new cadence's next time from
+        now (:func:`~tai42_backend_rq.schedules.schedule_entry_for`). A next run
         alone moves the job's next execution in place (for a crontab, only that one run).
         """
         explicit = None if next_run_at_ts is None else datetime.fromtimestamp(next_run_at_ts, tz=UTC)
@@ -263,8 +263,6 @@ class RqScheduleStore:
 
                 return await asyncio.to_thread(_move)
 
-            first_run_at = explicit or (datetime.now(UTC) if isinstance(cadence, IntervalCadence) else None)
-
             def _cancel() -> tuple[Any, ScheduleEntry] | None:
                 """The cancelled job and its new entry, or ``None`` when the scheduler holds no job."""
                 job = _fetch(scheduler, r, name)
@@ -274,7 +272,7 @@ class RqScheduleStore:
                 entry = schedule_entry_for(
                     cadence,
                     extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
-                    first_run_at=first_run_at,
+                    first_run_at=explicit,
                 )
                 scheduler.cancel(name)
                 return job, entry

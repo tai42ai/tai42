@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 import pytest
-from celery import Celery
 from celery.schedules import crontab, schedule
-from redbeat import RedBeatSchedulerEntry
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
 
@@ -24,11 +21,14 @@ class _FakeEntry:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
-        self.saved = False
+        self.calls: list[str] = []
         type(self).instances.append(self)
 
     def save(self) -> None:
-        self.saved = True
+        self.calls.append("save")
+
+    def reschedule(self) -> None:
+        self.calls.append("reschedule")
 
 
 @pytest.fixture
@@ -82,7 +82,8 @@ async def test_write_saves_an_interval_entry_naming_the_tool(fake_entry: type[_F
     await CeleryScheduleStore().write(_record(IntervalCadence(every=30)))
 
     (entry,) = fake_entry.instances
-    assert entry.saved
+    # Beat drops a schedule member with no definition, so the entry is saved first.
+    assert entry.calls == ["save", "reschedule"]
     assert entry.kwargs["name"] == "nightly"
     assert entry.kwargs["task"] == "celery.tool_execution"
     assert isinstance(entry.kwargs["schedule"], schedule)
@@ -131,16 +132,3 @@ async def test_write_saves_a_paused_record_as_a_redbeat_disabled_entry(fake_entr
 
     (entry,) = fake_entry.instances
     assert entry.kwargs["enabled"] is False
-
-
-@pytest.mark.parametrize(("paused", "due"), [(True, False), (False, True)])
-async def test_beat_fires_an_overdue_entry_only_when_its_record_is_not_paused(
-    fake_entry: type[_FakeEntry], paused: bool, due: bool
-) -> None:
-    await CeleryScheduleStore().write(_record(IntervalCadence(every=30), paused=paused))
-
-    (written,) = fake_entry.instances
-    # The entry is never saved or loaded: RedBeat only reads the URL from the app's config.
-    probe_app = Celery("paused-probe", config_source={"redbeat_redis_url": "redis://redbeat.invalid/0"})
-    entry = RedBeatSchedulerEntry(**{**written.kwargs, "app": probe_app}, last_run_at=datetime(2000, 1, 1, tzinfo=UTC))
-    assert entry.is_due()[0] is due

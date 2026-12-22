@@ -130,7 +130,8 @@ Each fire of a schedule is a job of its own, its id the schedule's name, `-fire-
 and a fresh hex, while the schedule's job stays in the scheduler for the next
 run; a fire's job requeued after a failure runs under the same id again. A fire's
 job that succeeds is kept for the worker's result TTL; one that fails is kept, with
-its result, for the time from its fire to the schedule's next run.
+its result, for the time from its fire to the schedule's next run, or, for a run by
+hand, to the cadence's next time counted from it.
 
 The dashboard opens its own Redis connection from its `--redis-url` option,
 outside the backend's connection settings, so the `RQ_` retry and timeouts do

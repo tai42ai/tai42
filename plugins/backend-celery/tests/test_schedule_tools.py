@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,7 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_
 
 import tai42_backend_celery.core.schedule_store as schedule_store
 from tai42_backend_celery.core.settings import celery_settings
+from tai42_backend_celery.core.tasks import tool_execution
 
 from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW, FakeRedis
 
@@ -26,10 +28,20 @@ def tools(stub_app: Any) -> SimpleNamespace:
     return SimpleNamespace(**stub_app.tools.registered)
 
 
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The keywords of each ``tool_execution`` job sent."""
+    jobs: list[dict[str, Any]] = []
+    monkeypatch.setattr(tool_execution, "apply_async", lambda **options: jobs.append(options))
+    return jobs
+
+
 # --- narrowed schedule error handling ------------------------------------
 
 _TOOL_ARG = celery_settings().tool_name_arg
 _INTERVAL_5 = {"__type__": "interval", "every": 5.0, "relative": False}
+#: The entry hash's ``meta`` field, as RedBeat writes it for an entry that has not fired.
+_META = json.dumps({"last_run_at": {"__type__": "datetime", "year": 2026, "month": 2, "day": 1, "timezone": "UTC"}})
 _DEF_5 = json.dumps(
     {
         "name": "job",
@@ -44,6 +56,7 @@ def _definition(name: str, *, enabled: bool = True, tool: str = "echo") -> str:
     return json.dumps(
         {
             "name": name,
+            "args": [],
             "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: tool},
             "schedule": _INTERVAL_5,
             "enabled": enabled,
@@ -88,7 +101,10 @@ async def test_get_schedule_not_found(stub_app, tools):
 
 
 async def test_update_schedule_sets_schedule_and_next_run(stub_app, tools):
-    redis = FakeRedis(hashes={"redbeat:job": {"definition": _definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}})
+    redis = FakeRedis(
+        hashes={"redbeat:job": {"definition": _definition("job"), "meta": _META, "ownership": SCHEDULE_OWNERSHIP_JSON}},
+        zset={"redbeat:job": 55.0},
+    )
     stub_app.clients.client = redis
     out = await tools.backend_update_schedule("job", new_schedule=30, next_run_at_ts=1000.0)
     assert out["status"] == "updated"
@@ -100,6 +116,7 @@ async def test_update_schedule_sets_schedule_and_next_run(stub_app, tools):
     assert out["next_run_at_ts"] == 1000.0
     # The zset member is the entry KEY (what Beat loads), never the bare name.
     assert redis.zset == {"redbeat:job": 1000.0}
+    assert json.loads(redis.hashes["redbeat:job"]["meta"]) == {**json.loads(_META), "next_run_at": 1000.0}
 
 
 async def test_update_schedule_nothing_to_do_is_skipped(stub_app, tools):
@@ -121,14 +138,13 @@ async def test_resume_pause_and_delete_schedule(stub_app, tools):
     out = await tools.backend_resume_schedule("job")
     assert out == {"status": "resumed", "name": "job"}
     assert json.loads(redis.hashes["redbeat:job"]["definition"])["enabled"] is True
-    assert redis.zset == {"redbeat:job": 0}
+    assert redis.zset == {"redbeat:job": 123.0}
 
     out = await tools.backend_pause_schedule("job")
     assert out == {"status": "paused", "name": "job"}
     assert json.loads(redis.hashes["redbeat:job"]["definition"])["enabled"] is False
-    assert redis.zset == {}
+    assert redis.zset == {"redbeat:job": 123.0}
 
-    redis.zset["redbeat:job"] = 123.0
     out = await tools.backend_delete_schedule("job")
     assert out == {"status": "deleted", "name": "job"}
     assert redis.hashes == {}
@@ -141,25 +157,12 @@ async def test_resume_pause_not_found(stub_app, tools):
     assert (await tools.backend_pause_schedule("nope"))["status"] == "not_found"
 
 
-async def test_schedule_exists_and_run_now(stub_app, tools):
-    redis = FakeRedis(hashes={"redbeat:job": {"definition": _definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}})
-    stub_app.clients.client = redis
+async def test_schedule_exists(stub_app, tools):
+    stub_app.clients.client = FakeRedis(
+        hashes={"redbeat:job": {"definition": _definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}}
+    )
     assert await tools.backend_schedule_exists("job") is True
     assert await tools.backend_schedule_exists("other") is False
-    out = await tools.backend_run_schedule_now("job")
-    assert out["status"] == "queued"
-    # Queued under the entry KEY: Beat loads zset members as redis keys.
-    assert redis.zset == {"redbeat:job": 0}
-
-
-async def test_run_schedule_now_missing_entry_is_not_found(stub_app, tools):
-    """Queueing a nonexistent schedule must not report success: Beat would drop
-    the dangling member without running anything."""
-    redis = FakeRedis()
-    stub_app.clients.client = redis
-    out = await tools.backend_run_schedule_now("ghost")
-    assert out == {"status": "not_found", "name": "ghost"}
-    assert redis.zset == {}
 
 
 async def test_list_schedules_reports_bare_names_scores_and_paused(stub_app, tools):
@@ -173,14 +176,14 @@ async def test_list_schedules_reports_bare_names_scores_and_paused(stub_app, too
                 "ownership": SCHEDULE_OWNERSHIP_JSON,
             },
         },
-        zset={"redbeat:a": 0.0, "redbeat:b": 1700000000.0},
+        zset={"redbeat:a": 1800000000.0, "redbeat:b": 1700000000.0},
     )
     out = await tools.backend_list_schedules()
     by_name = {row["name"]: row for row in out}
     assert set(by_name) == {"a", "b"}
     assert by_name["a"]["paused"] is False
-    assert by_name["a"]["next_run_at_ts"] == 0.0  # score 0 is "due at once" (run now), a timestamp
-    assert by_name["a"]["next_run_at_iso"] == "1970-01-01T00:00:00+00:00"
+    assert by_name["a"]["next_run_at_ts"] == 1800000000.0
+    assert by_name["a"]["next_run_at_iso"].startswith("2027-")
     assert by_name["b"]["paused"] is True
     assert by_name["b"]["next_run_at_ts"] == 1700000000.0
     assert by_name["b"]["next_run_at_iso"].startswith("2023-")
@@ -316,11 +319,8 @@ async def test_list_schedules_tolerates_delete_then_recreate_around_the_read(stu
     assert [row["name"] for row in out] == ["live"]
 
 
-async def test_export_includes_paused_entry_absent_from_zset(stub_app, tools):
-    """A paused schedule keeps its ``redbeat:{name}`` hash but leaves the zset.
-    Export must still emit it — it is
-    resumable, a live schedule — so the pattern-scan union covers what a
-    zset-only walk would silently drop."""
+async def test_export_includes_a_paused_entry(stub_app, tools):
+    """A paused schedule is resumable, so the export carries it, marked paused."""
     running_def = {
         "name": "running-one",
         "args": [],
@@ -340,9 +340,7 @@ async def test_export_includes_paused_entry_absent_from_zset(stub_app, tools):
             "redbeat:running-one": {"definition": json.dumps(running_def), "ownership": SCHEDULE_OWNERSHIP_JSON},
             "redbeat:paused-one": {"definition": json.dumps(paused_def), "ownership": SCHEDULE_OWNERSHIP_JSON},
         },
-        # The paused entry is NOT a zset member (removed on pause); only the
-        # running one is.
-        zset={"redbeat:running-one": 100.0},
+        zset={"redbeat:running-one": 100.0, "redbeat:paused-one": 100.0},
     )
     exported = await tools.backend_export_schedules()
     by_name = {rec["name"]: rec for rec in exported}
@@ -436,6 +434,9 @@ def _fake_entry_cls(redis):
             redis.hashes.setdefault(key, {})["definition"] = json.dumps(definition, cls=RedBeatJSONEncoder)
             redis.zset[key] = 0.0
             return self
+
+        def reschedule(self):
+            redis.zset[f"redbeat:{self.name}"] = 60.0
 
     return _FakeEntry
 
@@ -621,16 +622,19 @@ async def test_update_schedule_not_found(stub_app, tools):
     assert out["status"] == "not_found"
 
 
-async def test_update_schedule_cadence_alone_keeps_the_next_run(stub_app, tools):
+async def test_update_schedule_cadence_alone_takes_the_new_cadence_s_next_run(stub_app, tools):
     redis = FakeRedis(
-        hashes={"redbeat:job": {"definition": _definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}},
+        hashes={"redbeat:job": {"definition": _definition("job"), "meta": _META, "ownership": SCHEDULE_OWNERSHIP_JSON}},
         zset={"redbeat:job": 70.0},
     )
     stub_app.clients.client = redis
     out = await tools.backend_update_schedule("job", new_schedule="0 9 * * 1")
     assert out["new_schedule"]["kind"] == "crontab"
-    assert out["next_run_at_ts"] == 70.0
-    assert redis.zset == {"redbeat:job": 70.0}
+    # RedBeat scores a crontab's 09:00:00 up to a second early, by the time its own two clock reads take.
+    first_run = datetime.fromtimestamp(out["next_run_at_ts"], UTC) + timedelta(seconds=1)
+    assert (first_run.weekday(), first_run.hour, first_run.minute) == (0, 9, 0)
+    assert first_run > datetime.now(UTC)
+    assert redis.zset == {"redbeat:job": out["next_run_at_ts"]}
 
 
 _CANNOT_FIRE = ["61 * * * *", "0 0 31 2 *"]
@@ -652,7 +656,10 @@ async def test_update_refuses_a_crontab_celery_cannot_fire_keeping_the_old(stub_
 
 
 async def test_update_schedule_next_run_in_ms_takes_precedence(stub_app, tools):
-    redis = FakeRedis(hashes={"redbeat:job": {"definition": _DEF_5, "ownership": SCHEDULE_OWNERSHIP_JSON}})
+    redis = FakeRedis(
+        hashes={"redbeat:job": {"definition": _DEF_5, "meta": _META, "ownership": SCHEDULE_OWNERSHIP_JSON}},
+        zset={"redbeat:job": 55.0},
+    )
     stub_app.clients.client = redis
     out = await tools.backend_update_schedule("job", next_run_in_ms=0, next_run_at_ts=1.0)
     assert out["status"] == "updated"
@@ -723,11 +730,12 @@ def test_pause_schedule_takes_only_the_name(stub_app):
     assert list(inspect.signature(_tool(stub_app, "backend_pause_schedule")).parameters) == ["name"]
 
 
-async def test_run_schedule_now_replies_status_and_name(stub_app):
+async def test_run_schedule_now_replies_status_and_name(stub_app, sent):
     stub_app.clients.client = FakeRedis(
         hashes={_key("job"): {"definition": _reply_definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}}
     )
     assert await _tool(stub_app, "backend_run_schedule_now")("job") == {"status": "queued", "name": "job"}
+    assert sent == [{"args": [], "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo", "x": 1}}]
 
 
 async def test_update_without_a_change_replies_the_one_skipped_text(stub_app):
@@ -751,7 +759,9 @@ async def test_update_of_an_absent_schedule_replies_status_and_name(stub_app):
 
 async def test_update_reply_carries_the_one_updated_shape(stub_app):
     stub_app.clients.client = FakeRedis(
-        hashes={_key("job"): {"definition": _reply_definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}}
+        hashes={
+            _key("job"): {"definition": _reply_definition("job"), "meta": _META, "ownership": SCHEDULE_OWNERSHIP_JSON}
+        }
     )
     out = await _tool(stub_app, "backend_update_schedule")("job", next_run_at_ts=1000.0)
     assert set(out) == {"status", "name", "previous_schedule", "new_schedule", "next_run_at_ts", "next_run_at_iso"}
@@ -768,11 +778,11 @@ async def test_list_includes_a_paused_schedule(stub_app):
             _key("on"): {"definition": _reply_definition("on"), "ownership": SCHEDULE_OWNERSHIP_JSON},
             _key("off"): {"definition": _reply_definition("off", enabled=False), "ownership": SCHEDULE_OWNERSHIP_JSON},
         },
-        zset={_key("on"): 100.0},
+        zset={_key("on"): 100.0, _key("off"): 200.0},
     )
     rows = await _tool(stub_app, "backend_list_schedules")()
     assert {row["name"]: row["paused"] for row in rows} == {"on": False, "off": True}
-    assert {row["name"]: row["next_run_at_ts"] for row in rows} == {"on": 100.0, "off": None}
+    assert {row["name"]: row["next_run_at_ts"] for row in rows} == {"on": 100.0, "off": 200.0}
 
 
 async def test_get_replies_the_schedule_detail(stub_app):

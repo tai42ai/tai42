@@ -50,7 +50,7 @@ are read from their own namespace alone.
 | `CELERY_BROKER_RETRY_ON_TIMEOUT` | `false` | A Redis broker: with `…_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once. |
 | `CELERY_BROKER_SOCKET_TIMEOUT` | unset | A Redis broker: seconds a command may wait on its socket; kombu's default when unset. |
 | `CELERY_BROKER_SOCKET_CONNECT_TIMEOUT` | unset | A Redis broker: seconds a connect may take; kombu's default when unset. |
-| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat ticks. |
+| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat ticks. A schedule made for, or moved to, a time nearer than the beat's current sleep can run up to this much late. |
 | `CELERY_WORKER_CONCURRENCY` | `1` | Prefork pool size. |
 | `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker, and how long a synchronous dispatch waits for a result. The run is cut shortly before it, to [handle its own failure](/concepts/backends#the-job-budget). |
 | `CELERY_MANIFEST_KEY` | `MANIFEST_KEY` | Env var the live manifest JSON is written into for prefork inheritance. |

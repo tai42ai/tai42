@@ -366,7 +366,7 @@ def _make_stateful_scheduler(
     the create path does, so an export reads back what an import wrote. When
     ``zset`` is given, the create/cancel/change-time calls maintain it like the
     real scheduler maintains its scheduled-jobs zset. When ``enqueued`` is given,
-    ``enqueue_job`` appends each job it is handed to it.
+    ``run_by_hand`` appends each job it is handed to it.
     """
     times = zset if zset is not None else {}
     run_now = enqueued if enqueued is not None else []
@@ -407,7 +407,7 @@ def _make_stateful_scheduler(
                 raise ValueError("Job not in scheduled jobs queue")
             times[job.id] = date_time.timestamp()
 
-        def enqueue_job(self, job):
+        def run_by_hand(self, job):
             run_now.append(job)
 
     return FakeScheduler

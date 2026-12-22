@@ -163,7 +163,8 @@ works anywhere.
   stays in the scheduler for the next run; a fire's job requeued after a
   failure runs under the same id again. A fire's job that succeeds is kept for
   the worker's result TTL; one that fails is kept, with its result, for the
-  time from its fire to the schedule's next run. Every job it moves onto the queue lands on
+  time from its fire to the schedule's next run, or, for a run by hand, to the
+  cadence's next time counted from it. Every job it moves onto the queue lands on
   `tai42_backend_rq.queue.TaskBudgetQueue`, so it is stored with
   `RQ_TASK_TIMEOUT`; the worker runs every job under its own current
   `RQ_TASK_TIMEOUT`.

@@ -183,7 +183,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Each row carries the schedule's ``name``, the ``target_kind`` and ``target_name`` it fires, its ``cadence``,
         ``paused``, its ownership fields (``enabled``, ``owner``, ``visibility``,
         ``shared_with``), its next run (``next_run_at_ts`` and ``next_run_at_iso``, ``None`` when
-        it has none) and its last scheduling ``error`` — never its arguments.
+        it has none) and its last scheduling ``error`` — never its arguments. A paused schedule's next
+        run is the one it would make if resumed.
         """
         keyed = [(stored, owned_schedule(stored)) for stored in await stored_by_name()]
         reached = await tai42_app.ownership.in_reach(keyed, feature=SCHEDULE_FEATURE)
@@ -219,8 +220,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         - ``next_run_at_ts``: the next run, as a POSIX timestamp. Ignored when ``next_run_in_ms``
           is given.
 
-        A new cadence without a next run takes its next run from the backend's own rule for a new
-        cadence. Replies ``{"status": "updated", "name", "previous_schedule", "new_schedule",
+        A new cadence without a next run first runs at its next time from now: one interval on, or the
+        crontab's next match. Replies ``{"status": "updated", "name", "previous_schedule", "new_schedule",
         "next_run_at_ts", "next_run_at_iso"}``; ``{"status": "skipped", "name", "message"}`` when
         nothing is given; ``{"status": "not_found", "name"}`` when no schedule of that name is the
         caller's own.
@@ -255,7 +256,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_resume_schedule(name: str) -> dict[str, Any]:
-        """Resume a paused schedule, so it fires on its cadence again.
+        """Resume a paused schedule, so it fires on its cadence again; the runs it missed are not made up.
 
         Replies ``{"status": "resumed", "name"}``, or ``not_found`` when no schedule of that name
         is the caller's own. On a backend that holds no paused schedule, no stored schedule is
@@ -284,8 +285,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_run_schedule_now(name: str) -> dict[str, Any]:
-        """Run a schedule at once; its cadence is kept. The run is a use of the schedule.
+        """Run a schedule once at once, its cadence and its next run kept, a paused one staying paused.
 
+        The run is a use of the schedule.
         Replies ``{"status": "queued", "name"}``, or ``not_found`` when no schedule of that name is
         in the caller's reach; a disabled schedule is refused ``schedule <name> is disabled``.
         """
