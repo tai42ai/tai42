@@ -455,7 +455,7 @@ async def test_a_call_raising_its_own_cancel_on_the_fast_path_fails_the_save(
 ) -> None:
     row = await _row_whose_second_call_raises_its_own_cancel(bed, probe)
     fast = asyncio.create_task(apply_mod.apply_and_call(bed.svc, row, has_calls=True))
-    await asyncio.wait([fast])
+    await poll_until(fast.done)
     assert not fast.cancelled()
     assert await _failure(row) == ("failed", "calls", _OWN_CANCEL)
     assert len(notified) == 1
@@ -484,7 +484,7 @@ async def test_a_run_that_is_itself_cancelled_records_no_failure(bed: OutboxBed,
     runner = asyncio.create_task(run_calls(bed.svc, row))
     await poll_until(lambda: bool(probe.applied))
     runner.cancel()
-    await asyncio.wait([runner])
+    await poll_until(runner.done)
     assert runner.cancelled()
     assert await bed.status(row) == "running"
 

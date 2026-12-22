@@ -443,7 +443,7 @@ def _forget_thread_behind_the_holder_s_claim(monkeypatch) -> list[int]:
     async def claimed(self, *args: Any, **kwargs: Any) -> int:
         answer = await real(self, *args, **kwargs)
         if asyncio.current_task() is not holder:
-            await deleted.wait()
+            await park_until(deleted)
         elif not deleted.is_set():
             result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
             removed.append(result["removed"])
