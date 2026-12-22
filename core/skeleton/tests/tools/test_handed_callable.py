@@ -130,6 +130,17 @@ def test_an_object_is_handed_as_its_call_is_written_where_a_hint_does_not_resolv
     assert inspect.iscoroutinefunction(handed)
 
 
+def _with_an_unresolved_hint(number: int, other: _Nothing) -> None: ...  # noqa: F821  # pyright: ignore[reportUndefinedVariable]
+
+
+@pytest.mark.parametrize(("tool", "hint"), [(_times, int), (_with_an_unresolved_hint, "int")])
+def test_a_hint_an_extension_writes_reaches_neither_the_tool_nor_another_extension(tool: Any, hint: Any) -> None:
+    handed_callable(tool).__annotations__["number"] = str
+
+    assert tool.__annotations__["number"] == "int"
+    assert handed_callable(tool).__annotations__["number"] == hint
+
+
 class _Decorated:
     """An object that presents the function it wraps."""
 

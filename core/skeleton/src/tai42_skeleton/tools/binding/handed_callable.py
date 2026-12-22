@@ -50,7 +50,8 @@ def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
     declaring = _declaring_function(func)
     is_async = inspect.iscoroutinefunction(declaring) or inspect.isasyncgenfunction(declaring)
     handed = read_async if is_async else read
-    handed.__annotations__ = getattr(declaring, "__annotations__", {})
+    # A copy: an extension may write to the hints it is handed, and these are the tool's.
+    handed.__annotations__ = dict(getattr(declaring, "__annotations__", {}))
     try:
         # A branch built with makefun lives in makefun's namespace, where a hint left as a string names nothing.
         signature = _resolved_signature(func)

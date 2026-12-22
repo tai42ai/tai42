@@ -166,6 +166,11 @@ def test_a_wrapper_that_changes_the_arguments_through_what_it_is_handed_is_refus
         _served(module, tool, {}, (extension,))
 
 
+def test_a_wrapper_that_changes_the_arguments_of_a_tool_with_a_hint_that_does_not_resolve_is_refused() -> None:
+    with pytest.raises(Exception, match="name 'SupportsInt' is not defined"):
+        _served(_UNRESOLVED, "injected", {"number": "3"}, ("writes_hint",))
+
+
 @pytest.mark.parametrize("extension", ["presents", "sigwrap"])
 def test_a_branch_of_an_object_is_described_as_its_tool_is(extension: str) -> None:
     served, branch, _ = _served(_OBJECTS, "undescribed_object", {"number": 3}, (extension,))
