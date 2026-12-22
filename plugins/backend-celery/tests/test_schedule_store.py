@@ -182,6 +182,24 @@ async def test_a_beat_schedule_entry_that_fires_the_tool_task_is_no_schedule(
     assert await store.exists("configured") is False
 
 
+async def test_a_schedule_takes_the_name_of_an_entry_gone_from_the_setting_and_stays(
+    store: CeleryScheduleStore, beat: Beat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as configured:
+        configured.setitem(
+            celery_app.conf.beat_schedule,
+            "configured",
+            {"task": TOOL_EXECUTION_TASK, "schedule": HOUR, "kwargs": {"n": "c"}},
+        )
+        beat.set_up()
+
+    await store.write(record("configured", HOURLY))
+
+    assert [row.name for row in await store.read_all()] == ["configured"]
+    beat.set_up()
+    assert [row.name for row in await store.read_all()] == ["configured"]
+
+
 async def test_an_entry_without_its_task_raises(stub_app: Any, store: CeleryScheduleStore, beat: Beat) -> None:
     await store.write(record("job", HOURLY))
     client = stub_app.clients.client

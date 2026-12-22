@@ -50,10 +50,12 @@ def check_name_supported(writer: ScheduleWriter, name: str, label: str) -> None:
 def check_cadence_supported(writer: ScheduleWriter, cadence: IntervalCadence | CrontabCadence, label: str) -> None:
     """Raise ``UnsupportedScheduleError`` when ``writer`` cannot fire ``cadence``; ``label`` names the backend.
 
-    An interval whose first run is no date (:func:`check_next_run_supported`) is refused on every backend.
+    An interval whose first run is after the year 9999 is refused on every backend: no read can show it as a date.
     """
-    if isinstance(cadence, IntervalCadence):
-        check_next_run_supported(datetime.now(UTC).timestamp() + cadence.every)
+    if isinstance(cadence, IntervalCadence) and not _is_date(datetime.now(UTC).timestamp() + cadence.every):
+        raise UnsupportedScheduleError(
+            f"an interval's first run is in the year 9999 at the latest; got an interval of {cadence.every!r} seconds"
+        )
     try:
         writer.check_cadence(cadence)
     except ValueError as exc:
@@ -65,15 +67,19 @@ def check_next_run_supported(next_run_at_ts: float) -> None:
 
     No read can show a later one as a date, and the schedulers look for due runs from 1970 on.
     """
-    try:
-        posix_to_utc_iso(next_run_at_ts)
-        shown = next_run_at_ts >= 0
-    except (ValueError, OverflowError, OSError):
-        shown = False
-    if not shown:
+    if next_run_at_ts < 0 or not _is_date(next_run_at_ts):
         raise UnsupportedScheduleError(
             f"a schedule's next run is a POSIX timestamp in seconds, in the years 1970 to 9999; got {next_run_at_ts!r}"
         )
+
+
+def _is_date(ts: float) -> bool:
+    """Whether the reads of a schedule can show ``ts`` as a date."""
+    try:
+        posix_to_utc_iso(ts)
+    except (ValueError, OverflowError, OSError):
+        return False
+    return True
 
 
 def fired_kwargs(record: ScheduleRecord, tool_name_arg: str) -> dict[str, Any]:

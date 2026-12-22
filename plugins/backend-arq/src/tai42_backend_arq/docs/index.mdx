@@ -174,8 +174,8 @@ worker it waits in does not cut it.
 ## A schedule's long run
 
 A schedule waits for the run it started. An interval's runs that come meanwhile start one
-after another when it ends, as long as each is at most a minute late; later ones, and a
-crontab's, are passed over.
+after another when it ends; once the next of them is more than a minute late they are
+passed over, as a crontab's are.
 
 ## Schedule recovery
 

@@ -287,6 +287,10 @@ class FakePipeline:
         self._commands.append(("zscore", (zset, member)))
         return self
 
+    def srem(self, key: str, member: str) -> FakePipeline:
+        self._commands.append(("srem", (key, member)))
+        return self
+
     def sismember(self, key: str, member: str) -> FakePipeline:
         self._commands.append(("sismember", (key, member)))
         return self
@@ -345,6 +349,9 @@ class FakeRedis:
 
     async def zscore(self, _zset: str, member: str) -> Any:
         return self.zset.get(member)
+
+    async def srem(self, _key: str, _member: str) -> int:
+        return 0
 
     async def sismember(self, _key: str, _member: str) -> int:
         return 0

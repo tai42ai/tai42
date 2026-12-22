@@ -171,7 +171,8 @@ class CeleryScheduleStore:
         """Store ``record`` as the RedBeat entry of its name in one transaction, its next run the cadence's from now.
 
         The definition holds the fields RedBeat's own save writes. The last run and the set next run of a
-        replaced schedule are dropped.
+        replaced schedule are dropped. The name leaves RedBeat's set of statics: one a former
+        ``beat_schedule`` entry left there would hide the schedule, and the beat's next start would delete it.
         """
         settings = celery_settings()
         key = settings.redbeat_task_key(record.name)
@@ -189,6 +190,7 @@ class CeleryScheduleStore:
             pipe.hset(key, _OWNERSHIP_FIELD, record.ownership.model_dump_json())
             pipe.hset(key, "definition", json.dumps(definition, cls=RedBeatJSONEncoder))
             queue_run_state(pipe, settings.redbeat_schedule_key, key, meta, score)
+            pipe.srem(settings.redbeat_statics_key, record.name)
             await pipe.execute()
 
     async def exists(self, name: str) -> bool:
