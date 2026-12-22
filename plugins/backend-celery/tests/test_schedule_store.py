@@ -13,6 +13,7 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.redbeat_mapping import to_celery_schedule
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
+from tai42_backend_celery.core.tasks import TOOL_EXECUTION_TASK
 
 from ._beat_clock import HOUR, HOURLY, Beat, record
 from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, FakeRedis
@@ -159,3 +160,33 @@ async def test_an_entry_the_beat_keeps_for_itself_is_no_schedule_and_still_fires
     assert await store.exists("celery.backend_cleanup") is False
     await beat.run(24 * HOUR)
     assert sent == ["celery.backend_cleanup"]
+
+
+@pytest.mark.parametrize("stored_before", [False, True], ids=["new", "over-a-schedule"])
+async def test_a_beat_schedule_entry_that_fires_the_tool_task_is_no_schedule(
+    store: CeleryScheduleStore, beat: Beat, monkeypatch: pytest.MonkeyPatch, stored_before: bool
+) -> None:
+    await store.write(record("job", HOURLY))
+    if stored_before:
+        await store.write(record("configured", HOURLY))
+    monkeypatch.setitem(
+        celery_app.conf.beat_schedule,
+        "configured",
+        {"task": TOOL_EXECUTION_TASK, "schedule": HOUR, "kwargs": {"n": "c"}},
+    )
+
+    beat.set_up()
+
+    assert [row.name for row in await store.read_all()] == ["job"]
+    assert await store.read("configured") is None
+    assert await store.exists("configured") is False
+
+
+async def test_an_entry_without_its_task_raises(stub_app: Any, store: CeleryScheduleStore, beat: Beat) -> None:
+    await store.write(record("job", HOURLY))
+    client = stub_app.clients.client
+    definition = json.loads(await client.hget("redbeat:job", "definition"))
+    del definition["task"]
+    await client.hset("redbeat:job", "definition", json.dumps(definition))
+    with pytest.raises(KeyError, match="task"):
+        await store.read_all()

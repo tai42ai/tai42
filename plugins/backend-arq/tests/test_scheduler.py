@@ -557,10 +557,17 @@ async def test_task_scheduler_defers_the_next_run_from_the_end_of_a_long_run(fak
     [
         (60, 10, (49, 50)),
         (60, 90, (-31, -30)),
-        (60, 130, (59, 60)),
+        (60, 119, (-60, -59)),
+        (60, 121, (59, 60)),
         ("* * * * *", 150, (0, 60)),
     ],
-    ids=["ahead", "interval-a-little-late", "interval-over-a-minute-late", "crontab-late"],
+    ids=[
+        "ahead",
+        "interval-a-little-late",
+        "interval-just-under-a-minute-late",
+        "interval-just-over-a-minute-late",
+        "crontab-late",
+    ],
 )
 def test_the_next_slot_of_a_run_that_has_ended(cadence: int | str, slot_ago: float, next_in: tuple[int, int]) -> None:
     now = datetime.now(UTC)

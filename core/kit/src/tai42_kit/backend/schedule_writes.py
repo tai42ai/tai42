@@ -1,4 +1,4 @@
-"""What every schedule write door shares: the name and cadence checks, the stored job kwargs and the stored ownership.
+"""What every schedule write door shares: its checks, the stored job kwargs and the stored ownership.
 
 Each door that writes a schedule (the schedule branch tool, the write of a schedule at a session or
 an agent, update, and the import the platform's restore enters) checks what it writes, a name and a
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -26,6 +27,7 @@ from tai42_contract.backend.scheduling import (
     OwnedSchedule,
     ScheduleOwnership,
     ScheduleRecord,
+    posix_to_utc_iso,
 )
 
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
@@ -46,11 +48,32 @@ def check_name_supported(writer: ScheduleWriter, name: str, label: str) -> None:
 
 
 def check_cadence_supported(writer: ScheduleWriter, cadence: IntervalCadence | CrontabCadence, label: str) -> None:
-    """Raise ``UnsupportedScheduleError`` when ``writer`` cannot fire ``cadence``; ``label`` names the backend."""
+    """Raise ``UnsupportedScheduleError`` when ``writer`` cannot fire ``cadence``; ``label`` names the backend.
+
+    An interval whose first run is no date (:func:`check_next_run_supported`) is refused on every backend.
+    """
+    if isinstance(cadence, IntervalCadence):
+        check_next_run_supported(datetime.now(UTC).timestamp() + cadence.every)
     try:
         writer.check_cadence(cadence)
     except ValueError as exc:
         raise UnsupportedScheduleError(f"the {label} backend cannot fire this cadence: {exc}") from exc
+
+
+def check_next_run_supported(next_run_at_ts: float) -> None:
+    """Raise ``UnsupportedScheduleError`` for a next run outside the years 1970 to 9999.
+
+    No read can show a later one as a date, and the schedulers look for due runs from 1970 on.
+    """
+    try:
+        posix_to_utc_iso(next_run_at_ts)
+        shown = next_run_at_ts >= 0
+    except (ValueError, OverflowError, OSError):
+        shown = False
+    if not shown:
+        raise UnsupportedScheduleError(
+            f"a schedule's next run is a POSIX timestamp in seconds, in the years 1970 to 9999; got {next_run_at_ts!r}"
+        )
 
 
 def fired_kwargs(record: ScheduleRecord, tool_name_arg: str) -> dict[str, Any]:

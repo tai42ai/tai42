@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
@@ -180,6 +181,38 @@ async def test_update_next_run_at_ts_alone_moves_the_next_run(tools: SurfaceTool
     store.seed("s1")
     reply = await tools["backend_update_schedule"]("s1", next_run_at_ts=2_000_000_000.0)
     assert reply["next_run_at_ts"] == 2_000_000_000.0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"next_run_at_ts": float("nan")},
+        {"next_run_at_ts": float("inf")},
+        {"next_run_at_ts": 1e17},
+        {"next_run_at_ts": 1_797_949_106_000},
+        {"next_run_at_ts": -1.0},
+        {"next_run_in_ms": 10**20},
+        {"next_run_in_ms": -(10**14)},
+        {"new_schedule": 60, "next_run_at_ts": 1e17},
+        {"new_schedule": 1e12},
+    ],
+    ids=["nan", "inf", "huge", "milliseconds", "before-1970", "ms-huge", "ms-before-1970", "with-cadence", "interval"],
+)
+async def test_update_refuses_a_next_run_that_is_no_date_keeping_the_schedule(
+    tools: SurfaceTools, store: FakeStore, change: dict[str, Any]
+) -> None:
+    before = store.seed("s1")
+    with pytest.raises(UnsupportedScheduleError, match="in the years 1970 to 9999"):
+        await tools["backend_update_schedule"]("s1", **change)
+    assert store.schedules["s1"] == before
+
+
+async def test_update_takes_the_first_and_the_last_second_a_next_run_can_be(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    store.seed("s1")
+    for next_run in (0.0, 253_402_300_799.0):
+        assert (await tools["backend_update_schedule"]("s1", next_run_at_ts=next_run))["next_run_at_ts"] == next_run
 
 
 async def test_update_without_a_change_is_skipped(tools: SurfaceTools, store: FakeStore) -> None:

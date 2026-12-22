@@ -6,8 +6,8 @@ run now, exists, delete, share, unshare, the write of a schedule at a session or
 pair, and registers the schedule's
 owned kind over the same store. Each tool has one argument list and one reply on every backend; a
 status reply is ``{"status": ..., "name": name}``. What a store cannot represent is refused here,
-before any write: a name it cannot hold, a cadence its scheduler cannot fire, a paused schedule on a
-store that holds none.
+before any write: a name it cannot hold, a cadence its scheduler cannot fire, a next run that
+is no date, a paused schedule on a store that holds none.
 
 Every tool that names a schedule asks the one ownership check of it: the list answers the
 caller's reach, a get is a read, run now a use, and every write — update, pause, resume, delete,
@@ -48,6 +48,7 @@ from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
     check_name_supported,
+    check_next_run_supported,
     owned_schedule,
     owned_stored_schedule,
     written_ownership,
@@ -219,8 +220,10 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         - ``new_schedule``: seconds (int/float), a 5-field crontab string, or a cadence dict; the
           new cadence. Omitted, the cadence is kept.
         - ``next_run_in_ms``: the next run, in milliseconds from now.
-        - ``next_run_at_ts``: the next run, as a POSIX timestamp. Ignored when ``next_run_in_ms``
-          is given.
+        - ``next_run_at_ts``: the next run, as a POSIX timestamp in seconds. Ignored when
+          ``next_run_in_ms`` is given.
+
+        A next run already past is due at once; one before 1970 or after the year 9999 is refused.
 
         A new cadence without a next run first runs at its next time from now: one interval on, or the
         crontab's next match. Replies ``{"status": "updated", "name", "previous_schedule", "new_schedule",
@@ -239,6 +242,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             check_cadence_supported(store, cadence, label)
         if next_run_in_ms is not None:
             next_run_at_ts = datetime.now(UTC).timestamp() + next_run_in_ms / 1000.0
+        if next_run_at_ts is not None:
+            check_next_run_supported(next_run_at_ts)
         updated = await owner_wrote(
             name, OwnershipAct.EDIT, lambda _: store.update(name, cadence=cadence, next_run_at_ts=next_run_at_ts)
         )

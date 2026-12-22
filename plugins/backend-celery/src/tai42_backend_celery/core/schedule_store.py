@@ -12,7 +12,8 @@ The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
 ``ScheduleRowError`` dump, and its ``ownership`` field the schedule's ownership fields, a
 ``ScheduleOwnership`` dump.
 The zset also holds entries the beat keeps for itself, Celery's cleanup of old results and the app's
-``beat_schedule``: they fire a task of their own, never ``tool_execution``, and are no schedules here.
+``beat_schedule``. They are no schedules here: the first fires a task of its own, and RedBeat keeps the
+names of the others in its set of statics.
 Every read and write goes through the host's pooled Redis client. A name starting with ``:`` would
 take one of RedBeat's own keys beside the entries (its schedule zset, its lock, its statics), so none
 is held.
@@ -86,24 +87,26 @@ async def _read_entry(
     state the store never passed through. ``None`` when the entry and its member are both
     gone, and for an entry the beat keeps for itself; a member with no ``definition`` beside it raises ``KeyError``.
     """
+    name = key.removeprefix(settings.redbeat_key_prefix)
     async with r.pipeline(transaction=True) as pipe:
         pipe.hget(key, "definition")
         pipe.zscore(settings.redbeat_schedule_key, key)
         pipe.hget(key, _FIRE_ERROR_FIELD)
         pipe.hget(key, _OWNERSHIP_FIELD)
-        definition, score, fire_error, ownership = await pipe.execute()
+        pipe.sismember(settings.redbeat_statics_key, name)
+        definition, score, fire_error, ownership, static = await pipe.execute()
     if not definition:
         if score is None:
             return None
         raise KeyError(f"schedule zset lists {key!r} but hash {key!r} has no 'definition'")
     parsed = json.loads(_text(definition))
-    if parsed["task"] != TOOL_EXECUTION_TASK:
+    if static or parsed["task"] != TOOL_EXECUTION_TASK:
         return None
     return (
         parsed,
         None if score is None else float(score),
         None if fire_error is None else ScheduleRowError.model_validate_json(fire_error),
-        read_stored_ownership(key.removeprefix(settings.redbeat_key_prefix), ownership, key),
+        read_stored_ownership(name, ownership, key),
     )
 
 

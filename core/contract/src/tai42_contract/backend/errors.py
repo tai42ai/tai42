@@ -8,7 +8,10 @@ from tai42_contract.errors import ErrorKind, OperationError
 
 
 class UnsupportedScheduleError(OperationError):
-    """A schedule the backend cannot represent: a name its store cannot hold, or a cadence it cannot fire."""
+    """A schedule the backend cannot represent.
+
+    A name its store cannot hold, a cadence it cannot fire, or a next run that is no date.
+    """
 
     status: ClassVar[int] = 400
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.BAD_INPUT

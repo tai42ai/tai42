@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 import pytest
-from arq.constants import in_progress_key_prefix, job_key_prefix
+from arq.constants import abort_jobs_ss, in_progress_key_prefix, job_key_prefix
 from redis import ConnectionError as RedisConnectionError
 from redis.asyncio.client import Pipeline
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
@@ -55,6 +55,7 @@ async def test_a_resume_moves_a_run_that_came_while_paused_to_the_cadence_s_next
     arq_redis: Any, cadence: IntervalCadence | CrontabCadence, overdue: float, ahead: tuple[float, float]
 ) -> None:
     store = await _stored(cadence, paused=True, next_run_in=-overdue)
+    replaced = await _pending(arq_redis)
 
     assert await store.set_paused(_NAME, False) is True
 
@@ -63,6 +64,7 @@ async def test_a_resume_moves_a_run_that_came_while_paused_to_the_cadence_s_next
     assert stored.paused is False
     assert stored.next_run_at_ts is not None
     assert ahead[0] < stored.next_run_at_ts - time.time() <= ahead[1]
+    assert await arq_redis.zscore(abort_jobs_ss, replaced) is not None
     due_ms = await arq_redis.zscore(SETTINGS_QUEUE, await _pending(arq_redis))
     assert due_ms / 1000 == pytest.approx(stored.next_run_at_ts, abs=1)
 
@@ -242,3 +244,43 @@ async def test_a_resume_of_a_schedule_whose_job_was_lost_queues_its_next_run(
     assert stored.paused is False
     assert stored.next_run_at_ts - time.time() == pytest.approx(queued_in, abs=5)
     assert await _queued_in(arq_redis) == pytest.approx(queued_in, abs=5)
+
+
+async def test_a_resume_waits_for_the_schedule_s_lock(arq_redis: Any) -> None:
+    store = await _stored(IntervalCadence(every=3600), paused=True, next_run_in=-10)
+    async with scheduler.schedule_lock(arq_redis, _NAME):
+        resume = asyncio.ensure_future(store.set_paused(_NAME, False))
+        await asyncio.sleep(0.3)
+        assert not resume.done()
+        assert (await arq_redis.hget(f"arq:schedule:{_NAME}", "paused")) == b"true"
+    assert await resume is True
+
+
+async def test_a_next_run_days_past_is_queued_at_once(arq_redis: Any) -> None:
+    await _stored(IntervalCadence(every=3600), paused=False, next_run_in=-3 * 86400)
+    assert await _queued_in(arq_redis) == pytest.approx(0, abs=5)
+
+
+@pytest.mark.parametrize("act", ["resume", "update", "write"])
+async def test_an_act_that_queues_a_lost_schedule_s_next_run_clears_its_recovery_error(
+    arq_redis: Any, monkeypatch: pytest.MonkeyPatch, act: str
+) -> None:
+    store = await _stored(IntervalCadence(every=3600), paused=False, next_run_in=50)
+    await arq_redis.delete(job_key_prefix + await _pending(arq_redis))
+    _drop_the_next_enqueue(monkeypatch)
+    await scheduler.recover_stalled_schedules({"redis": arq_redis})
+    failed = await store.read(_NAME)
+    assert failed is not None
+    assert failed.error is not None
+
+    if act == "resume":
+        assert await store.set_paused(_NAME, False) is True
+    elif act == "update":
+        assert await store.update(_NAME, cadence=None, next_run_at_ts=time.time() + 100) is True
+    else:
+        await _stored(IntervalCadence(every=3600), paused=False, next_run_in=50)
+
+    healed = await store.read(_NAME)
+    assert healed is not None
+    assert healed.error is None
+    assert await _queued_in(arq_redis) > 0

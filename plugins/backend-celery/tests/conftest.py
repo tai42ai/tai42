@@ -287,6 +287,10 @@ class FakePipeline:
         self._commands.append(("zscore", (zset, member)))
         return self
 
+    def sismember(self, key: str, member: str) -> FakePipeline:
+        self._commands.append(("sismember", (key, member)))
+        return self
+
     def hexists(self, key: str, field: str) -> FakePipeline:
         self._commands.append(("hexists", (key, field)))
         return self
@@ -341,6 +345,9 @@ class FakeRedis:
 
     async def zscore(self, _zset: str, member: str) -> Any:
         return self.zset.get(member)
+
+    async def sismember(self, _key: str, _member: str) -> int:
+        return 0
 
     async def zadd(self, _zset: str, mapping: dict[str, float]) -> int:
         self.zset.update(mapping)

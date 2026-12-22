@@ -173,8 +173,9 @@ worker it waits in does not cut it.
 
 ## A schedule's long run
 
-A schedule waits for the run it started. An interval's next run that comes meanwhile
-starts when that run ends; a crontab's, or one more than a minute late, is passed over.
+A schedule waits for the run it started. An interval's runs that come meanwhile start one
+after another when it ends, as long as each is at most a minute late; later ones, and a
+crontab's, are passed over.
 
 ## Schedule recovery
 
@@ -184,8 +185,9 @@ that has passed. A resume restarts such a schedule too. A schedule it cannot rec
 (its record throws every tick) is recorded as an operator-visible error state
 rather than only logged: its `backend_list_schedules` row carries `error`
 (`message`, the failure detail, and `at_iso`, an ISO-8601 timestamp), and so does
-`backend_get_schedule`. It is null on a healthy schedule and is cleared on any later
-tick that finds the schedule healthy or restarts it. A fire refused because the
+`backend_get_schedule`. It is cleared as soon as a next run is queued again, by a
+restart, a resume, an update or an import, and by a later check that finds the
+schedule healthy. A fire refused because the
 schedule's identity cannot be bound is recorded the same way, until a later fire
 binds; the row carries the later of the two failures.
 

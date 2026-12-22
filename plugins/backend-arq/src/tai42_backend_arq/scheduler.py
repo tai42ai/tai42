@@ -164,7 +164,8 @@ async def _enqueue_pending_job(
 ) -> Any:
     """Name a new pending job in the schedule's hash, with ``mapping_updates``, and enqueue it.
 
-    The caller holds the schedule's lock.
+    The caller holds the schedule's lock. A run already past is due at once: arq keeps a job no longer than
+    a day after its due time, and refuses one older. The queued run ends a recorded recovery failure.
     """
     next_job_id = uuid.uuid4().hex
     # Name the replacement id in the hash BEFORE enqueueing the job under it,
@@ -179,7 +180,7 @@ async def _enqueue_pending_job(
         task_scheduler.__qualname__,
         schedule_name,
         _job_id=next_job_id,
-        _defer_by=defer_by,
+        _defer_by=max(defer_by, 0.0),
         _queue_name=arq_settings().queue_name,
     )
     if next_job is None:
@@ -187,7 +188,13 @@ async def _enqueue_pending_job(
         raise RuntimeError(
             f"Schedule '{schedule_name}': arq did not confirm that its next run (job {next_job_id}) was queued"
         )
+    await _clear_recovery_error(redis, schedule_name)
     return next_job
+
+
+async def _clear_recovery_error(redis: Any, schedule_name: str) -> None:
+    """Drop the watchdog's recorded failure of a schedule that has a live job."""
+    await redis.hdel(arq_settings().arq_schedule_key(schedule_name), "recovery_error", "recovery_failed_at")
 
 
 async def abort_schedule_task(key: str) -> None:
@@ -270,8 +277,8 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
 
     A per-schedule failure is not fatal: it is logged and recorded onto that schedule's
     hash (``recovery_error`` / ``recovery_failed_at``) so it is operator-visible via
-    the schedule read tools, and cleared on any later tick that processes the running
-    schedule without raising and finds it healthy or restarts it.
+    the schedule read tools, and cleared by the next run queued for the schedule or by a later
+    tick that finds the running schedule healthy.
     """
     redis = ctx["redis"]
     settings = arq_settings()
@@ -304,7 +311,7 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
 
             # This tick processed the running schedule without raising: a recorded
             # transient error no longer applies, so it stops reading as errored.
-            await redis.hdel(key, "recovery_error", "recovery_failed_at")
+            await _clear_recovery_error(redis, name)
 
         except Exception as exc:
             # One broken schedule must not stop recovery of the rest. The fault is
