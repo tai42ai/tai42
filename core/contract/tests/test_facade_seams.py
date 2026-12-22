@@ -206,6 +206,13 @@ def test_app_tools_declares_the_run_time_tier_accessors():
         assert name in members, f"AppTools is missing {name}"
 
 
+def test_app_tools_declares_the_read_of_a_branchs_origin():
+    from tai42_contract.tools import AppTools
+
+    assert "base_of" in protocol_members(AppTools)
+    assert get_type_hints(AppTools.base_of) == {"name": str, "return": str}
+
+
 def test_tools_tier_reuses_the_route_action_vocabulary():
     from tai42_contract.app import RouteAction
     from tai42_contract.tools import AppTools

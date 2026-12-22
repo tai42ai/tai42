@@ -443,6 +443,14 @@ class AppTools(Protocol):
         """
         ...
 
+    def base_of(self, name: str) -> str:
+        """The tool ``name`` was produced from, and ``name`` itself when it is no extension branch.
+
+        A branch answers the one tool its extensions were applied to, however many it stacks. A preset is no branch, so
+        it answers itself, and a preset's branch answers the preset. An unknown name answers itself.
+        """
+        ...
+
     def remove_tool(self, name: str) -> None:
         """Remove the tool registered under ``name``."""
         ...
