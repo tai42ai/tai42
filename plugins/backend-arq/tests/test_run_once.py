@@ -20,23 +20,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable
 from typing import Any, cast
 
 import pytest
 from arq.connections import ArqRedis
 from arq.constants import in_progress_key_prefix, retry_key_prefix
 from arq.jobs import Job, JobStatus
-from tai42_kit.fork_gate import fork_gate
 
 from tai42_backend_arq import scheduler
 from tai42_backend_arq.scheduler import wait_job_result
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
-from tai42_backend_arq.worker import ArqWorkerRuntime
 
 #: The failure a caller and the failed-task listing read for a job whose run was cut.
-from .conftest import SCHEDULE_OWNERSHIP_JSON
+from .conftest import SCHEDULE_OWNERSHIP_JSON, built_worker, unlocked_schedule
 
 _CUT_TYPE = "JobRunCutError"
 _CUT = "JobRunCutError('the run was cut (its worker died or was stopped mid-run) and is not run again')"
@@ -57,26 +54,9 @@ async def _dispatch(queue: ArqRedis, **arguments: Any) -> Job:
     return job
 
 
-@asynccontextmanager
-async def _worker(*options: str) -> AsyncIterator[ArqWorkerRuntime]:
-    """A built worker runtime for the block, standing for a worker process of its own, closed on exit.
-
-    The fork guard a build installs is process-wide and takes one worker's tick, so it is dropped
-    when the block ends, as that worker's process would end, and the next worker installs its own.
-    """
-    with fork_gate.without_fork_guard():
-        runtime = ArqWorkerRuntime.from_args(list(options))
-        runtime.bind_progress(lambda *, next_within: None)
-        await runtime.build()
-        try:
-            yield runtime
-        finally:
-            await runtime.aclose()
-
-
 async def _drain_burst() -> None:
     """Run one burst worker until its queue is empty."""
-    async with _worker("--burst") as runtime:
+    async with built_worker("--burst") as runtime:
         await asyncio.wait_for(runtime.run_on_loop(), _STARTS_WITHIN)
 
 
@@ -120,7 +100,7 @@ async def test_a_job_cut_by_a_cold_stop_is_refused_at_its_next_pickup(stub_app, 
     stub_app.tools.reply.side_effect = body
     job = await _dispatch(queue, text="hi")
 
-    async with _worker() as runtime:
+    async with built_worker() as runtime:
         run = asyncio.ensure_future(runtime.run_on_loop())
         await asyncio.wait_for(entered.wait(), _STARTS_WITHIN)
         runtime.request_terminate()
@@ -174,23 +154,17 @@ async def _schedule(queue: ArqRedis, name: str) -> Job:
     return driver
 
 
-@asynccontextmanager
-async def _unlocked(redis: Any, schedule_name: str) -> AsyncIterator[None]:
-    yield
-
-
 async def test_a_schedule_driver_picked_up_again_moves_the_schedule_on_without_firing(
     stub_app, queue, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger=scheduler.__name__)
-    # The schedule lock releases through a Lua script, which the fake server does not run.
-    monkeypatch.setattr(scheduler, "schedule_lock", _unlocked)
+    monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
     name = "every-minute"
     driver = await _schedule(queue, name)
     await queue.incr(retry_key_prefix + driver.job_id)
 
     # Not a burst run: the driver defers its own replacement, which a burst worker would wait for.
-    async with _worker() as runtime:
+    async with built_worker() as runtime:
         run = asyncio.ensure_future(runtime.run_on_loop())
         assert await wait_job_result(driver, timeout=_STARTS_WITHIN) is None
         runtime.request_drain()

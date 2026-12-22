@@ -71,6 +71,7 @@ from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door
 from tai42_kit.backend.schedule_tools import NO_CHANGES, register_schedule_tools
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
+    check_name_supported,
     fired_kwargs,
     owned_schedule,
     read_stored_ownership,
@@ -145,6 +146,7 @@ __all__ = [
     "carry_forwarded_fire",
     "check_backend_declarations",
     "check_cadence_supported",
+    "check_name_supported",
     "check_queue_label",
     "check_runtime_declarations",
     "check_tool_surface",

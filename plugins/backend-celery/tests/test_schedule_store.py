@@ -2,40 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+import json
+from typing import Any
 
 import pytest
-from celery.schedules import crontab, schedule
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
+from redbeat import RedBeatSchedulerEntry
+from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, ScheduleRowError
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
 
-from tai42_backend_celery.core import schedule_store
+from tai42_backend_celery.core.app import celery_app
+from tai42_backend_celery.core.redbeat_mapping import to_celery_schedule
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
-from tai42_backend_celery.core.settings import celery_settings
 
+from ._beat_clock import HOURLY, Beat, record
 from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, FakeRedis
-
-
-class _FakeEntry:
-    instances: ClassVar[list[_FakeEntry]] = []
-
-    def __init__(self, **kwargs: Any) -> None:
-        self.kwargs = kwargs
-        self.calls: list[str] = []
-        type(self).instances.append(self)
-
-    def save(self) -> None:
-        self.calls.append("save")
-
-    def reschedule(self) -> None:
-        self.calls.append("reschedule")
-
-
-@pytest.fixture
-def fake_entry(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> type[_FakeEntry]:
-    _FakeEntry.instances = []
-    monkeypatch.setattr(schedule_store, "RedBeatSchedulerEntry", _FakeEntry)
-    return _FakeEntry
 
 
 def _record(cadence: Any, *, paused: bool = False) -> ScheduleRecord:
@@ -78,57 +58,80 @@ def test_the_store_takes_a_cadence_beat_fires(cadence: IntervalCadence | Crontab
     CeleryScheduleStore().check_cadence(cadence)
 
 
-async def test_write_saves_an_interval_entry_naming_the_tool(fake_entry: type[_FakeEntry]) -> None:
-    await CeleryScheduleStore().write(_record(IntervalCadence(every=30)))
+async def test_write_stores_the_entry_redbeat_s_own_save_stores(
+    stub_app: Any, store: CeleryScheduleStore, beat: Beat
+) -> None:
+    client = stub_app.clients.client
+    for cadence in (
+        IntervalCadence(every=30),
+        IntervalCadence(every=30, relative=True),
+        CrontabCadence(minute="0", hour="9", day_of_week="1"),
+    ):
+        for paused in (False, True):
+            await store.write(_record(cadence, paused=paused))
+            written = json.loads(await client.hget("redbeat:nightly", "definition"))
+            assert written["kwargs"] == {
+                "b": "x",
+                SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
+                "backend_tool_name": "sample_tool",
+            }
+            await client.delete("redbeat:nightly")
 
-    (entry,) = fake_entry.instances
-    # Beat drops a schedule member with no definition, so the entry is saved first.
-    assert entry.calls == ["save", "reschedule"]
-    assert entry.kwargs["name"] == "nightly"
-    assert entry.kwargs["task"] == "celery.tool_execution"
-    assert isinstance(entry.kwargs["schedule"], schedule)
-    assert entry.kwargs["schedule"].run_every.total_seconds() == 30.0
-    assert entry.kwargs["args"] == [1]
-    assert entry.kwargs["kwargs"] == {
-        "b": "x",
-        SCHEDULE_DOOR_ARG: "nightly",
-        SCHEDULE_TARGET_KIND_ARG: "tool",
-        "backend_tool_name": "sample_tool",
-    }
-    assert entry.kwargs["enabled"] is True
+            RedBeatSchedulerEntry(
+                name="nightly",
+                task="celery.tool_execution",
+                schedule=to_celery_schedule(cadence),
+                args=[1],
+                kwargs=written["kwargs"],
+                enabled=not paused,
+                app=celery_app,
+            ).save()
+
+            assert written == json.loads(await client.hget("redbeat:nightly", "definition"))
 
 
 async def test_write_stores_the_ownership_beside_the_entry_and_set_ownership_rewrites_it_alone(
-    fake_entry: type[_FakeEntry], fake_redis: FakeRedis
+    fake_redis: FakeRedis,
 ) -> None:
     store = CeleryScheduleStore()
     await store.write(_record(IntervalCadence(every=30)))
-    key = celery_settings().redbeat_task_key("nightly")
-    assert fake_redis.hashes[key]["ownership"] == SCHEDULE_OWNERSHIP_JSON
-    assert await store.set_ownership("nightly", SCHEDULE_OWNERSHIP) is False
-    fake_redis.hashes[key]["definition"] = "{}"
+    entry = fake_redis.hashes["redbeat:nightly"]
+    assert entry["ownership"] == SCHEDULE_OWNERSHIP_JSON
+    kept = {field: value for field, value in entry.items() if field != "ownership"}
     shared = SCHEDULE_OWNERSHIP.model_copy(update={"visibility": "shared", "shared_with": "*"})
     assert await store.set_ownership("nightly", shared) is True
-    assert fake_redis.hashes[key] == {"ownership": shared.model_dump_json(), "definition": "{}"}
+    assert fake_redis.hashes == {"redbeat:nightly": {**kept, "ownership": shared.model_dump_json()}}
 
 
-async def test_write_saves_a_crontab_entry(fake_entry: type[_FakeEntry]) -> None:
-    await CeleryScheduleStore().write(_record(CrontabCadence(minute="0", hour="9", day_of_week="1")))
-
-    (entry,) = fake_entry.instances
-    assert isinstance(entry.kwargs["schedule"], crontab)
-    assert entry.kwargs["schedule"]._orig_day_of_week == "1"
-
-
-async def test_write_keeps_a_relative_interval(fake_entry: type[_FakeEntry]) -> None:
-    await CeleryScheduleStore().write(_record(IntervalCadence(every=30, relative=True)))
-
-    (entry,) = fake_entry.instances
-    assert entry.kwargs["schedule"].relative is True
+async def test_a_hash_without_a_definition_is_no_schedule(fake_redis: FakeRedis) -> None:
+    store = CeleryScheduleStore()
+    refusal = ScheduleRowError(message="refused", at_iso="2026-02-01T00:00:00+00:00")
+    stray = {"redbeat:nightly": {"fire_error": refusal.model_dump_json()}}
+    fake_redis.hashes = {key: dict(fields) for key, fields in stray.items()}
+    assert await store.exists("nightly") is False
+    assert await store.set_ownership("nightly", SCHEDULE_OWNERSHIP) is False
+    assert await store.set_fire_error("nightly", None) is False
+    assert fake_redis.hashes == stray
+    assert await store.delete("nightly") is False
 
 
-async def test_write_saves_a_paused_record_as_a_redbeat_disabled_entry(fake_entry: type[_FakeEntry]) -> None:
-    await CeleryScheduleStore().write(_record(IntervalCadence(every=30), paused=True))
+# --- names -------------------------------------------------------------------
 
-    (entry,) = fake_entry.instances
-    assert entry.kwargs["enabled"] is False
+
+@pytest.mark.parametrize("name", [":lock", ":statics", ":schedule"])
+def test_the_store_refuses_a_name_of_redbeat_s_own_keys(name: str) -> None:
+    with pytest.raises(ValueError, match="a name starting with ':' is one of RedBeat's own keys"):
+        CeleryScheduleStore().check_name(name)
+
+
+async def test_a_name_starting_with_redbeat_s_prefix_is_an_ordinary_name(
+    store: CeleryScheduleStore, beat: Beat
+) -> None:
+    store.check_name("redbeat:x")
+    await store.write(record("redbeat:x", HOURLY))
+    await store.write(record("x", HOURLY))
+    assert [row.name for row in await store.read_all()] == ["redbeat:x", "x"]
+    assert await store.delete("redbeat:x") is True
+    assert [row.name for row in await store.read_all()] == ["x"]
+    assert await store.exists("redbeat:x") is False

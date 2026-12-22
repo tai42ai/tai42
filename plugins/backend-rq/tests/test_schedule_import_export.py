@@ -11,22 +11,19 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from rq.job import Job
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_rq import schedule_store
-from tai42_backend_rq.settings import rq_settings
 
 from .conftest import (
     SCHEDULE_OWNERSHIP,
     SCHEDULE_OWNERSHIP_JSON,
     FakeScheduledJob,
-    FakeSyncRedis,
-    _make_stateful_scheduler,
-    _patch_redis,
     backend_tools,
     bind_stored_schedules,
-    scheduler_factory,
 )
 
 tools = backend_tools()
@@ -246,25 +243,22 @@ async def test_import_relative_interval_is_refused_per_row(monkeypatch):
     assert "sched-rel" not in store
 
 
+# rq-scheduler 0.14.0 reads a zset score through the deprecated ``datetime.utcfromtimestamp``.
+@pytest.mark.filterwarnings("ignore:datetime.datetime.utcfromtimestamp:DeprecationWarning")
 async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     """A failure mid-apply on an existing name (under overwrite) records the error and
-    leaves the prior schedule intact — no pre-cancel destroys it."""
-    store = {
-        "sched-1": FakeScheduledJob(
-            "sched-1",
-            kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "orig"},
-            meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
-        ),
-    }
+    leaves the prior schedule intact."""
+    import fakeredis
 
-    class FailingScheduler(_make_stateful_scheduler(store)):
-        """Applies fail, but existence/cancel behave normally, so we can prove the old survives."""
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(fakeredis.FakeRedis()))
+    created = await tools.backend_import_schedules([_record("sched-1", tool="orig")])
+    assert created["created"] == 1
+    before = await schedule_store.RqScheduleStore().read_all()
 
-        def schedule(self, **kwargs):
-            raise RuntimeError("apply boom")
+    def failing_save(job, *args, **kwargs):
+        raise RuntimeError("apply boom")
 
-    monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(FailingScheduler))
-    _patch_redis(monkeypatch, FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: {"sched-1": 1.0}}))
+    monkeypatch.setattr(Job, "save", failing_save)
 
     result = await tools.backend_import_schedules(
         [_record("sched-1", tool="new", cadence={"kind": "interval", "every": 300})], "overwrite"
@@ -274,7 +268,5 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     assert result["skipped"] == 0
     assert len(result["errors"]) == 1
     assert "apply boom" in result["errors"][0]["error"]
-    # The prior schedule survived — it was never cancelled before the failing apply.
-    assert "sched-1" in store
-    assert store["sched-1"].kwargs == {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "orig"}
-    assert store["sched-1"].meta == {"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON}
+    # The prior schedule survived, its definition and its next run unchanged.
+    assert await schedule_store.RqScheduleStore().read_all() == before

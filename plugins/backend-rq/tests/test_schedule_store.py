@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from rq.job import Job
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, ScheduleRowError
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
@@ -44,7 +45,7 @@ def applied(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     calls: list[tuple[Any, ...]] = []
 
     async def fake_apply(
-        scheduler: Any, norm: Any, func: Any, args: Any, kwargs: Any, name: Any, *, extra_meta: Any
+        connection: Any, norm: Any, func: Any, args: Any, kwargs: Any, name: Any, *, extra_meta: Any
     ) -> None:
         calls.append((norm, func, args, kwargs, name))
         assert extra_meta == {"ownership": SCHEDULE_OWNERSHIP_JSON}
@@ -76,12 +77,19 @@ def test_the_store_takes_a_cadence_rq_fires(cadence: IntervalCadence | CrontabCa
     schedule_store.RqScheduleStore().check_cadence(cadence)
 
 
+@pytest.mark.parametrize("name", ["my schedule", "nightly.report", "team:nightly", "reports/nightly", ""])
+def test_the_store_refuses_a_name_rq_takes_as_no_job_s_id(name: str) -> None:
+    with pytest.raises(ValueError, match=r"^a name holds only letters, numbers, underscores and dashes$"):
+        schedule_store.RqScheduleStore().check_name(name)
+
+
+def test_the_store_takes_a_name_rq_takes_as_a_job_s_id() -> None:
+    schedule_store.RqScheduleStore().check_name("Nightly_report-2")
+
+
 async def test_write_schedules_tool_execution_naming_the_tool(
-    applied: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+    applied: list[tuple[Any, ...]],
 ) -> None:
-    monkeypatch.setattr(
-        schedule_store, "scheduler_for", scheduler_factory(lambda queue_name=None, connection=None: object())
-    )
     await schedule_store.RqScheduleStore().write(_record())
 
     [(norm, func, args, kwargs, name)] = applied
@@ -104,25 +112,20 @@ async def test_write_refuses_a_paused_record(applied: list[tuple[Any, ...]]) -> 
     assert applied == []
 
 
-async def test_write_binds_the_settings_queue_name(
-    applied: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The scheduler enqueues due jobs onto the ``queue_name`` setting's queue, so a schedule
+async def test_write_binds_the_settings_queue_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The schedule's job names the ``queue_name`` setting's queue, so a schedule
     fires onto the same per-stack queue the worker consumes."""
-    captured: dict[str, Any] = {}
+    import fakeredis
 
-    def fake_scheduler(queue_name: Any = None, connection: Any = None, queue_class: Any = None) -> Any:
-        captured["queue_name"] = queue_name
-        captured["queue_class"] = queue_class
-        return object()
-
-    settings = RqSettings(queue_name="tai42_e2e_abc123:default")
-    monkeypatch.setattr(schedules_module, "rq_settings", lambda: settings)
-    monkeypatch.setattr(schedules_module, "FireScheduler", fake_scheduler)
+    redis = fakeredis.FakeRedis()
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(redis))
+    monkeypatch.setattr(schedules_module, "rq_settings", lambda: RqSettings(queue_name="tai42_e2e_abc123:default"))
 
     await schedule_store.RqScheduleStore().write(_record())
 
-    assert captured == {"queue_name": "tai42_e2e_abc123:default", "queue_class": TaskBudgetQueue}
+    job = Job.fetch("nightly", connection=redis)
+    assert job.origin == "tai42_e2e_abc123:default"
+    assert isinstance(schedules_module.scheduler_for(redis).get_queue_for_job(job), TaskBudgetQueue)
 
 
 async def test_an_update_of_a_schedule_gone_meanwhile_is_false(monkeypatch: pytest.MonkeyPatch) -> None:

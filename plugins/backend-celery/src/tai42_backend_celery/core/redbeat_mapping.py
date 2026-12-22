@@ -6,7 +6,7 @@ RedBeat stores an entry's schedule as its own JSON (``RedBeatJSONEncoder``): an 
 (keys in that order). :func:`to_redbeat` emits exactly that dict, so a definition this backend
 writes itself is byte-identical to one RedBeat's encoder writes; :func:`from_redbeat` reads
 either back as the typed cadence; :func:`to_celery_schedule` builds the Celery schedule object
-a ``RedBeatSchedulerEntry`` saves.
+an entry's next run is reckoned with.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def from_redbeat(stored: Mapping[str, Any]) -> IntervalCadence | CrontabCadence:
 
 
 def to_celery_schedule(cadence: IntervalCadence | CrontabCadence) -> schedule | crontab:
-    """The Celery schedule object a ``RedBeatSchedulerEntry`` saves for ``cadence``."""
+    """The Celery schedule object that reckons the next run of ``cadence``."""
     if isinstance(cadence, IntervalCadence):
         return schedule(run_every=timedelta(seconds=cadence.every), relative=cadence.relative)
     return crontab(

@@ -81,6 +81,9 @@ def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
 class ArqScheduleStore:
     """The Redis-hash store of arq's schedules."""
 
+    def check_name(self, name: str) -> None:
+        """Take every name: a schedule's name is the end of its hash's key, which holds any text."""
+
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` for a cadence the arq scheduler cannot fire.
 
@@ -150,12 +153,33 @@ class ArqScheduleStore:
         return True
 
     async def set_paused(self, name: str, paused: bool) -> bool:
-        """Write the hash's ``paused`` flag; the pending job reads it when it fires."""
+        """Write the hash's ``paused`` flag; the pending job reads it when it fires.
+
+        A resume of a paused schedule whose next run has come replaces the pending job in the same
+        transition, due at the cadence's next run from now.
+        """
         key = arq_settings().arq_schedule_key(name)
-        async with pool.arq_connection() as arq_redis, schedule_lock(arq_redis, name):
-            if not await arq_redis.exists(key):
-                return False
-            await arq_redis.hset(key, "paused", "true" if paused else "false")
+        async with pool.arq_connection() as arq_redis:
+            if not paused:
+                data = await arq_redis.hgetall(key)
+                if not data:
+                    return False
+                stored = _stored(name, data)
+                now = datetime.now(UTC)
+                if stored.paused and (stored.next_run_at_ts or 0.0) <= now.timestamp():
+                    defer_by, last_scheduled_ts = next_run_after(derive_cron_or_interval(stored.cadence), now)
+                    next_job = await safe_schedule_transition(
+                        arq_redis,
+                        name,
+                        defer_by=defer_by,
+                        last_scheduled_ts=last_scheduled_ts,
+                        mapping_updates={"paused": "false"},
+                    )
+                    return next_job is not None
+            async with schedule_lock(arq_redis, name):
+                if not await arq_redis.exists(key):
+                    return False
+                await arq_redis.hset(key, "paused", "true" if paused else "false")
         return True
 
     async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:

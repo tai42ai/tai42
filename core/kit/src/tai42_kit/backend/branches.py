@@ -38,7 +38,7 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.job_context import assert_not_in_job
-from tai42_kit.backend.schedule_writes import check_cadence_supported, written_ownership
+from tai42_kit.backend.schedule_writes import check_cadence_supported, check_name_supported, written_ownership
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.task_options import (
     BACKEND_TASK_OPTS,
@@ -118,6 +118,16 @@ def register_task_branches(
         sig = add_signature_params(func, task_opts, exclude_fastmcp_ctx=True)
         return _branch(func, raw_name, sig.replace(return_annotation=dict[str, Any]), func_impl, doc)
 
+    tai42_app.extensions.extension(sync_task, kind=ExtensionKind.BACKEND, name=SYNC_TASK_EXTENSION)
+    tai42_app.extensions.extension(async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION)
+    _register_schedule_branch(schedules, settings, label)
+
+
+def _register_schedule_branch(
+    schedules: ScheduleStore, settings: Callable[[], BackendDispatchSettings], label: str
+) -> None:
+    """Register the schedule branch extension, which writes through ``schedules`` and queues nothing."""
+
     def schedule_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
         """Branch ``func`` into ``<name>_schedule_task``: write a recurring schedule firing it."""
         raw_name = f"{name}{SCHEDULE_BRANCH_SUFFIX}"
@@ -130,6 +140,7 @@ def register_task_branches(
             schedule_name = kwargs.pop(SCHEDULE_NAME_KEY, None)
             if not schedule_name:
                 raise ValueError(f"{SCHEDULE_NAME_KEY} is required")
+            check_name_supported(schedules, schedule_name, label)
             cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(kwargs.pop(SCHEDULE_CADENCE_KEY))
             check_cadence_supported(schedules, cadence, label)
             # The record names the fired tool on its own; the writer stores it under the tool-name argument.
@@ -153,8 +164,6 @@ def register_task_branches(
         sig = add_signature_params(func, {**SCHEDULE_OPTS, **SCHEDULE_STAMPED_DOOR_OPTS}, exclude_fastmcp_ctx=True)
         return _branch(func, raw_name, sig.replace(return_annotation=inspect.Signature.empty), func_impl, doc)
 
-    tai42_app.extensions.extension(sync_task, kind=ExtensionKind.BACKEND, name=SYNC_TASK_EXTENSION)
-    tai42_app.extensions.extension(async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION)
     tai42_app.extensions.extension(schedule_task, kind=ExtensionKind.BACKEND, name=SCHEDULE_EXTENSION)
 
 

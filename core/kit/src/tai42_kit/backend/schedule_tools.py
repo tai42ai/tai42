@@ -6,7 +6,8 @@ run now, exists, delete, share, unshare, the write of a schedule at a session or
 pair, and registers the schedule's
 owned kind over the same store. Each tool has one argument list and one reply on every backend; a
 status reply is ``{"status": ..., "name": name}``. What a store cannot represent is refused here,
-before any write: a paused schedule on a store that holds none, a cadence its scheduler cannot fire.
+before any write: a name it cannot hold, a cadence its scheduler cannot fire, a paused schedule on a
+store that holds none.
 
 Every tool that names a schedule asks the one ownership check of it: the list answers the
 caller's reach, a get is a read, run now a use, and every write — update, pause, resume, delete,
@@ -46,6 +47,7 @@ from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
+    check_name_supported,
     owned_schedule,
     owned_stored_schedule,
     written_ownership,
@@ -361,6 +363,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         a name already stored is its owner's edit, its ownership kept.
         """
         assert_platform_schedule_write()
+        check_name_supported(store, name, label)
         record_cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(cadence)
         check_cadence_supported(store, record_cadence, label)
         async with written_ownership(store, name) as ownership:
@@ -419,9 +422,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         stored is left untouched and its row's index listed in ``skipped_existing``; under
         ``overwrite`` it is replaced. A new name is created under both.
 
-        A record the backend cannot represent is refused as an error row before any write: a
-        cadence its scheduler cannot fire, and a paused record on a backend that holds no paused
-        schedule (counted in ``skipped`` too). A record that fails validation, whose arguments have
+        A record the backend cannot represent is refused as an error row before any write: a name
+        its store cannot hold, a cadence its scheduler cannot fire, and a paused record on a backend
+        that holds no paused schedule (counted in ``skipped`` too). A record that fails validation, whose arguments have
         no faithful JSON form, or whose write fails is an error row with its reason; the other
         records still import.
 
@@ -440,6 +443,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
                 owned_schedule(record)
                 job_args, job_kwargs = job_arguments(record.args, record.kwargs)
                 record = record.model_copy(update={"args": job_args, "kwargs": job_kwargs})
+                check_name_supported(store, record.name, label)
                 check_cadence_supported(store, record.cadence, label)
                 if record.paused and not store.holds_paused:
                     skipped += 1

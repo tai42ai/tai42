@@ -5,13 +5,15 @@ name, args, kwargs, cadence and RedBeat's ``enabled`` flag, the negation of ``pa
 field the last run and a next run set by hand) plus its member in the schedule zset
 ``redbeat::schedule``, keyed by the entry key and scored with the next run's timestamp in whole
 seconds. ``meta`` decides when Beat fires the entry (:mod:`~tai42_backend_celery.core.entry_firing`)
-and the score when Beat loads it, so the two are always written together. Every entry is a zset
-member, paused or not: Beat passes over a paused entry's runs and moves its next run on.
+and the score when Beat loads it, so the two are always written together. Each write of a schedule's
+runs is one transaction, which Beat's own claim of a fire meets whole or not at all. Every entry is
+a zset member, paused or not: Beat passes over a paused entry's runs and moves its next run on.
 The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
 ``ScheduleRowError`` dump, and its ``ownership`` field the schedule's ownership fields, a
 ``ScheduleOwnership`` dump.
-The reads go through the host's pooled Redis client; the write saves through RedBeat itself.
-A name is taken bare or with RedBeat's key prefix.
+Every read and write goes through the host's pooled Redis client. A name starting with ``:`` would
+take one of RedBeat's own keys beside the entries (its schedule zset, its lock, its statics), so none
+is held.
 """
 
 from __future__ import annotations
@@ -24,7 +26,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from celery.schedules import ParseException
-from redbeat import RedBeatSchedulerEntry
 from redbeat.decoder import RedBeatJSONEncoder
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
@@ -39,6 +40,7 @@ from tai42_kit.backend import fired_kwargs, read_stored_ownership
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_backend_celery.core.app import celery_app
+from tai42_backend_celery.core.entry_firing import ScheduledEntry, cadence_from_now, queue_run_state
 from tai42_backend_celery.core.redbeat_mapping import from_redbeat, to_celery_schedule, to_redbeat
 from tai42_backend_celery.core.settings import CelerySettings, celery_settings
 from tai42_backend_celery.core.tasks import TOOL_EXECUTION_TASK, tool_execution
@@ -48,6 +50,9 @@ _FIRE_ERROR_FIELD = "fire_error"
 
 #: The hash field holding the schedule's ownership fields.
 _OWNERSHIP_FIELD = "ownership"
+
+#: What the name of each key RedBeat keeps for itself starts with, after its key prefix.
+_REDBEAT_OWN = ":"
 
 
 def _redbeat_redis() -> AbstractAsyncContextManager[Any]:
@@ -125,6 +130,11 @@ def _paused(key: str, definition: dict[str, Any]) -> bool:
 class CeleryScheduleStore:
     """The RedBeat store of Celery's schedules."""
 
+    def check_name(self, name: str) -> None:
+        """Raise ``ValueError`` for a name whose entry key could be a key RedBeat keeps for itself."""
+        if name.startswith(_REDBEAT_OWN):
+            raise ValueError("a name starting with ':' is one of RedBeat's own keys")
+
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` for a cadence Beat cannot fire: one Celery cannot build or with no next run.
 
@@ -142,36 +152,38 @@ class CeleryScheduleStore:
         return True
 
     async def write(self, record: ScheduleRecord) -> None:
-        """Save ``record`` as the RedBeat entry of its name, its next run the cadence's from now.
+        """Store ``record`` as the RedBeat entry of its name in one transaction, its next run the cadence's from now.
 
-        RedBeat's save keeps the ``meta`` of an entry already stored; its reschedule then replaces it,
-        so the last run and the set next run of a replaced schedule are dropped.
-        The ownership field is written first: an entry with no ``definition`` yet reads as no entry,
-        and RedBeat's save writes its own fields beside it.
+        The definition holds the fields RedBeat's own save writes. The last run and the set next run of a
+        replaced schedule are dropped.
         """
-        async with _redbeat_redis() as r:
-            await r.hset(
-                celery_settings().redbeat_task_key(record.name), _OWNERSHIP_FIELD, record.ownership.model_dump_json()
-            )
-        entry = RedBeatSchedulerEntry(
-            name=record.name,
-            task=TOOL_EXECUTION_TASK,
-            schedule=to_celery_schedule(record.cadence),
-            args=record.args,
-            kwargs=fired_kwargs(record, celery_settings().tool_name_arg),
-            enabled=not record.paused,
-            app=celery_app,
-        )
-        await asyncio.to_thread(entry.save)
-        await asyncio.to_thread(entry.reschedule)
+        settings = celery_settings()
+        key = settings.redbeat_task_key(record.name)
+        definition = {
+            "name": record.name,
+            "task": TOOL_EXECUTION_TASK,
+            "args": record.args,
+            "kwargs": fired_kwargs(record, settings.tool_name_arg),
+            "options": {},
+            "schedule": to_redbeat(record.cadence),
+            "enabled": not record.paused,
+        }
+        meta, score = cadence_from_now(celery_app, to_celery_schedule(record.cadence), {})
+        async with _redbeat_redis() as r, r.pipeline(transaction=True) as pipe:
+            pipe.hset(key, _OWNERSHIP_FIELD, record.ownership.model_dump_json())
+            pipe.hset(key, "definition", json.dumps(definition, cls=RedBeatJSONEncoder))
+            queue_run_state(pipe, settings.redbeat_schedule_key, key, meta, score)
+            await pipe.execute()
 
     async def exists(self, name: str) -> bool:
-        """Whether the entry hash of ``name`` exists."""
+        """Whether the entry hash of ``name`` holds a definition: a hash without one is no schedule."""
         async with _redbeat_redis() as r:
-            return bool(await r.exists(celery_settings().redbeat_task_key(name)))
+            return bool(await r.hexists(celery_settings().redbeat_task_key(name), "definition"))
 
     async def read(self, name: str) -> StoredSchedule | None:
-        """The entry of ``name``, its next run the zset score (``None`` for one being deleted, its member gone)."""
+        """The entry of ``name``, its next run the zset score; ``None`` for none stored and for a name RedBeat keeps."""
+        if name.startswith(_REDBEAT_OWN):
+            return None
         settings = celery_settings()
         key = settings.redbeat_task_key(name)
         async with _redbeat_redis() as r:
@@ -191,26 +203,41 @@ class CeleryScheduleStore:
         return stored
 
     async def delete(self, name: str) -> bool:
-        """Remove the zset member, then the entry hash (RedBeat's own order, no dangling member)."""
+        """Remove the entry hash and its zset member in one transaction, so Beat never finds one without the other."""
+        settings = celery_settings()
+        key = settings.redbeat_task_key(name)
+        async with _redbeat_redis() as r, r.pipeline(transaction=True) as pipe:
+            pipe.hexists(key, "definition")
+            pipe.zrem(settings.redbeat_schedule_key, key)
+            pipe.delete(key)
+            stored, _, _ = await pipe.execute()
+        return bool(stored)
+
+    async def set_paused(self, name: str, paused: bool) -> bool:
+        """Set the definition's flag; a resumed entry whose next run came while it was paused is moved on with it.
+
+        Such an entry takes the cadence's next time from now, in the transaction that sets the flag, and a
+        set next run that has passed is dropped. Every other entry keeps its next run.
+        """
         settings = celery_settings()
         key = settings.redbeat_task_key(name)
         async with _redbeat_redis() as r:
-            if not await r.exists(key):
+            async with r.pipeline(transaction=True) as pipe:
+                pipe.hget(key, "definition")
+                pipe.hget(key, "meta")
+                stored_definition, stored_meta = await pipe.execute()
+            if not stored_definition:
                 return False
-            await r.zrem(settings.redbeat_schedule_key, key)
-            await r.delete(key)
-        return True
-
-    async def set_paused(self, name: str, paused: bool) -> bool:
-        """Set the definition's flag alone: the entry keeps its next run, which Beat passes over while paused."""
-        key = celery_settings().redbeat_task_key(name)
-        async with _redbeat_redis() as r:
-            definition = await r.hget(key, "definition")
-            if not definition:
-                return False
-            parsed = json.loads(_text(definition))
-            parsed["enabled"] = not paused
-            await r.hset(key, "definition", json.dumps(parsed))
+            entry = ScheduledEntry.from_stored(celery_app, _text(stored_definition), _text(stored_meta))
+            definition = {**json.loads(_text(stored_definition)), "enabled": not paused}
+            async with r.pipeline(transaction=True) as pipe:
+                pipe.hset(key, "definition", json.dumps(definition))
+                if not paused and not entry.enabled and entry.is_due()[0]:
+                    meta, score = cadence_from_now(
+                        celery_app, entry.schedule, {"total_run_count": entry.total_run_count}
+                    )
+                    queue_run_state(pipe, settings.redbeat_schedule_key, key, meta, score)
+                await pipe.execute()
         return True
 
     async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
@@ -223,10 +250,10 @@ class CeleryScheduleStore:
         return True
 
     async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
-        """Write the entry hash's ``fire_error`` where the hash exists, or remove the field."""
+        """Write the entry hash's ``fire_error`` where the entry's definition exists, or remove the field."""
         key = celery_settings().redbeat_task_key(name)
         async with _redbeat_redis() as r:
-            if not await r.exists(key):
+            if not await r.hexists(key, "definition"):
                 return False
             if error is None:
                 await r.hdel(key, _FIRE_ERROR_FIELD)
@@ -271,17 +298,12 @@ class CeleryScheduleStore:
             if cadence is not None:
                 definition["schedule"] = to_redbeat(cadence)
             if next_run_at_ts is not None:
-                meta["next_run_at"] = float(next_run_at_ts)
-                score = math.floor(next_run_at_ts)
+                meta, score = {**meta, "next_run_at": float(next_run_at_ts)}, math.floor(next_run_at_ts)
             else:
                 assert cadence is not None  # noqa: S101 the contract gives at least one change
-                started = RedBeatSchedulerEntry(name=name, schedule=to_celery_schedule(cadence), app=celery_app)
-                meta.pop("next_run_at", None)
-                meta["last_run_at"] = started.last_run_at
-                score = started.score
+                meta, score = cadence_from_now(celery_app, to_celery_schedule(cadence), meta)
             async with r.pipeline(transaction=True) as pipe:
                 pipe.hset(key, "definition", json.dumps(definition))
-                pipe.hset(key, "meta", json.dumps(meta, cls=RedBeatJSONEncoder))
-                pipe.zadd(settings.redbeat_schedule_key, {key: score})
+                queue_run_state(pipe, settings.redbeat_schedule_key, key, meta, score)
                 await pipe.execute()
         return True

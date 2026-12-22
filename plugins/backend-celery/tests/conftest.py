@@ -128,6 +128,9 @@ import tai42_backend_celery  # noqa: E402,F401
 # count the releases and see which loop each ran on (``loop_releases``).
 pytest.MonkeyPatch().setattr(_private_loop, "release_loop_bound_resources", loop_release_recorder.release)
 
+# The beat on a clock the test moves and the store it reads, shared by the schedule modules.
+from ._beat_clock import beat, store  # noqa: E402,F401
+
 # The live modules' broker and in-process worker fixtures, shared by every module that drives one.
 from ._live_redis_worker import live_broker, run_worker  # noqa: E402,F401
 
@@ -282,6 +285,18 @@ class FakePipeline:
 
     def zscore(self, zset: str, member: str) -> FakePipeline:
         self._commands.append(("zscore", (zset, member)))
+        return self
+
+    def hexists(self, key: str, field: str) -> FakePipeline:
+        self._commands.append(("hexists", (key, field)))
+        return self
+
+    def zrem(self, zset: str, member: str) -> FakePipeline:
+        self._commands.append(("zrem", (zset, member)))
+        return self
+
+    def delete(self, key: str) -> FakePipeline:
+        self._commands.append(("delete", (key,)))
         return self
 
     def hset(self, key: str, field: str, value: Any) -> FakePipeline:

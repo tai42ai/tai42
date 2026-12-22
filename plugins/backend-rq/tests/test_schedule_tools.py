@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 from croniter import CroniterBadCronError, CroniterBadDateError
+from tai42_contract.backend import UnsupportedScheduleError
 from tai42_kit.utils.schedule_subject import SCHEDULE_TARGET_KIND_ARG
 
 from tai42_backend_rq import schedule_store
@@ -309,11 +310,11 @@ async def test_update_schedule_next_run_applies_to_cron(monkeypatch):
 
 async def test_update_schedule_rejects_fractional_interval_keeping_the_old(monkeypatch):
     """An interval the RQ scheduler cannot represent raises BEFORE the old
-    entry is cancelled, so the prior schedule survives intact."""
+    entry is replaced, so the prior schedule survives intact."""
     store = {"sched-1": echo_schedule_job(meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     bind_stored_schedules(monkeypatch, store)
 
-    with pytest.raises(ValueError, match="whole seconds"):
+    with pytest.raises(UnsupportedScheduleError, match="whole seconds"):
         await tools.backend_update_schedule("sched-1", new_schedule=0.5)
     assert store["sched-1"].meta == {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
 
@@ -322,7 +323,9 @@ async def test_update_schedule_refuses_a_relative_interval_keeping_the_old(monke
     store = {"sched-1": echo_schedule_job(meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     bind_stored_schedules(monkeypatch, store)
 
-    with pytest.raises(ValueError, match="the rq backend cannot fire this cadence: relative interval schedules"):
+    with pytest.raises(
+        UnsupportedScheduleError, match="the rq backend cannot fire this cadence: relative interval schedules"
+    ):
         await tools.backend_update_schedule("sched-1", new_schedule={"kind": "interval", "every": 30, "relative": True})
     assert store["sched-1"].meta == {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
 
@@ -340,7 +343,7 @@ async def test_update_schedule_refuses_an_unrepresentable_crontab_keeping_the_ol
     zset = bind_stored_schedules(monkeypatch, store)
     before = dict(zset)
 
-    with pytest.raises(ValueError, match="the rq backend cannot fire this cadence") as refused:
+    with pytest.raises(UnsupportedScheduleError, match="the rq backend cannot fire this cadence") as refused:
         await tools.backend_update_schedule("sched-1", new_schedule=cron, next_run_at_ts=next_run_at_ts)
     assert isinstance(refused.value.__cause__, refusal)
     assert store["sched-1"].meta == {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
@@ -373,9 +376,9 @@ async def test_update_to_a_new_cadence_goes_through_the_one_schedule_writer(monk
         built.append((kwargs, entry))
         return entry
 
-    async def _write_spy(scheduler, entry, *args):
+    async def _write_spy(connection, entry, *args):
         written.append(entry)
-        await write(scheduler, entry, *args)
+        await write(connection, entry, *args)
 
     monkeypatch.setattr(schedule_store, "schedule_entry_for", _build_spy)
     monkeypatch.setattr(schedule_store, "write_schedule_entry", _write_spy)

@@ -20,6 +20,7 @@ from tai42_contract.backend import (
     IntervalCadence,
     ScheduleOwnership,
     TaskWaitTimeoutError,
+    UnsupportedScheduleError,
 )
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.ownership import RecordOutOfReachError
@@ -386,9 +387,23 @@ async def test_the_schedule_branch_refuses_a_cadence_the_writer_cannot_honour(
     relative = {"kind": "interval", "every": 60, "relative": True}
     with (
         platform_schedule_write(),
-        pytest.raises(ValueError, match="the acme backend cannot fire this cadence: relative interval schedules"),
+        pytest.raises(
+            UnsupportedScheduleError, match="the acme backend cannot fire this cadence: relative interval schedules"
+        ),
     ):
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=relative)
+    assert writer.writes == []
+
+
+async def test_the_schedule_branch_refuses_a_name_the_writer_cannot_hold(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    writer.refused_name = "my schedule"
+    with (
+        platform_schedule_write(),
+        pytest.raises(UnsupportedScheduleError, match="the acme backend cannot hold a schedule named 'my schedule'"),
+    ):
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="my schedule", backend_schedule=_HOURLY)
     assert writer.writes == []
 
 

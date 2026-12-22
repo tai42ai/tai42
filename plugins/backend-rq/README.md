@@ -324,11 +324,13 @@ schedule as it is — RQ has no paused-schedule state),
 `backend_run_schedule_now`, `backend_update_schedule`,
 `backend_export_schedules`, `backend_import_schedules` (the contract's
 `ScheduleRecord` rows and `ScheduleImportReport`; per-row errors surfaced as
-`{"index", "name", "error"}`, never swallowed; a cadence RQ cannot fire (a
-relative interval among them) or a paused row is a per-row error; the export entered by the platform's own export
-alone, the import by its backup restore alone, a direct call refused). A status reply is `{"status", "name"}`; an
-update given no change replies `skipped` with `No changes provided; nothing
-updated.`
+`{"index", "name", "error"}`, never swallowed; a name RQ takes as no job id
+(one holding anything but letters, numbers, underscores and dashes), a cadence
+RQ cannot fire (a relative interval among them) or a paused row is a per-row
+error; the export entered by the platform's own export alone, the import by its
+backup restore alone, a direct call refused). A status reply is
+`{"status", "name"}`; an update given no change replies `skipped` with `No
+changes provided; nothing updated.`
 
 Not supported on RQ (raise `UnsupportedBackendTool`): `backend_registered_tasks`,
 `backend_list_failed_tasks`.

@@ -374,7 +374,8 @@ processes, so that is deliberate.
   still running a tick past the budget stops the worker's liveness reports (see
   [Liveness](#liveness)).
 - Schedules use the contract's typed cadence; this backend honours an interval's
-  `relative` flag and stores schedules in RedBeat's own format.
+  `relative` flag and stores schedules in RedBeat's own format. A schedule name
+  starting with `:` is refused: RedBeat keeps its own keys under such names.
 
 ## See also
 

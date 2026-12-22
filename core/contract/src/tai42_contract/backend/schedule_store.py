@@ -3,7 +3,7 @@
 A backend implements :class:`ScheduleStore` over its own schedule storage; the platform's
 schedule tools (list, get, update, pause, resume, run now, exists, delete, export, import)
 read and write through it. Its :class:`ScheduleWriter` part is what every write door needs
-(the schedule branch tool included): the one writer and the cadences it honours. A read hands
+(the schedule branch tool included): the one writer, and the names and cadences it honours. A read hands
 back a :class:`StoredSchedule`: the definition as stored, the fired target's kind and name still
 inside its ``kwargs``.
 """
@@ -50,8 +50,13 @@ class StoredSchedule(BaseModel):
 class ScheduleWriter(Protocol):
     """A backend's schedule writer: the one write every schedule write door goes through.
 
-    Every write door calls :meth:`check_cadence` on a cadence before it writes.
+    Every write door calls :meth:`check_name` on a name and :meth:`check_cadence` on a cadence before
+    it writes them.
     """
+
+    def check_name(self, name: str) -> None:
+        """Raise ``ValueError`` giving the reason when the backend cannot hold a schedule named ``name``."""
+        ...
 
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` giving the reason when the backend's scheduler cannot fire ``cadence``."""
@@ -102,7 +107,9 @@ class ScheduleStore(ScheduleWriter, Protocol):
     async def set_paused(self, name: str, paused: bool) -> bool:
         """Pause or resume the schedule ``name``; ``False`` when none is stored.
 
-        A paused schedule's runs are passed over, and resuming it makes none of them up.
+        A paused schedule's runs are passed over, and resuming it makes none of them up: a next run
+        that came while it was paused moves to the cadence's next time from now, one still to come is
+        kept.
         """
         ...
 

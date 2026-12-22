@@ -581,8 +581,10 @@ def _recurring(conn: Any) -> Job:
 
 
 def _fired(conn: Any, schedule: Job) -> Job:
-    """Move a fire of ``schedule`` onto its queue, as the beat does: the fire's job, one of its own."""
-    scheduler_for(conn).enqueue_job(schedule)
+    """Make ``schedule`` due and move its fire onto its queue, as the beat does: the fire's job, one of its own."""
+    scheduler = scheduler_for(conn)
+    scheduler.change_execution_time(schedule, datetime.now(UTC))
+    scheduler.enqueue_job(schedule)
     (fire_id,) = _queue(conn).job_ids
     return Job.fetch(fire_id, connection=conn)
 

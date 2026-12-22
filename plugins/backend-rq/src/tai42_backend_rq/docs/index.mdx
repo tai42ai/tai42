@@ -231,6 +231,8 @@ need a worker without a label.
   says so.
 - The rq scheduler cannot honour a relative interval: a schedule with `relative: true`
   is refused on create, update and import.
+- A schedule is an rq job whose id is its name, so a name holding anything but letters,
+  numbers, underscores and dashes is refused.
 - The worker runs every job — enqueued, or fired by the scheduler — under its own
   `RQ_TASK_TIMEOUT`, whatever timeout the job was stored with, so a change converges
   through a worker recycle.

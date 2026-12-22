@@ -12,7 +12,7 @@ import orjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix, result_key_prefix
 from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError
-from tai42_contract.backend import IntervalCadence, ScheduledTask, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduledTask, ScheduleRecord, UnsupportedScheduleError
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
 from tai42_kit.utils.schedule_export import platform_schedule_export
@@ -706,7 +706,7 @@ async def test_update_refuses_a_relative_interval(fake_redis, monkeypatch, bind_
     bind_pool(fake_redis)
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
     key = _seed_schedule(fake_redis)
-    with pytest.raises(ValueError, match="cannot fire this cadence: relative interval schedules"):
+    with pytest.raises(UnsupportedScheduleError, match="cannot fire this cadence: relative interval schedules"):
         await backend_tools().backend_update_schedule(
             "s1", new_schedule={"kind": "interval", "every": 30, "relative": True}
         )
@@ -723,7 +723,7 @@ async def test_update_with_a_given_next_run_refuses_a_crontab_arq_cannot_fire(
     before = dict(fake_redis._store[key])
     next_run_at_ts = datetime(2031, 5, 1, tzinfo=UTC).timestamp()
 
-    with pytest.raises(ValueError, match="the arq backend cannot fire this cadence"):
+    with pytest.raises(UnsupportedScheduleError, match="the arq backend cannot fire this cadence"):
         await backend_tools().backend_update_schedule("s1", new_schedule=cron, next_run_at_ts=next_run_at_ts)
     assert fake_redis._store[key] == before
 
@@ -751,8 +751,9 @@ async def test_get_schedule_and_exists(fake_redis, bind_pool) -> None:
     assert await backend_tools().backend_get_schedule("nope") == {"status": "not_found", "name": "nope"}
 
 
-async def test_pause_resume_schedule(fake_redis, bind_pool) -> None:
+async def test_pause_resume_schedule(fake_redis, monkeypatch, bind_pool) -> None:
     bind_pool(fake_redis)
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
     key = _seed_schedule(fake_redis, paused=True)
 
     assert await backend_tools().backend_resume_schedule("s1") == {"status": "resumed", "name": "s1"}
@@ -763,13 +764,16 @@ async def test_pause_resume_schedule(fake_redis, bind_pool) -> None:
     assert await backend_tools().backend_pause_schedule("nope") == {"status": "not_found", "name": "nope"}
 
 
-@pytest.mark.parametrize("flip", ["backend_resume_schedule", "backend_pause_schedule"])
-async def test_pause_resume_deleted_concurrently_not_resurrected(fake_redis, bind_pool, flip) -> None:
+@pytest.mark.parametrize(
+    ("flip", "paused"),
+    [("backend_resume_schedule", False), ("backend_resume_schedule", True), ("backend_pause_schedule", False)],
+)
+async def test_pause_resume_deleted_concurrently_not_resurrected(fake_redis, bind_pool, flip, paused) -> None:
     """A delete landing before the flag write acquires the per-schedule lock
     wins: the flag write reports not_found and must not recreate the schedule
     as a partial paused-only hash (unrunnable, and one such hash fails the
     whole export)."""
-    key = _seed_schedule(fake_redis)
+    key = _seed_schedule(fake_redis, paused=paused)
     bind_pool(DeleteOnLockRedis(fake_redis, key))
 
     assert await getattr(backend_tools(), flip)("s1") == {"status": "not_found", "name": "s1"}

@@ -8,7 +8,14 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import SecretStr
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import SCHEDULE_KIND, CrontabCadence, IntervalCadence, ScheduleOwnership, ScheduleRowError
+from tai42_contract.backend import (
+    SCHEDULE_KIND,
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleOwnership,
+    ScheduleRowError,
+    UnsupportedScheduleError,
+)
 from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisabledError, RecordOutOfReachError
 
 from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
@@ -197,7 +204,7 @@ async def test_update_to_a_relative_interval_the_store_does_not_honour_is_refuse
     tools: SurfaceTools, store: FakeStore
 ) -> None:
     store.seed("s1")
-    with pytest.raises(ValueError, match="cannot fire this cadence: relative interval schedules"):
+    with pytest.raises(UnsupportedScheduleError, match="cannot fire this cadence: relative interval schedules"):
         await tools["backend_update_schedule"]("s1", new_schedule={"kind": "interval", "every": 30, "relative": True})
     assert store.schedules["s1"].cadence == IntervalCadence(every=60)
 
@@ -311,15 +318,24 @@ async def test_import_reports_each_bad_record_and_imports_the_rest(
     relative = {**good, "name": "rel", "cadence": {"kind": "interval", "every": 60, "relative": True}}
     store.fail_write = "boom"
     failing = {**good, "name": "boom"}
-    report = await tools["backend_import_schedules"](["not-a-dict", {"name": "bad"}, relative, failing, good])
+    store.refused_name = "my schedule"
+    unnameable = {**good, "name": "my schedule"}
+    report = await tools["backend_import_schedules"](
+        ["not-a-dict", {"name": "bad"}, relative, failing, unnameable, good]
+    )
     assert report["created"] == 1
     assert [(row["index"], row["name"]) for row in report["errors"]] == [
         (0, None),
         (1, "bad"),
         (2, "rel"),
         (3, "boom"),
+        (4, "my schedule"),
     ]
     assert "write of boom failed" in report["errors"][3]["error"]
+    assert (
+        "the fake backend cannot hold a schedule named 'my schedule': a name holds no space"
+        in report["errors"][4]["error"]
+    )
     assert list(store.schedules) == ["ok"]
 
 
@@ -551,6 +567,23 @@ async def test_the_write_of_a_schedule_at_a_session_stores_its_target_and_its_st
     assert (row["target_kind"], row["target_name"]) == ("session", "s-1")
     detail = await tools["backend_get_schedule"]("nightly")
     assert detail["kwargs"] == _INPUT_STAMP
+
+
+@pytest.mark.parametrize(
+    ("name", "cadence", "refusal"),
+    [
+        ("my schedule", {"kind": "interval", "every": 60}, "cannot hold a schedule named 'my schedule'"),
+        ("nightly", {"kind": "interval", "every": 60, "relative": True}, "cannot fire this cadence"),
+    ],
+    ids=["name", "cadence"],
+)
+async def test_the_write_of_a_schedule_at_a_session_the_store_cannot_represent_is_refused(
+    tools: SurfaceTools, store: FakeStore, platform_write: None, name: str, cadence: dict[str, object], refusal: str
+) -> None:
+    store.refused_name = "my schedule"
+    with pytest.raises(UnsupportedScheduleError, match=f"the fake backend {refusal}"):
+        await tools["backend_write_input_schedule"](name, "session", "s-1", cadence, _INPUT_STAMP)
+    assert store.writes == []
 
 
 async def test_the_write_of_a_schedule_at_an_agent_outside_the_platform_s_write_is_refused(

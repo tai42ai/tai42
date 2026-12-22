@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from rq.exceptions import NoSuchJobError
+from rq.job import validate_job_id
 from tai42_contract.backend import (
     CrontabCadence,
     IntervalCadence,
@@ -33,7 +34,6 @@ from tai42_kit.utils.runtime.schedule_util import normalize_schedule
 
 from tai42_backend_rq.backend import RqBackend
 from tai42_backend_rq.schedules import (
-    ScheduleEntry,
     apply_normalized_schedule,
     schedule_entry_for,
     scheduler_for,
@@ -96,6 +96,13 @@ def _fetch(scheduler: Any, r: Any, name: str) -> Any | None:
 class RqScheduleStore:
     """The rq-scheduler store of RQ's schedules."""
 
+    def check_name(self, name: str) -> None:
+        """Raise ``ValueError`` for a name RQ takes as no job's id: a schedule is the job whose id is its name."""
+        try:
+            validate_job_id(name)
+        except ValueError as exc:
+            raise ValueError("a name holds only letters, numbers, underscores and dashes") from exc
+
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         """Raise ``ValueError`` for a cadence the rq scheduler cannot fire: one with no scheduler entry.
 
@@ -109,7 +116,7 @@ class RqScheduleStore:
         return False
 
     async def write(self, record: ScheduleRecord) -> None:
-        """Create or replace the scheduled job of ``record``'s name.
+        """Create or replace the scheduled job of ``record``'s name in one transaction.
 
         The rq scheduler holds no paused schedule, so a record with ``paused=True`` raises
         ``ValueError`` rather than being written as an active one.
@@ -119,7 +126,7 @@ class RqScheduleStore:
         kwargs = fired_kwargs(record, rq_settings().tool_name_arg)
         async with _sync_redis() as r:
             await apply_normalized_schedule(
-                scheduler_for(r),
+                r,
                 record.cadence,
                 tool_execution,
                 record.args,
@@ -239,9 +246,9 @@ class RqScheduleStore:
         cadence: IntervalCadence | CrontabCadence | None,
         next_run_at_ts: float | None,
     ) -> bool:
-        """Re-create the job under a new cadence, or move its next run in place.
+        """Replace the job under a new cadence, or move its next run in place.
 
-        A new cadence cancels the job and re-creates it under the same id with its args, kwargs
+        A new cadence replaces the job under the same id, in one transaction, with its args, kwargs
         and custom meta; the replaced kind's meta key is dropped, so it reads back as one kind. It
         runs first at ``next_run_at_ts``, or, when none is given, at the new cadence's next time from
         now (:func:`~tai42_backend_rq.schedules.schedule_entry_for`). A next run
@@ -263,23 +270,13 @@ class RqScheduleStore:
 
                 return await asyncio.to_thread(_move)
 
-            def _cancel() -> tuple[Any, ScheduleEntry] | None:
-                """The cancelled job and its new entry, or ``None`` when the scheduler holds no job."""
-                job = _fetch(scheduler, r, name)
-                if job is None:
-                    return None
-                # A cadence RQ cannot represent raises here, while the prior schedule is still intact.
-                entry = schedule_entry_for(
-                    cadence,
-                    extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
-                    first_run_at=explicit,
-                )
-                scheduler.cancel(name)
-                return job, entry
-
-            cancelled = await asyncio.to_thread(_cancel)
-            if cancelled is None:
+            job = await asyncio.to_thread(_fetch, scheduler, r, name)
+            if job is None:
                 return False
-            job, entry = cancelled
-            await write_schedule_entry(scheduler, entry, tool_execution, job.args, job.kwargs, name)
+            entry = schedule_entry_for(
+                cadence,
+                extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
+                first_run_at=explicit,
+            )
+            await write_schedule_entry(r, entry, tool_execution, job.args, job.kwargs, name)
             return True

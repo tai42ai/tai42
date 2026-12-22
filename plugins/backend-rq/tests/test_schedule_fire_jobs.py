@@ -99,8 +99,9 @@ def _schedule(conn: Any) -> Job:
 
 
 def _fire(conn: Any) -> None:
-    """Move the schedule's due fire onto its queue, as a pass of the beat does."""
+    """Make the schedule due, then move its fire onto its queue, as a pass of the beat does."""
     scheduler = scheduler_for(conn)
+    conn.zadd(scheduler.scheduled_jobs_key, {_SCHEDULE: fire_scheduler.datetime.now(UTC).timestamp()})
     scheduler.enqueue_job(scheduler.job_class.fetch(_SCHEDULE, connection=conn))
 
 
@@ -189,12 +190,11 @@ def test_two_fires_of_one_schedule_are_two_jobs_delivering_two_inputs(
 
 def _failing_schedule(conn: Any, **cadence: Any) -> None:
     """A schedule whose every fire fails, on ``cadence`` (``interval`` seconds or a ``cron_string``)."""
-    scheduler = scheduler_for(conn)
     if "cron_string" in cadence:
         cron = CrontabCadence.model_validate({"expression": cadence["cron_string"]})
-        asyncio.run(apply_normalized_schedule(scheduler, cron, "json.loads", ["{"], {}, _SCHEDULE))
+        asyncio.run(apply_normalized_schedule(conn, cron, "json.loads", ["{"], {}, _SCHEDULE))
         return
-    scheduler.schedule(
+    scheduler_for(conn).schedule(
         scheduled_time=datetime.now(UTC) - timedelta(seconds=1),
         func="json.loads",
         args=["{"],

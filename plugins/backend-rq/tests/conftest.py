@@ -280,11 +280,20 @@ def backend_tools() -> SimpleNamespace:
 
 
 class _FakeSyncPipeline:
-    """Buffered reads over a :class:`FakeSyncRedis`, answered in order at ``execute``."""
+    """Buffered reads over a :class:`FakeSyncRedis`, answered in order at ``execute``.
+
+    A fake scheduler built over it writes its own store at once.
+    """
 
     def __init__(self, redis: FakeSyncRedis) -> None:
         self._redis = redis
         self._reads: list[tuple[str, str]] = []
+
+    def __enter__(self) -> _FakeSyncPipeline:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._reads.clear()
 
     def hget(self, key: str, field: str) -> _FakeSyncPipeline:
         self._reads.append((key, field))
@@ -424,11 +433,13 @@ def scheduler_factory(scheduler_cls: Callable[..., Any]) -> Callable[[Any], Any]
 
 def bind_stored_schedules(monkeypatch: pytest.MonkeyPatch, store: dict[str, FakeScheduledJob]) -> dict[str, float]:
     """Serve ``store`` through a stateful scheduler and a sync Redis sharing one scheduled-jobs zset; returns it."""
-    from tai42_backend_rq import schedule_store
+    from tai42_backend_rq import schedule_store, schedules
     from tai42_backend_rq.settings import rq_settings
 
     zset: dict[str, float] = dict.fromkeys(store, 1.0)
-    monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(store, zset)))
+    build_scheduler = scheduler_factory(_make_stateful_scheduler(store, zset))
+    for module in (schedule_store, schedules):
+        monkeypatch.setattr(module, "scheduler_for", build_scheduler)
     _patch_redis(monkeypatch, FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: zset}))
     return zset
 

@@ -145,6 +145,7 @@ class FakeStore:
     ran: list[str] = field(default_factory=list)
     writes: list[ScheduleRecord] = field(default_factory=list)
     fire_error_writes: list[str] = field(default_factory=list)
+    refused_name: str | None = None
     fail_write: str | None = None
     vanish_on_update: bool = False
     vanish_after_update: bool = False
@@ -173,6 +174,10 @@ class FakeStore:
         )
         self.schedules[name] = stored
         return stored
+
+    def check_name(self, name: str) -> None:
+        if name == self.refused_name:
+            raise ValueError("a name holds no space")
 
     def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
         if isinstance(cadence, IntervalCadence) and cadence.relative and not self.fires_relative:

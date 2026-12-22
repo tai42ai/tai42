@@ -231,8 +231,9 @@ works anywhere.
 (`tai42_contract.backend.scheduling`: an interval with `kind: "interval"`,
 `every` seconds and `relative`, which this backend honours, or a five-field
 crontab with `kind: "crontab"`). The backend maps the cadence to RedBeat's own
-stored shape, so RedBeat's entries are unchanged. Beat must run with the RedBeat
-scheduler, which `launch("beat")` configures automatically.
+stored shape, so RedBeat's entries are unchanged. A schedule name starting with
+`:` is refused: RedBeat keeps its own keys under such names. Beat must run with
+the RedBeat scheduler, which `launch("beat")` configures automatically.
 
 Worker fork safety: every child the worker process forks (the pool children and
 the `-B` beat child among them) evicts the monitoring vendor client through the
