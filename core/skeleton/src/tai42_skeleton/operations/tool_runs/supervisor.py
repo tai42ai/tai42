@@ -322,7 +322,7 @@ def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[
 
 def _outcome_json(tool_name: str, outcome: object) -> str:
     """The failed ``outcome`` of ``tool_name`` as JSON; raises where the outcome cannot be stored or read back."""
-    # Asked first: the rendering never ends on an outcome that holds itself.
+    # Asked first: its refusal names the place.
     offending_path = find_unencodable_place(outcome)
     if offending_path is not None:
         raise ToolResultEncodingError(tool_name, offending_path)

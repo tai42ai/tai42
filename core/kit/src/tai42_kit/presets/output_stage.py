@@ -61,7 +61,8 @@ async def run_output_stage(stage: PresetOutputStage, value: Any) -> Any:
     if stage.output_schema is not None:
         text: str | None = None
         try:
-            validate_against_json_schema(unwrap_secrets(value), stage.output_schema, redact_value=secret)
+            checked = unwrap_secrets(value) if secret else value
+            validate_against_json_schema(checked, stage.output_schema, redact_value=secret)
         except JsonSchemaValidationError as exc:
             text = str(exc)
         if text is not None:

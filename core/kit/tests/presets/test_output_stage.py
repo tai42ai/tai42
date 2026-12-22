@@ -147,3 +147,24 @@ def test_the_error_keeps_its_preset_beside_the_message() -> None:
     error = PresetOutputError("preset 'p' output map failed", preset="p")
     assert error.preset == "p"
     assert str(error) == "preset 'p' output map failed"
+
+
+async def test_a_value_too_deep_for_a_schema_that_refers_to_itself_is_the_presets_refusal() -> None:
+    value: dict[str, Any] = {}
+    for _ in range(250):
+        value = {"next": value}
+    linked = {"type": "object", "properties": {"next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}}
+    stage = PresetOutputStage(preset="p", output_schema=linked)
+    with pytest.raises(PresetOutputError) as caught:
+        await run_output_stage(stage, value)
+    assert str(caught.value) == (
+        "preset 'p' output does not match its output_schema: value nests too deeply to check against the schema"
+    )
+
+
+async def test_a_deep_mapped_value_meets_a_flat_schema_whole() -> None:
+    deep = "reduce range(3000) as $i (0; [.])"
+    mapped = await run_output_stage(
+        PresetOutputStage(preset="p", output_map=deep, output_schema={"type": "array"}), None
+    )
+    assert isinstance(mapped, list)

@@ -53,9 +53,14 @@ def finite_model_json(model: BaseModel, subject: str, *, exclude: Collection[str
 
 
 def finite_json(value: object, subject: str) -> str:
-    """``value`` as JSON; a non-finite float in it raises :class:`NonFiniteNumberError` naming ``subject``.
+    """``value`` as JSON; a value with none raises :class:`UnstorableJsonError` naming ``subject``.
 
-    ``value`` is plain containers and scalars.
+    A non-finite float raises that error's own :class:`NonFiniteNumberError`. The encoder runs first: it refuses
+    a value that holds itself, over which the search for a non-finite float would not end.
     """
+    try:
+        rendered = json.dumps(value)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise UnstorableJsonError(f"{subject} has no JSON: {exc}") from exc
     refuse_non_finite_floats(value, subject)
-    return json.dumps(value)
+    return rendered

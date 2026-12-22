@@ -368,6 +368,22 @@ async def test_a_terminal_stage_that_makes_a_value_no_door_can_write_is_failed(w
     assert applied == []
 
 
+async def test_an_end_too_deep_for_a_schema_that_refers_to_itself_is_failed(wired, monkeypatch, applied) -> None:
+    end: dict[str, Any] = {}
+    for _ in range(250):
+        end = {"next": end}
+    linked = {"type": "object", "properties": {"next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}}
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda a: end})
+    await _drive(wired, PresetParkStages(terminal=[PresetOutputStage(preset="p", output_schema=linked)]))
+    fire = _delivered(tools)
+    assert fire["status"] == PARK_COMPLETION_FAILED
+    assert fire["result"] == preset_output_failed_outcome(
+        "p", "preset 'p' output does not match its output_schema: value nests too deeply to check against the schema"
+    )
+    assert applied == []
+    assert not await wired.fake.hgetall(wired.store.continuation_due_key("iid-1"))
+
+
 async def test_a_re_park_passes_the_terminal_stage_untouched(wired, monkeypatch) -> None:
     parked = SuspendedInteraction(interaction_id="iid-next")
     _wire_tools(monkeypatch, {"resume_tool": lambda a: parked})

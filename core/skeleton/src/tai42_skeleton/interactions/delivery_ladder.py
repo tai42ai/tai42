@@ -32,13 +32,13 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.context import current_state_context
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 # The failed-terminal outcome of a park whose continuation identity cannot be bound: the refusal's
 # one text, which a subject-tracked failure stores as the error a subject owner reads.
 _IDENTITY_UNBOUND_OUTCOME_KEY: Final[str] = "tai42:identity_unbound"
-# The failed-terminal outcome a subject-tracked run is stored with where its own outcome holds a value
-# JSON cannot carry: the refusal's text, the error a subject owner reads.
+# The failed-terminal outcome a subject-tracked run is stored with where its own outcome is one JSON
+# cannot carry: the refusal's text, the error a subject owner reads.
 _OUTCOME_NOT_JSON_OUTCOME_KEY: Final[str] = "tai42:outcome_not_json"
 
 logger = logging.getLogger(__name__)
@@ -224,7 +224,7 @@ async def _park_waiting_outcome(
 
         try:
             await park("finished" if status == PARK_COMPLETION_SUCCEEDED else "failed", outcome)
-        except NonFiniteNumberError as refusal:
+        except UnstorableJsonError as refusal:
             logger.exception(
                 "interaction %s (run %s) ends failed; its outcome cannot be stored", interaction_id, run_delivery_id
             )

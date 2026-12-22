@@ -279,7 +279,7 @@ async def test_a_failed_terminal_whose_outcome_holds_an_object_json_has_no_form_
     await _drain()
     data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
-    assert data["error"] == "Object of type _Colour is not JSON serializable"
+    assert data["error"] == "the outcome of tool 'alpha' has no JSON: Object of type _Colour is not JSON serializable"
     assert "outcome" not in data
 
 
@@ -296,8 +296,14 @@ _NUMBER_OF_TOO_MANY_DIGITS = 10**5000
 @pytest.mark.parametrize(
     ("held", "reason"),
     [
-        pytest.param(_Unprintable(), "Object of type _Unprintable is not JSON serializable", id="an-object"),
-        pytest.param(_NUMBER_OF_TOO_MANY_DIGITS, "Exceeds the limit", id="a-number"),
+        pytest.param(
+            _Unprintable(),
+            "the outcome of tool 'alpha' has no JSON: Object of type _Unprintable is not JSON serializable",
+            id="an-object",
+        ),
+        pytest.param(
+            _NUMBER_OF_TOO_MANY_DIGITS, "the outcome of tool 'alpha' has no JSON: Exceeds the limit", id="a-number"
+        ),
         pytest.param({_NUMBER_OF_TOO_MANY_DIGITS: "\ud800"}, "Exceeds the limit", id="a-key-above-a-lone-surrogate"),
     ],
 )

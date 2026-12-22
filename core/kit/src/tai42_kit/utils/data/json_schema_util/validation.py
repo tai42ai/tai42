@@ -34,11 +34,11 @@ class InvalidJsonSchemaError(JsonSchemaError):
 
 
 class JsonSchemaValidationError(JsonSchemaError):
-    """The instance does not conform to the (valid) schema.
+    """The instance does not conform to the (valid) schema, or nests too deeply for the check to finish.
 
     ``json_path`` is the ``jsonschema`` JSONPath of the reported offending node
     (e.g. ``$.items[0].name``) and ``offending_value`` is the value found there, or
-    ``None`` when the check ran with ``redact_value=True``.
+    ``None`` when the check ran with ``redact_value=True`` or could not finish.
     """
 
     def __init__(self, message: str, *, json_path: str, offending_value: Any) -> None:
@@ -138,7 +138,9 @@ def validate_against_json_schema(instance: Any, schema: dict[str, Any], *, redac
       (:func:`check_json_schema`, checked first, so a broken schema can never
       mis-validate an instance into a false pass), and
     * ``JsonSchemaValidationError`` for a mismatch, carrying the JSON-path and
-      offending value of the reported failure.
+      offending value of the reported failure, and for an instance the check cannot
+      follow to its end, at ``$``: a schema that refers to itself is followed as deep
+      as the instance goes.
 
     With ``redact_value=True`` the mismatch is reported by its JSON path and the schema
     rule it breaks, never by the instance: the message holds no part of the value,
@@ -148,7 +150,13 @@ def validate_against_json_schema(instance: Any, schema: dict[str, Any], *, redac
     signature-bound converters cannot fully express). The rules check and the compiled
     validator are kept per schema, so a schema validated again is not checked again.
     """
-    error = best_match(_compiled(schema).iter_errors(instance))
+    validator = _compiled(schema)
+    try:
+        error = best_match(validator.iter_errors(instance))
+    except RecursionError:
+        raise JsonSchemaValidationError(
+            "value nests too deeply to check against the schema", json_path="$", offending_value=None
+        ) from None
     if error is None:
         return
     if redact_value:
