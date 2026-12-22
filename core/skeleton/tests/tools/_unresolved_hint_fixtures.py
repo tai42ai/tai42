@@ -1,0 +1,34 @@
+"""Test-only tools whose hints cannot all be resolved, none of them a hint their own schemas read."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from fastmcp.dependencies import Depends
+from tai42_contract.app import tai42_app
+
+if TYPE_CHECKING:
+    from typing import SupportsInt
+
+
+def _two() -> int:
+    return 2
+
+
+@tai42_app.tools.tool
+def injected(number: int, factor: SupportsInt = Depends(_two)) -> dict[str, int]:  # noqa: B008
+    """Return ``number`` times a factor the caller does not give."""
+    return {"number": number * int(factor)}
+
+
+class _Doubled:
+    """An object that is called as a function is."""
+
+    __name__ = "called_object"
+
+    def __call__(self, number: int) -> dict[str, int]:
+        """Return twice ``number``."""
+        return {"number": number * 2}
+
+
+tai42_app.tools.tool(_Doubled())

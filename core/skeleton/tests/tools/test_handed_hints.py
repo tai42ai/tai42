@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from fastmcp import Client
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -16,15 +18,41 @@ pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__,
 
 _POSTPONED = "tests.tools._postponed_hint_fixtures"
 _WITH_NONE = "tests.tools._none_hint_fixtures"
+_RESTATED = "tests.tools._restated_return_fixtures"
+_UNRESOLVED = "tests.tools._unresolved_hint_fixtures"
+_ROW_PROPERTIES = {"count": {"type": "integer"}}
 
 
-def _served(module: str, tool: str, arguments: dict[str, Any]) -> tuple[Any, Any, Any]:
-    """``tool`` and its ``sigwrap`` branch as served, and what the branch answers ``arguments``."""
+async def _by_run_tool(name: str, arguments: dict[str, Any]) -> Any:
+    return await app.tools.run_tool(name, arguments)
+
+
+async def _by_a_client(name: str, arguments: dict[str, Any]) -> Any:
+    async with Client(app._fast_mcp) as client:
+        return (await client.call_tool(name, arguments)).structured_content
+
+
+def _served(
+    module: str,
+    tool: str,
+    arguments: dict[str, Any],
+    combo: tuple[str, ...] = ("sigwrap",),
+    door: Callable[[str, dict[str, Any]], Awaitable[Any]] = _by_run_tool,
+) -> tuple[Any, Any, Any]:
+    """``tool`` and its branch under ``combo`` as served, and what the branch answers ``arguments`` at ``door``.
+
+    With no ``combo`` the branch is the tool.
+    """
     manifest = Manifest.model_validate(
         {
-            "extensions_modules": ["tests.app._fixtures.ext_kinds"],
+            "extensions_modules": ["tests.app._fixtures.ext_kinds", "tests.tools._signature_extensions"],
             "tools": [
-                {"title": "hints", "module": module, "include": [tool], "extensions": {tool: [["sigwrap"]]}},
+                {
+                    "title": "hints",
+                    "module": module,
+                    "include": [tool],
+                    "extensions": {tool: [list(combo)]} if combo else {},
+                },
             ],
         }
     )
@@ -32,8 +60,8 @@ def _served(module: str, tool: str, arguments: dict[str, Any]) -> tuple[Any, Any
     async def run() -> tuple[Any, Any, Any]:
         async with app.app_context(manifest):
             tools = await app.tools.get_tools()
-            branch = f"{tool}_sigwrap"
-            return tools[tool], tools[branch], await app.tools.run_tool(branch, arguments)
+            branch = "_".join((tool, *combo))
+            return tools[tool], tools[branch], await door(branch, arguments)
 
     return asyncio.run(run())
 
@@ -62,3 +90,33 @@ def test_a_branch_advertises_no_output_schema_where_its_tool_advertises_none(
     assert served.output_schema is None
     assert branch.output_schema is None
     assert answered == answer
+
+
+def test_a_branch_answers_the_return_its_tools_signature_states() -> None:
+    served, branch, answered = _served(_RESTATED, "row", {}, door=_by_a_client)
+
+    assert branch.output_schema == served.output_schema
+    assert branch.output_schema["properties"] == _ROW_PROPERTIES
+    assert answered == {"count": 2}
+
+
+def test_a_branch_answers_the_return_the_extension_under_it_states() -> None:
+    _, branch, answered = _served(_RESTATED, "page", {}, ("counts", "sigwrap"), _by_a_client)
+
+    assert branch.output_schema["properties"] == _ROW_PROPERTIES
+    assert answered == {"count": 2}
+
+
+def test_a_tool_that_takes_any_argument_answers_the_return_its_signature_states() -> None:
+    served, _, answered = _served(_RESTATED, "open_row", {"more": 1}, (), _by_a_client)
+
+    assert served.output_schema["properties"] == _ROW_PROPERTIES
+    assert answered == {"count": 2}
+
+
+@pytest.mark.parametrize("tool", ["injected", "called_object"])
+def test_a_tool_with_a_hint_that_does_not_resolve_is_extended_as_it_is_served(tool: str) -> None:
+    served, branch, answered = _served(_UNRESOLVED, tool, {"number": 3}, ("presents",), _by_a_client)
+
+    assert branch.parameters == served.parameters
+    assert answered == {"number": 6}

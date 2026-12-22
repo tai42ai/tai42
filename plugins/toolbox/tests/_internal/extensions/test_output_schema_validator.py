@@ -64,3 +64,12 @@ def test_a_mismatch_of_a_result_that_carries_a_secret_quotes_no_value():
     with pytest.raises(JsonSchemaValidationError, match="the value is not shown") as excinfo:
         asyncio.run(enforce_output_schema(tool, "tool", (), {}, _SCHEMA))
     assert "s3cr3t" not in str(excinfo.value)
+
+
+def test_a_secret_whose_content_conforms_is_handed_on_wrapped():
+    def tool() -> dict:
+        return {"n": SecretValue("s3cr3t")}
+
+    schema = {"type": "object", "properties": {"n": {"type": "string"}}}
+    result = asyncio.run(enforce_output_schema(tool, "tool", (), {}, schema))
+    assert isinstance(result["n"], SecretValue)

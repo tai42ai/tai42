@@ -397,9 +397,9 @@ class AppTools(Protocol):
         ``returned`` is what the wrapped tool ``name`` returned to the extension. ``check`` is called once with the
         JSON value a run answers for it, a secret in it still a
         :class:`~tai42_contract.secrets.SecretValue`; what ``check`` raises propagates. The return is the value the
-        check read, each content block kept as a block and a tool-result object as itself. A failed call's result
-        and a park signal are no answer: they are returned as they are and ``check`` is not called. A value JSON
-        cannot hold raises, naming ``name`` and the place in it.
+        check read, each content block kept as a block and a tool-result object as itself. A failed call's result,
+        a park signal and a :class:`~tai42_contract.interactions.RunEnd` are no answer: they are returned as they are
+        and ``check`` is not called. A value JSON cannot hold raises, naming ``name`` and the place in it.
         """
         ...
 

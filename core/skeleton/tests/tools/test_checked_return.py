@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from pydantic_core import to_jsonable_python
-from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.interactions import RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue, unwrap_secrets
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 from tests.tools._checked_returns import BLOCK, CHECKED, REFUSED
@@ -116,6 +116,13 @@ def test_a_return_that_is_no_answer_is_handed_on_unchecked(
         assert await door(_CHECKS, case) == await door(_TOOL, case)
 
     _served(body)
+    assert CHECKED == []
+
+
+def test_the_end_of_a_run_is_handed_on_unchecked() -> None:
+    end = RunEnd(run_delivery_id="d-1", result={"a": 1})
+
+    assert app.tools.checked_return(_TOOL, end, CHECKED.append) is end
     assert CHECKED == []
 
 
