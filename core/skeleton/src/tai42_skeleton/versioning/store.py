@@ -287,8 +287,7 @@ class PostgresVersionedStore(VersionedStore):
 
         One JOIN statement over the whole population, each document's versions oldest first, for a
         reader that must see every version a rollback could re-activate. Concrete-only (not on the
-        ``VersionedStore`` protocol): reached through the concretely-typed ``_versioned_store``
-        accessor.
+        ``VersionedStore`` protocol).
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -314,8 +313,8 @@ class PostgresVersionedStore(VersionedStore):
         its body are captured in a SINGLE statement so the two can never disagree
         (the preset engine's edit reload retains the freshly-active version beside the
         body it re-binds). Raises :class:`DocumentNotFoundError` for an unknown
-        document, matching :meth:`get_active_body`. Concrete-only (reached through the
-        concretely-typed ``_versioned_store`` accessor).
+        document, matching :meth:`get_active_body`. Concrete-only (not on the
+        ``VersionedStore`` protocol).
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -481,8 +480,7 @@ class PostgresVersionedStore(VersionedStore):
         """Replace the ``tags`` annotation on one version row, without touching the body.
 
         Labels on an immutable version body, edited independently.
-        Concrete-only (not on the ``VersionedStore`` protocol): reached through the
-        concretely-typed ``_versioned_store`` accessor. Resolves the active
+        Concrete-only (not on the ``VersionedStore`` protocol). Resolves the active
         document, then UPDATEs the named version's ``tags`` column. Raises
         :class:`DocumentVersionNotFoundError` for an unknown document or version,
         mirroring :meth:`get_version`'s error style.

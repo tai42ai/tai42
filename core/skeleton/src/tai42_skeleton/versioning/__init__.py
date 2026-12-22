@@ -21,7 +21,7 @@ def versioned_store() -> PostgresVersionedStore:
     """Return the active generic versioned-document store.
 
     Typed as the concrete :class:`PostgresVersionedStore` (not the
-    ``VersionedStore`` protocol) so its concrete-only batched reads resolve for a
+    ``VersionedStore`` protocol) so its concrete-only methods resolve for a
     caller; every protocol-typed surface accepts the concrete subtype.
     """
     return PostgresVersionedStore()
