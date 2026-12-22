@@ -1,13 +1,13 @@
-"""The conversation recovery lifecycle wiring: the ``on_startup`` hook that re-drives every
-unfinished record, the ``on_post_swap`` hook that (re)establishes the periodic sweep on
-the serving loop, and the ``on_shutdown`` hook that stops it — registered when the app is
-constructed, whatever routers it mounts.
+"""The conversation recovery lifecycle wiring: the ``on_startup`` hook that resumes the
+records a stopped process left stranded, the ``on_post_swap`` hook that (re)establishes
+the periodic sweep on the serving loop, and the ``on_shutdown`` hook that stops it —
+registered when the app is constructed, whatever routers it mounts.
 
-The recovery passes themselves are tested in ``test_turn`` and ``test_delivery_sweep``;
-here only the wiring is asserted — that each hook runs its passes, in the order the
-durability story depends on, and no-ops without a backend. The sweep lives on the
-``on_post_swap`` hook (not ``on_startup``) so it is re-established on the serving loop
-after every epoch swap and retires with its generation.
+The recovery passes themselves are tested in ``test_redrive`` and ``test_delivery_sweep``;
+here only the wiring is asserted — that each hook runs its passes, the intake before the
+delivery, and no-ops without a backend. The sweep lives on the ``on_post_swap`` hook (not
+``on_startup``) so it is re-established on the serving loop after every epoch swap and
+retires with its generation.
 """
 
 from __future__ import annotations
@@ -107,8 +107,7 @@ async def test_startup_registers_the_completion_tool(monkeypatch):
 
 
 async def test_startup_redrives_intake_then_delivery(monkeypatch, order):
-    # Intake re-drive FIRST: it gives every stranded ``accepted`` record a terminal outcome
-    # the delivery re-drive then picks up. The sweep is established separately (post-swap).
+    # The sweep is established separately (post-swap).
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     await lifecycle.redrive_pending_conversations()
     assert order == ["redrive_accepted", "redrive_pending"]
