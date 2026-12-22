@@ -1,12 +1,22 @@
 """PooledClient pooling + the client_ctx facade — no external driver needed."""
 
 import asyncio
+import threading
 
 import pytest
 from tai42_contract.errors import ClientDisconnectedError
 
-from tai42_kit.clients import ClientSettings, advance_client_epoch, client_ctx, drain_epoch
+from tai42_kit.clients import (
+    ClientSettings,
+    advance_client_epoch,
+    base,
+    client_ctx,
+    current_client_epoch,
+    drain_epoch,
+)
 from tai42_kit.clients.base import _shutdown_all_clients
+from tai42_kit.clients.settings import mcp_client_settings
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, wait_reached
 
 from ._counting_pooled_client import CountingPooledClient, counting_client_class
@@ -262,6 +272,130 @@ async def test_a_client_evicted_while_it_is_created_is_closed_once_when_its_firs
     assert (_SignallingClient.created, _SignallingClient.closed) == (1, 1)
     await _shutdown_all_clients()
     assert _SignallingClient.closed == 1
+
+
+@both_evictions_while_creating
+async def test_a_caller_that_waited_on_an_evicted_creation_pools_the_client_it_creates(evict):
+    creating, may_finish = asyncio.Event(), asyncio.Event()
+
+    class _SlowFirstCreate(counting_client_class()):
+        async def _create(self, **kwargs):
+            conn = await super()._create(**kwargs)
+            if not creating.is_set():
+                creating.set()
+                await park_until(may_finish)
+            return conn
+
+    first, second = _SlowFirstCreate().current(url="a"), _SlowFirstCreate().current(url="a")
+    entering = asyncio.create_task(first.__aenter__())
+    await wait_reached(creating, "the first creation")
+    waiting = asyncio.create_task(second.__aenter__())
+    await asyncio.sleep(0)  # the second caller now waits on the first one's creation
+    await evict(_SlowFirstCreate, "a")
+    may_finish.set()
+    await entering
+    rebuilt = await waiting
+    for lease in (first, second):
+        await lease.__aexit__(None, None, None)
+    async with _SlowFirstCreate().current(url="a") as reused:
+        assert reused is rebuilt
+    assert (_SlowFirstCreate.created, _SlowFirstCreate.closed) == (2, 1)
+
+
+@both_evictions_while_creating
+async def test_an_eviction_leaves_another_key_s_creation_alone(evict):
+    creating, may_finish = asyncio.Event(), asyncio.Event()
+
+    class _SlowCreate(counting_client_class()):
+        async def _create(self, **kwargs):
+            creating.set()
+            await park_until(may_finish)
+            return await super()._create(**kwargs)
+
+    lease = _SlowCreate().current(url="b")
+    entering = asyncio.create_task(lease.__aenter__())
+    await wait_reached(creating, "the creation of the other key's client")
+    await evict(_SlowCreate, "a")
+    may_finish.set()
+    created = await entering
+    await lease.__aexit__(None, None, None)
+    async with _SlowCreate().current(url="b") as reused:
+        assert reused is created
+    assert (_SlowCreate.created, _SlowCreate.closed) == (1, 0)
+
+
+class _LockFailingASecondTake:
+    """A plain lock whose holder fails when it takes it again, where the real one would hang the process."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._holder: int | None = None
+
+    def __enter__(self) -> None:
+        if self._holder == threading.get_ident():
+            raise AssertionError("the thread that holds the pool's lock takes it again")
+        self._lock.acquire()
+        self._holder = threading.get_ident()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._holder = None
+        self._lock.release()
+
+
+@pytest.fixture
+def _second_take_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(base, "_registry_lock", _LockFailingASecondTake())
+
+
+async def _drain_current_epoch() -> None:
+    await drain_epoch(advance_client_epoch(), 0.0)
+
+
+@pytest.mark.usefixtures("_second_take_fails")
+@pytest.mark.parametrize(
+    ("close_all", "evicted"),
+    [(_shutdown_all_clients, False), (_shutdown_all_clients, True), (_drain_current_epoch, False)],
+    ids=["stop_pooled", "stop_evicted", "drain"],
+)
+async def test_a_client_class_reads_its_settings_in_its_constructor_as_its_clients_are_closed(close_all, evicted):
+    class _ReadsSettings(counting_client_class()):
+        def __init__(self) -> None:
+            self.settings = mcp_client_settings()
+
+    async with _ReadsSettings().current(url="a") as held:
+        if evicted:
+            await _close(_ReadsSettings, "a")
+        # The next read builds the settings anew and stamps them with the client epoch, which takes the pool's lock.
+        reset_all_settings()
+        await close_all()
+    assert held.closed is True
+    assert _ReadsSettings.closed == 1
+
+
+@pytest.mark.usefixtures("_second_take_fails")
+async def test_close_where_s_match_may_read_the_client_epoch():
+    creating, may_finish = asyncio.Event(), asyncio.Event()
+
+    class _SlowSecondCreate(counting_client_class()):
+        async def _create(self, **kwargs):
+            if kwargs["url"] == "creating":
+                creating.set()
+                await park_until(may_finish)
+            return await super()._create(**kwargs)
+
+    async with _SlowSecondCreate().current(url="pooled") as pooled:
+        pass
+    lease = _SlowSecondCreate().current(url="creating")
+    entering = asyncio.create_task(lease.__aenter__())
+    await wait_reached(creating, "the second client's creation")
+    epoch = current_client_epoch()
+    assert await _SlowSecondCreate().close_where(lambda identity: current_client_epoch() == epoch) == 1
+    assert pooled.closed is True
+    may_finish.set()
+    created = await entering
+    assert created.closed is False
+    await lease.__aexit__(None, None, None)
+    assert created.closed is True
 
 
 async def test_fresh_path_builds_and_closes_off_pool():

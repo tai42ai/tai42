@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from asyncio import AbstractEventLoop
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import cast
 from weakref import WeakKeyDictionary
@@ -65,7 +65,9 @@ _loop_locks: "WeakKeyDictionary[AbstractEventLoop, dict[tuple[int, type, str], a
 # read/write of the epoch counter below — is serialized
 # under this lock. The lock is held only around dict bookkeeping and the counter,
 # never across an await (client creation/closing happens outside it). The lock is
-# non-reentrant: no path holds it while calling a helper that re-acquires it. The
+# non-reentrant: no path holds it while calling a helper that re-acquires it, nor
+# while running code of a client class (its constructor) or of a caller (a
+# ``close_where`` match), which may read the client epoch and so take it. The
 # lease paths also read the loop's closing mark under it, which takes
 # :mod:`tai42_kit.loop_closing`'s own lock nested inside: the order is always this
 # lock first, and ``loop_closing`` never takes this lock. The
@@ -422,14 +424,21 @@ class PooledClient[T]:
             self._drop_evicted(loop, entry)
             return not already
 
-    def _drop_create_locks(self, loop: AbstractEventLoop, epoch: int, match: Callable[[str], bool]) -> None:
-        """Drop the create lock of every key ``match`` accepts; the caller holds the registry lock.
+    def _drop_create_locks(self, loop: AbstractEventLoop, epoch: int, keys: Collection[str]) -> None:
+        """Drop the create lock of each of ``keys`` that has one; the caller holds the registry lock.
 
         A client being created under a dropped one is evicted as it registers, and who waited on it creates anew.
         """
         locks = _loop_locks.get(loop, {})
-        for lock_key in [k for k in locks if k[:2] == (epoch, self.__class__) and match(k[2])]:
-            del locks[lock_key]
+        for key in keys:
+            locks.pop((epoch, self.__class__, key), None)
+
+    def _keys(self, loop: AbstractEventLoop, epoch: int) -> set[str]:
+        """The keys of this class's clients in ``epoch``: pooled, still being created, or created before and gone."""
+        with _registry_lock:
+            creating = {key for of, cls, key in _loop_locks.get(loop, {}) if (of, cls) == (epoch, self.__class__)}
+            pooled = _loop_clients.get(loop, {}).get(epoch, {}).get(self.__class__, {})
+            return creating | pooled.keys()
 
     def _evict(self, loop: AbstractEventLoop, clients: dict[str, _ClientEntry], key: str) -> _ClientEntry | None:
         """Drop the entry of ``key`` from its pool ``clients``; the caller holds the lock.
@@ -490,7 +499,7 @@ class PooledClient[T]:
         epoch = current_client_epoch()
         key = self.pool_key(**kwargs)
         with _registry_lock:
-            self._drop_create_locks(loop, epoch, lambda creating: creating == key)
+            self._drop_create_locks(loop, epoch, (key,))
             per_loop = _loop_clients.get(loop)
             per_epoch = per_loop.get(epoch) if per_loop is not None else None
             clients = per_epoch.get(self.__class__) if per_epoch is not None else None
@@ -515,8 +524,11 @@ class PooledClient[T]:
         """
         loop = asyncio.get_running_loop()
         epoch = current_client_epoch()
+        # Nothing awaits between the reading of the keys and the eviction, so no client of this loop is
+        # created or pooled in between.
+        matched = {key for key in self._keys(loop, epoch) if match(json.loads(key))}
         with _registry_lock:
-            self._drop_create_locks(loop, epoch, lambda creating: match(json.loads(creating)))
+            self._drop_create_locks(loop, epoch, matched)
             per_loop = _loop_clients.get(loop)
             per_epoch = per_loop.get(epoch) if per_loop is not None else None
             clients = per_epoch.get(self.__class__) if per_epoch is not None else None
@@ -525,7 +537,7 @@ class PooledClient[T]:
             dropped = 0
             idle: list[_ClientEntry] = []
             for key, entry in list(clients.items()):
-                if not match(json.loads(key)):
+                if key not in matched:
                     continue
                 dropped += 1
                 if self._evict(loop, clients, key) is not None:
@@ -576,15 +588,15 @@ def _claim(entries: list[_ClientEntry]) -> list[_ClientEntry]:
 
 def _detached_batch(
     per_epochs: list[dict[type, dict[str, _ClientEntry]]],
-) -> list[tuple[PooledClient, list[_ClientEntry]]]:
+) -> list[tuple[type, list[_ClientEntry]]]:
     """Every pooled client of detached epoch maps, by its class, each marked closing and each map emptied.
 
     The caller holds the lock it detached the maps under, so no other path closes one of them.
     """
-    batch: list[tuple[PooledClient, list[_ClientEntry]]] = []
+    batch: list[tuple[type, list[_ClientEntry]]] = []
     for per_epoch in per_epochs:
         for cls, clients in per_epoch.items():
-            batch.append((cls(), _claim(list(clients.values()))))
+            batch.append((cls, _claim(list(clients.values()))))
             clients.clear()
     return batch
 
@@ -626,7 +638,7 @@ async def _wait_for_epoch_leases(loop: AbstractEventLoop, epoch: int, deadline: 
         await asyncio.sleep(_DRAIN_POLL_SECONDS)
 
 
-def _detach_epoch(loop: AbstractEventLoop, epoch: int) -> list[tuple[PooledClient, list[_ClientEntry]]]:
+def _detach_epoch(loop: AbstractEventLoop, epoch: int) -> list[tuple[type, list[_ClientEntry]]]:
     """Atomically pop ``epoch``'s pools and its epoch-scoped locks; return its clients, for the caller to close.
 
     Each is marked closing under the lock it leaves the pool under, so a concurrent
@@ -663,7 +675,7 @@ async def drain_epoch(epoch: int, deadline: float) -> None:
     await _wait_for_epoch_leases(loop, epoch, deadline)
 
     errors: list[Exception] = []
-    await _close_detached(_detach_epoch(loop, epoch), errors)
+    await _close_detached([(cls(), entries) for cls, entries in _detach_epoch(loop, epoch)], errors)
     if errors:
         raise ExceptionGroup(f"Errors force-closing client epoch {epoch}", errors)
 
@@ -690,12 +702,12 @@ async def _shutdown_all_clients() -> None:
         per_loop = _loop_clients.pop(loop, {})
         evicted = _loop_evicted.pop(loop, {})
         batch = _detached_batch(list(per_loop.values()))
-        batch.extend((cls(), _claim(entries)) for cls, entries in evicted.items())
+        batch.extend((cls, _claim(entries)) for cls, entries in evicted.items())
     if not batch:
         return
 
     errors: list[Exception] = []
-    await _close_detached(batch, errors)
+    await _close_detached([(cls(), entries) for cls, entries in batch], errors)
 
     if errors:
         raise ExceptionGroup("Errors while shutting down clients", errors)
