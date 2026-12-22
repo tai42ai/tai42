@@ -417,11 +417,73 @@ async def test_a_database_s_bad_value_beside_another_database_s_stored_one_is_re
             "FASTMCP_LOG_LEVEL: Input should be 'DEBUG', 'INFO', 'WARNING', 'ERROR' or 'CRITICAL'",
         ),
         ("FASTMCP_DOCKET_CONCURRENCY", "x", f"FASTMCP_DOCKET_CONCURRENCY: {_NOT_AN_INTEGER}"),
-        ("FASTMCP_DOCKET__CONCURRENCY", "x", "FASTMCP_DOCKET: concurrency: the value is refused (int_parsing)"),
+        ("FASTMCP_DOCKET__CONCURRENCY", "x", "FASTMCP_DOCKET__CONCURRENCY: the value is refused (int_parsing)"),
     ],
 )
 async def test_a_fastmcp_value_is_refused_naming_its_variable(name: str, value: str, line: str) -> None:
     assert await _refusal({name: value}) == line
+
+
+_DOCKET = "FASTMCP_DOCKET__CONCURRENCY"
+_TRIGGER = "TAI_RATE_LIMIT_FAMILIES__TRIGGER__LIMIT"
+_OTHER_FAMILY = "TAI_RATE_LIMIT_FAMILIES__OTHER__LIMIT"
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes", "variable"),
+    [
+        ({"FASTMCP_PORT": "x"}, {_DOCKET: "y"}, _DOCKET),
+        ({"FASTMCP_PORT": "x"}, {"FASTMCP_PORT": "", _DOCKET: "y"}, _DOCKET),
+        ({"TAI_RATE_LIMIT_DEFAULT_LIMIT": "x"}, {_TRIGGER: "x"}, _TRIGGER),
+        ({_OTHER_FAMILY: "x"}, {_TRIGGER: "x"}, _TRIGGER),
+        ({_TRIGGER: "x"}, {_TRIGGER: "-1"}, _TRIGGER),
+        ({_DOCKET: "x"}, {_DOCKET: "y"}, _DOCKET),
+    ],
+    ids=[
+        "beside a stored one",
+        "in the save that mends the other",
+        "a family's",
+        "another family's",
+        "replaced",
+        "replaced under the same rule",
+    ],
+)
+async def test_a_bad_value_by_a_delimited_name_is_refused_alone_in_an_unreadable_group(
+    stored: dict[str, str], changes: dict[str, str], variable: str
+) -> None:
+    refusal = await _refusal(changes, stored=stored)
+
+    assert refusal.startswith(f"{variable}: ")
+    assert len(refusal.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes"),
+    [
+        ({_OTHER_FAMILY: "x"}, {_TRIGGER: "5"}),
+        ({_OTHER_FAMILY: "x", _TRIGGER: "x"}, {_OTHER_FAMILY: ""}),
+        ({"FASTMCP_PORT": "x", _DOCKET: "y"}, {_DOCKET: "5"}),
+        ({"FASTMCP_PORT": "x", _DOCKET: "y"}, {"FASTMCP_PORT": "7000"}),
+    ],
+    ids=["a good one beside it", "one of two removed", "the delimited one mended", "the other mended"],
+)
+async def test_a_stored_bad_value_by_a_delimited_name_blocks_no_other_write(
+    stored: dict[str, str], changes: dict[str, str]
+) -> None:
+    after = {name: value for name, value in {**stored, **changes}.items() if value != ""}
+
+    assert await _saved(changes, stored=stored) == after
+
+
+_POOL_PAIR = (
+    "DatabaseSettings: Value error, TAI_DATABASE_DEFAULT_PG_MIN_CONNECTIONS (20) must not exceed "
+    "TAI_DATABASE_DEFAULT_PG_MAX_CONNECTIONS (10)"
+)
+
+
+@pytest.mark.parametrize("stored", [{}, {"TAI_DATABASE_MY_DB_PG_PORT": "x"}], ids=["alone", "another one unreadable"])
+async def test_a_database_s_pool_that_cannot_be_built_is_refused(stored: dict[str, str]) -> None:
+    assert await _refusal({"TAI_DATABASE_DEFAULT_PG_MIN_CONNECTIONS": "20"}, stored=stored) == _POOL_PAIR
 
 
 @pytest.mark.parametrize("name", [_DATABASE_PORT, "FASTMCP_PORT"])

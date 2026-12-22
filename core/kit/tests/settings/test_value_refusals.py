@@ -111,6 +111,10 @@ class _ReaderPart(BaseSettings):
     size: int = 1
 
 
+class _ReaderEntry(BaseModel):
+    limit: int = 1
+
+
 class _Reader(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NEUTRAL_READER_",
@@ -122,6 +126,7 @@ class _Reader(BaseSettings):
 
     part: _ReaderPart = _ReaderPart()
     port: int = 1
+    entries: dict[str, _ReaderEntry] = Field(default_factory=dict)
 
 
 class _TwoFileReader(_Reader):
@@ -183,8 +188,8 @@ def test_a_nested_group_s_refusal_is_one_of_each_group_built_with_it(monkeypatch
     refusals = settings_value_refusals()
 
     assert {(refusal.group, refusal.variable) for refusal in refusals} == {
-        (f"{__name__}._StoreSettings", "NEUTRAL_STORE_PORT"),
-        (f"{__name__}._NeutralSettings", "NEUTRAL_STORE_PORT"),
+        (_StoreSettings, "NEUTRAL_STORE_PORT"),
+        (_NeutralSettings, "NEUTRAL_STORE_PORT"),
     }
 
 
@@ -193,7 +198,7 @@ def test_a_refusal_of_a_group_as_a_whole_names_no_variable(monkeypatch: pytest.M
 
     refusals = settings_value_refusals()
 
-    assert [(refusal.group, refusal.variable) for refusal in refusals] == [(f"{__name__}._NeutralSettings", None)]
+    assert [(refusal.group, refusal.variable) for refusal in refusals] == [(_NeutralSettings, None)]
 
 
 @pytest.mark.parametrize(
@@ -321,9 +326,15 @@ def test_the_reading_logs_no_default_namespace_win(
     [
         ("NEUTRAL_READER_PORT", f"NEUTRAL_READER_PORT: {_NOT_AN_INTEGER}"),
         ("NEUTRAL_READER_PART_SIZE", f"NEUTRAL_READER_PART_SIZE: {_NOT_AN_INTEGER}"),
-        ("NEUTRAL_READER_PART__SIZE", "NEUTRAL_READER_PART: size: the value is refused (int_parsing)"),
+        ("NEUTRAL_READER_PART__SIZE", "NEUTRAL_READER_PART__SIZE: the value is refused (int_parsing)"),
+        ("NEUTRAL_READER_ENTRIES__One__LIMIT", f"NEUTRAL_READER_ENTRIES__ONE__LIMIT: {_NOT_AN_INTEGER}"),
     ],
-    ids=["its own", "its nested reader's", "its nested reader's by the delimited name"],
+    ids=[
+        "its own",
+        "its nested reader's",
+        "its nested reader's by the delimited name",
+        "a mapping's by the delimited name",
+    ],
 )
 def test_a_declared_reader_s_value_is_refused_naming_its_variable(
     monkeypatch: pytest.MonkeyPatch, name: str, line: str
@@ -332,6 +343,16 @@ def test_a_declared_reader_s_value_is_refused_naming_its_variable(
 
     assert _refused(monkeypatch, {name: "x"}) == [line]
     assert _refused(monkeypatch, {name: "2"}) == []
+
+
+def test_a_part_refused_in_the_json_name_is_named_by_it_beside_a_good_delimited_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    declare_env_reader(_Reader)
+
+    env = {"NEUTRAL_READER_PART": '{"size": "x"}', "NEUTRAL_READER_ENTRIES__ONE__LIMIT": "2"}
+
+    assert _refused(monkeypatch, env) == ["NEUTRAL_READER_PART: size: the value is refused (int_parsing)"]
 
 
 @pytest.mark.parametrize("reader", [_Reader, _TwoFileReader], ids=["one env file", "two env files"])

@@ -9,10 +9,13 @@ import pytest
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
+from pydantic import ValidationError
 
 from tai42_kit.llm.middleware import context_overflow as co
 from tai42_kit.llm.middleware import trimming as tr
 from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError, TrimmingMiddleware
+from tai42_kit.llm.settings import TrimmingMiddlewareSettings
+from tai42_kit.settings import reset_all_settings
 
 # before_model ignores the runtime (noqa ARG002); a default-constructed Runtime
 # satisfies the parameter type without needing a live graph execution context.
@@ -190,3 +193,22 @@ async def test_abefore_model_reuses_sync_path():
 async def test_build_middleware_rejects_unknown_method():
     with pytest.raises(ValueError, match="Unsupported context-overflow method"):
         await co._build_middleware("bogus")
+
+
+def test_the_first_strategy_counts_the_system_prompt_and_trims(monkeypatch):
+    monkeypatch.setenv("TRIMMING_MIDDLEWARE_STRATEGY", "first")
+    reset_all_settings()
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b " * 40, id="2")]
+    budget = tr.count_tokens_approximately(msgs)
+
+    assert TrimmingMiddleware(max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
+    prompted = TrimmingMiddleware(system_prompt=SystemMessage("s"), max_tokens=budget)
+    update = prompted.before_model({"messages": msgs}, _RUNTIME)
+
+    assert update is not None
+    assert [m.id for m in update["messages"][1:]] == ["1"]
+
+
+def test_a_start_constraint_with_the_first_strategy_is_refused():
+    with pytest.raises(ValidationError, match="TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last"):
+        TrimmingMiddlewareSettings(strategy="first", start_on="human")

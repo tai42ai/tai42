@@ -111,7 +111,7 @@ class TestResolvedOncePerProcess:
             with pytest.raises(DatabaseNotConfiguredError):
                 database_settings("default")
         # The resolved (unconfigured) settings are served once; the check runs per call.
-        assert constructions.count("_Database") == 1
+        assert constructions.count("DatabaseSettings") == 1
 
         monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "s3cr3t")
         reset_all_settings()

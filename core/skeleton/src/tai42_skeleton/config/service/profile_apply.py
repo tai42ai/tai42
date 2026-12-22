@@ -96,7 +96,8 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
         ``save_previous`` persists the ``@previous`` snapshot it is handed (step 2).
         ``judge_setting_values=False`` is for a replace that puts back an env that stood before
         (``@previous``): a value a loaded settings group refuses, bad when it stood, then stands
-        again. Every other refusal still runs, and a build that cannot read the env still fails it.
+        again, except one of the settings the validation itself reads. Every other refusal still
+        runs, and a build that cannot read the env still fails it.
         ``build_and_swap`` defaults to the running primitive and is injectable (the recycle roll
         through the service's ``orchestrate``) so the ordering / drain / recycle contract is
         exercised in isolation.

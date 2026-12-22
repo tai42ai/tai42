@@ -4,8 +4,8 @@ Three landed contracts of ``config/service.py::apply_replace_env`` + ``app/epoch
 
 * FAILED BUILD (the env is written LAST): a build that fails leaves the old surface serving and
   the stored env byte-for-byte unchanged (STEP 4 ``replace_env`` never ran, the client epoch
-  never advanced). The poison is an ENV value every setting reads, so the SAVE-time validator
-  accepts it, but the BUILD rejects — ``E2E_BUILD_REFUSED``, on which the probe tools' reload
+  never advanced). The poison is an ENV value no settings group refuses, so the SAVE-time
+  validator accepts it, but the BUILD rejects — ``E2E_BUILD_REFUSED``, on which the probe tools' reload
   handler raises inside the rebuild.
 * MCP SESSION: the swap ``aclose``s the old epoch's FastMCP session manager, so a
   stateful session is retired (fresh session-id space) and the client cleanly re-initialises

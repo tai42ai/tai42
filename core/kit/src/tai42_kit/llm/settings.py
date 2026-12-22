@@ -66,9 +66,16 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     start_on: str | Sequence[str] | None = Field(
         default=None,
         description=(
-            'Message type or types the kept history must start on, for example "human"; empty sets no constraint.'
+            'Message type or types the kept history must start on, for example "human"; empty sets no constraint. '
+            "Only with the strategy last."
         ),
     )
+
+    @model_validator(mode="after")
+    def _start_on_needs_the_last_strategy(self) -> Self:
+        if self.start_on and self.strategy == "first":
+            raise ValueError("TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last")
+        return self
 
 
 class ContextOverflowSettings(TaiBaseSettings):

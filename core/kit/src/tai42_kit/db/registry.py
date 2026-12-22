@@ -97,12 +97,12 @@ def _database_settings_cls(prefix: str) -> type[PostgresConnectionSettings]:
     # names the exact ``TAI_DATABASE_<NAME>_PG_*`` var in its unconfigured error. Kept out of the
     # settings registry, which is keyed by qualified name: every database's class has the same one,
     # so each would replace the last. ``named_database_settings`` gives them to a reader of the env.
-    class _Database(PostgresConnectionSettings):
+    class DatabaseSettings(PostgresConnectionSettings):
         registry_exclude: ClassVar[bool] = True
 
         model_config = SettingsConfigDict(env_prefix=prefix)
 
-    return _Database
+    return DatabaseSettings
 
 
 @cache

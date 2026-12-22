@@ -1,7 +1,7 @@
 """Fault injection: a serving generation whose build is refused by the env it is built under.
 
-Every setting reads the env, so a config door lets it through and only the build fails: while
-``E2E_BUILD_REFUSED`` is set, the reload handler registered here raises, naming it."""
+No settings group refuses the env, so a config door lets it through and only the build fails:
+while ``E2E_BUILD_REFUSED`` is set, the reload handler registered here raises, naming it."""
 
 from __future__ import annotations
 

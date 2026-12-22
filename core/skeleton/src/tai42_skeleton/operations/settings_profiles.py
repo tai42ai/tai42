@@ -351,8 +351,8 @@ async def _save_previous_version(stored_env: dict[str, str]) -> None:
     the shape of every other profile: ``env`` is the band's rows without the secret-marks
     variable, ``secret_keys`` the band's own stored marks, so applying it (:func:`_profile_env`)
     writes the band back exactly; that apply does not judge the values, so one its settings group
-    refuses is restored too. Never carries env VALUES onto any report — this is a store
-    write, not a response.
+    refuses is restored too, except one of the settings the validation itself reads. Never
+    carries env VALUES onto any report — this is a store write, not a response.
     """
     store = _profile_store()
     body = SettingsProfileBody(
@@ -410,7 +410,8 @@ async def apply_profile(name: str) -> Any:
     ``!ENV``, a bus-reaching key no recycle can carry) aborts upfront with a loud 400 naming the key, or
     the group where it refuses its settings as a whole, before anything is snapshotted, built, or
     persisted. ``@previous`` is applied without that check of values: it puts back an env that stood
-    before. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
+    before. A bad value of the few settings the server reads to check a write at all, the worker
+    bus's among them, still refuses it. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
     after the roll — when it converged, only the workers whose reload failed at their epoch
     build: the stored config did not build on them and a restart may fail the same way, so the
     roll leaves them running and lists them. ``span_release_error`` is ``null`` when the write

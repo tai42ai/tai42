@@ -77,11 +77,11 @@ class TrimmingMiddleware(AgentMiddleware):
         history_budget = budget - system_tokens
 
         if history_budget > 0:
-            trimmed = trim_messages(
-                messages,
-                token_counter=self.token_counter,
-                **{**self.trim_kwargs, "max_tokens": history_budget},
-            )
+            options = {**self.trim_kwargs, "max_tokens": history_budget}
+            if options["strategy"] == "first":
+                # The prompt is counted above; ``trim_messages`` refuses the option with this strategy.
+                options["include_system"] = False
+            trimmed = trim_messages(messages, token_counter=self.token_counter, **options)
         else:
             # The system prompt alone exhausts the budget; no history can be kept.
             trimmed = []
