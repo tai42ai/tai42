@@ -30,6 +30,7 @@ from tai42_skeleton.hooks.trigger_link_backup import (
 )
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 
 async def _export_webhooks() -> dict[str, Any]:
@@ -183,7 +184,13 @@ async def _restore_topic_verifiers(
             report.skipped += 1
             unlocked_topics.add(topic)
             continue
-        await manager.set_topic_verifier(topic, binding)
+        try:
+            await manager.set_topic_verifier(topic, binding)
+        except UnstorableJsonError as exc:
+            report.errors.append(f"topic verifier {topic!r}: {exc}")
+            report.skipped += 1
+            unlocked_topics.add(topic)
+            continue
         if topic in existing_verifiers:
             report.updated += 1
         else:

@@ -20,14 +20,19 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.served_routes import routes_serving_every_operation_of
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy import policy_is_empty
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution
 from tai42_skeleton.authz.execution import RunsAsWriteError
+from tai42_skeleton.hooks.managers import redis_hooks_manager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
+from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
+from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import (
     BadRequestError,
     NotFoundError,
@@ -48,6 +53,7 @@ from .._fakes.live_principals import every_owner_live
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._fakes.webhook_verifier import RecordingVerifier
+from ..hooks.conftest import FakeRedis
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
@@ -290,6 +296,58 @@ async def test_unregister_missing_is_not_found(hooks_manager: InMemoryHooksManag
     # A miss is a loud 404, not a False return.
     with pytest.raises(RecordOutOfReachError, match=r"^hook nope is not yours or does not exist$"):
         await hooks_ops.unregister_hook(name="nope")
+
+
+# -- a record the store cannot read back --------------------------------------
+
+
+@pytest.fixture
+def redis_hooks(monkeypatch: pytest.MonkeyPatch) -> RedisHooksManager:
+    """The operations over the redis hooks store, on a fake redis."""
+    manager = RedisHooksManager(HooksSettings())
+    monkeypatch.setattr(redis_hooks_manager, "client_ctx", client_ctx_yielding(FakeRedis()))
+    monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
+    return manager
+
+
+@pytest.mark.parametrize(
+    ("tool_kwargs", "why"),
+    [
+        ({"x": nested_lists(199)}, "cannot be stored and read back: "),
+        ({"x": nested_lists(300)}, "cannot be stored and read back: "),
+        ({"x": float("nan")}, "holds a number JSON cannot carry (nan)"),
+    ],
+    ids=["deep", "deeper", "nan"],
+)
+async def test_a_hook_the_store_cannot_read_back_is_refused_400_and_the_hooks_stay_listed_and_removable(
+    redis_hooks: RedisHooksManager, tool_kwargs, why
+) -> None:
+    hook = {"topic": "events", "target_kind": "tool", "target_name": "forward", "runs_as": None}
+    await hooks_ops.register_hook(name="kept", **hook)
+    with pytest.raises(BadRequestError) as caught:
+        await hooks_ops.register_hook(name="deep", tool_kwargs=tool_kwargs, **hook)
+    assert str(caught.value).startswith(f"invalid hook params: the hook 'deep' {why}")
+    assert [item["name"] for item in (await hooks_ops.list_hooks())["items"]] == ["kept"]
+    assert await hooks_ops.unregister_hook("kept") == {"removed": True, "name": "kept"}
+
+
+async def test_the_deepest_hook_the_store_reads_back_is_registered_and_listed(redis_hooks: RedisHooksManager) -> None:
+    kwargs = {"x": nested_lists(198)}
+    await hooks_ops.register_hook(
+        name="h", topic="events", target_kind="tool", target_name="forward", runs_as=None, tool_kwargs=kwargs
+    )
+    assert (await redis_hooks.list_hooks())["h"].tool_kwargs == kwargs
+
+
+async def test_a_verifier_binding_the_store_cannot_read_back_is_refused_400(
+    redis_hooks: RedisHooksManager, registry
+) -> None:
+    registry.register("prov", RecordingVerifier())
+    with pytest.raises(
+        BadRequestError, match=r"^the webhook verifier of topic 'events' cannot be stored and read back"
+    ):
+        await hooks_ops.set_topic_verifier(topic="events", verifier="prov", config={"x": nested_lists(230)})
+    assert (await hooks_ops.list_hooks())["topic_verifiers"] == {}
 
 
 # -- verifier bindings --------------------------------------------------------

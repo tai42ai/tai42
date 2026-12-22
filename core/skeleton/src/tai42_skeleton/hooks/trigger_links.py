@@ -55,7 +55,12 @@ from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksM
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.hooks.trigger_auth import TriggerAuth, link_trigger_auth
 from tai42_skeleton.ownership import check_act
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError, refuse_non_finite_floats
+from tai42_skeleton.utils.finite_json import (
+    NonFiniteNumberError,
+    UnstorableJsonError,
+    readable_model_json,
+    refuse_non_finite_floats,
+)
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -323,7 +328,7 @@ async def create_trigger_link(
                 tool_kwargs=tool_kwargs,
                 created_at=now.isoformat(),
                 expires_at=expires_at,
-            ).model_dump_json()
+            )
             created = await eval_script(
                 r,
                 _CREATE_LUA,
@@ -331,7 +336,7 @@ async def create_trigger_link(
                 settings.trigger_name_key(link_name),
                 settings.trigger_record_key_prefix,
                 token_hash,
-                record,
+                trigger_link_json(record),
                 str(ttl),
             )
             if created:
@@ -354,6 +359,14 @@ async def create_trigger_link(
             if explicit_name:
                 raise TriggerLinkError(409, "trigger link name already exists")
     raise TriggerLinkError(409, "generated trigger link name collided twice on mint; refusing to retry further")
+
+
+def trigger_link_json(record: TriggerLinkRecord) -> str:
+    """``record`` as its stored JSON; one the store cannot hold and read back is a loud 400."""
+    try:
+        return readable_model_json(record, f"the trigger link {record.name!r}")
+    except UnstorableJsonError as exc:
+        raise TriggerLinkError(400, str(exc)) from exc
 
 
 def _default_name() -> str:
@@ -451,7 +464,7 @@ async def rewrite_trigger_link(record: TriggerLinkRecord) -> None:
             written = await awaited(
                 r.set(
                     settings.trigger_record_key(as_str(token_hash)),
-                    record.model_dump_json(),
+                    trigger_link_json(record),
                     xx=True,
                     keepttl=True,
                 )

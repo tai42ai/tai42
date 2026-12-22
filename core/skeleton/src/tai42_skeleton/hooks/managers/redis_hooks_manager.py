@@ -37,6 +37,7 @@ from tai42_skeleton.hooks.runs.models import (
     StartSpec,
 )
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.utils.finite_json import readable_model_json
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
@@ -112,7 +113,7 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.prefix,
                 params.topic,
                 params.name,
-                params.model_dump_json(),
+                _hook_json(params),
             )
         return True
 
@@ -127,7 +128,7 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.prefix,
                 params.topic,
                 params.name,
-                params.model_dump_json(),
+                _hook_json(params),
             )
         return bool(written)
 
@@ -175,12 +176,17 @@ class RedisHooksManager(BaseHooksManager):
         return hooks
 
     async def set_topic_verifier(self, topic: str, binding: dict[str, Any]) -> None:
-        """Store the verifier ``binding`` for ``topic``, validating its shape on write."""
+        """Store the verifier ``binding`` for ``topic``, validating its shape on write.
+
+        One the store cannot hold and read back raises
+        :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`: nothing is written then.
+        """
         # Validate the shape on write so a malformed binding can never be stored;
         # persist the canonical JSON.
         model = TopicVerifierBinding.model_validate(binding)
+        stored = readable_model_json(model, f"the webhook verifier of topic {topic!r}")
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            await awaited(r.hset(self.settings.topic_verifiers_key, topic, model.model_dump_json()))
+            await awaited(r.hset(self.settings.topic_verifiers_key, topic, stored))
 
     async def get_topic_verifier(self, topic: str) -> TopicVerifierBinding | None:
         """Return ``topic``'s verifier binding, or ``None`` when none is set."""
@@ -439,6 +445,11 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.hook_runs_failed_key,
                 run_id,
             )
+
+
+def _hook_json(params: HookParams) -> str:
+    """``params`` as its stored JSON; one the store cannot hold and read back raises ``UnstorableJsonError``."""
+    return readable_model_json(params, f"the hook {params.name!r}")
 
 
 def _pairs(flat: list[str]) -> dict[str, str]:

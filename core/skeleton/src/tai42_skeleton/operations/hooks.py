@@ -101,6 +101,7 @@ from tai42_skeleton.operations.response_models.hooks import (
 )
 from tai42_skeleton.operations.response_models.shared import StringListResponse
 from tai42_skeleton.ownership import owners_write, records_in_reach
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 logger = logging.getLogger(__name__)
 
@@ -451,13 +452,17 @@ async def set_topic_verifier(topic: str, verifier: str, config: dict[str, Any] |
     """Bind (or replace) a topic's webhook verifier.
 
     The verifier name is resolved against the registry here — an unknown name is
-    rejected at BIND time (400), never left to fail at delivery.
+    rejected at BIND time (400), never left to fail at delivery. A ``config`` the store
+    cannot hold and read back is a 400 too, and the topic keeps the binding it had.
     """
     try:
         tai42_app.webhook_verifiers.get(verifier)
     except Exception as exc:
         raise BadRequestError(f"unknown webhook verifier: {verifier!r}") from exc
-    await get_hooks_manager().set_topic_verifier(topic, {"verifier": verifier, "config": config or {}})
+    try:
+        await get_hooks_manager().set_topic_verifier(topic, {"verifier": verifier, "config": config or {}})
+    except UnstorableJsonError as exc:
+        raise BadRequestError(str(exc)) from exc
     return {"topic": topic, "verifier": verifier}
 
 

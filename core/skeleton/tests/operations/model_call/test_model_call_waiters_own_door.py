@@ -11,17 +11,22 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CallerAskLanding,
+    DeferredBinding,
     current_caller_ask_landing,
     declare_caller_ask_landing,
+    deferred_binding_scope,
 )
+from tai42_contract.states.binding import StateBinding
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.interactions.park_waited import open_questions_behind
 from tai42_kit.utils.state_context import current_state_context
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
 from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from ..._fakes.scripted_chat import answer
 from ._another_driver import (
@@ -81,6 +86,35 @@ async def test_every_run_that_waited_ends_at_its_own_door_once(platform: AskingP
         ("ones", "succeeded", "first went on"),
         ("twos", "succeeded", "second went on"),
     ]
+
+
+async def test_a_run_whose_door_the_store_cannot_read_back_is_refused_as_it_would_wait_and_the_call_goes_on(
+    platform: AskingPlatform,
+) -> None:
+    sent = sent_to_doors(platform)
+    told = delivered_to(platform, "first")
+    with at_door("holders"):
+        one, persons = await held_call_paused_on(platform, "caller", "user")
+    deep = DeferredBinding(
+        binding=StateBinding.model_validate({"states": [{"state": "s"}]}),
+        run_input={"x": nested_lists(230)},
+        door_id="ones",
+        run_delivery_id="run-of-first",
+    )
+
+    with (
+        deferred_binding_scope(deep),
+        pytest.raises(UnstorableJsonError, match=r"^the door of the run that waits on '.*' cannot be stored and read"),
+    ):
+        await _wait_beside(platform, one, "first", "ones")
+    assert len(await platform.waiting_on(persons)) == 1
+
+    await platform.redeliver_resume(one)
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(answer("holder's own end"))
+    await platform.answer(persons, "round")
+
+    assert (told, sent) == ([], [("holders", "succeeded", "holder's own end")])
 
 
 async def test_a_waiter_whose_identity_is_refused_ends_failed_where_it_is_about_and_its_address_hears_nothing(
