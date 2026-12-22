@@ -144,12 +144,12 @@ function FormNav({
   return (
     <div className="tcw-form-nav">
       {stepped && pageIndex > 0 ? (
-        <Button type="button" variant="secondary" disabled={busy} onClick={onBack}>
+        <Button type="button" variant="secondary" aria-disabled={busy} onClick={onBack}>
           {backLabel}
         </Button>
       ) : null}
       {stepped && !isLast ? (
-        <Button type="button" variant="primary" disabled={busy} onClick={onNext}>
+        <Button type="button" variant="primary" aria-disabled={busy} onClick={onNext}>
           {buttonLabel ?? 'Next'}
         </Button>
       ) : (
@@ -158,7 +158,7 @@ function FormNav({
           variant="primary"
           pending={submitting}
           pendingLabel={sendingLabel}
-          disabled={busy}
+          aria-disabled={busy}
           onClick={onSubmit}
         >
           {buttonLabel ?? terminalLabel}

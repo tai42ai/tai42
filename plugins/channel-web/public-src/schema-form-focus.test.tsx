@@ -247,7 +247,8 @@ it('a field reaction holds the submit button without the sending word', async ()
   renderCard(formQuestion(FORM_SCHEMA, null, null, reactions({ fieldChanged: ['note'] })));
   await user.type(screen.getByRole('textbox'), 'a');
   const submit = screen.getByRole('button', { name: 'Answer' });
-  expect(submit).toBeDisabled();
+  expect(submit).toHaveAttribute('aria-disabled', 'true');
+  expect(submit).not.toHaveAttribute('disabled');
   reaction.resolve(okUpdate({}));
-  await waitFor(() => expect(submit).toBeEnabled());
+  await waitFor(() => expect(submit).not.toHaveAttribute('aria-disabled'));
 });

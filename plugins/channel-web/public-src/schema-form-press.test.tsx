@@ -390,6 +390,56 @@ describe('a form with a file field', () => {
     expect(onAnswer.mock.calls).toEqual([['int-1', { file: 'aGVsbG8=', note: 'typed' }]]);
   });
 
+  it('sends the reaction of a text the file read just before it', async () => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderCard(
+      formQuestion(
+        {
+          ...FILE_AND_NOTE,
+          properties: {
+            ...FILE_AND_NOTE.properties,
+            count: { type: 'string', title: 'Count' },
+          },
+        },
+        null,
+        null,
+        reactions({ fieldChanged: ['file', 'note'] }),
+      ),
+    );
+    const note = screen.getByRole('textbox', { name: 'Note' });
+
+    dropFile();
+    await act(async () => {
+      for (const end of reads.splice(0)) end();
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      fireEvent.change(note, { target: { value: 'typed' } });
+    });
+    const sent = vi
+      .mocked(fetch)
+      .mock.calls.map(
+        ([, init]) => JSON.parse(init?.body as string) as { values: Record<string, unknown> },
+      );
+    expect(sent).toEqual([
+      { event: { kind: 'field_changed', field: 'file' }, values: { file: 'aGVsbG8=' } },
+      {
+        event: { kind: 'field_changed', field: 'note' },
+        values: { file: 'aGVsbG8=', note: 'typed' },
+      },
+    ]);
+    for (const { values } of sent) {
+      await land(
+        'field_changed',
+        okUpdate({ values: { count: Object.hasOwn(values, 'file') ? 'one file' : 'no file' } }),
+      );
+    }
+
+    expect(screen.getByRole('textbox', { name: 'Count' })).toHaveValue('one file');
+    await user.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(onAnswer.mock.calls).toEqual([
+      ['int-1', { file: 'aGVsbG8=', note: 'typed', count: 'one file' }],
+    ]);
+  });
+
   it.each([
     ['Answer', null],
     ['Submit', [step('One', 'note'), step('Two', 'file')]],
@@ -415,4 +465,28 @@ describe('a form with a file field', () => {
     expect(button).toBeEnabled();
     expect(button).not.toHaveAttribute('aria-disabled');
   });
+});
+
+it('posts the fields of a prefilled form in their own order, whichever was edited first', async () => {
+  const user = userEvent.setup();
+  const { onAnswer } = renderCard(
+    formQuestion(
+      {
+        type: 'object',
+        properties: {
+          one: { type: 'string', title: 'One' },
+          two: { type: 'string', title: 'Two' },
+          three: { type: 'string', title: 'Three' },
+        },
+      },
+      { values: { one: '1', two: '2', three: '3' }, options: {} },
+      null,
+    ),
+  );
+  await user.type(screen.getByRole('textbox', { name: 'Three' }), 'c');
+  await user.type(screen.getByRole('textbox', { name: 'Two' }), 'b');
+  await user.click(screen.getByRole('button', { name: 'Answer' }));
+  expect(JSON.stringify(onAnswer.mock.calls)).toBe(
+    '[["int-1",{"one":"1","two":"2b","three":"3c"}]]',
+  );
 });

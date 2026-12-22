@@ -11,13 +11,17 @@
  * checked again the same way before the step turns. The presentational `FormSurface` reads
  * what this returns; it owns no state of its own.
  */
-import type { HoldFormReady, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type {
+  FormValueChange,
+  HoldFormReady,
+  JsonSchema,
+  SchemaFormErrors,
+} from '@tai42/studio-sdk';
 import {
-  changedTopLevelKeys,
   fieldNamesOf,
   firstPageWithError,
   useFormReadiness,
-  withFieldsOf,
+  useOpenFormValue,
   withFoldedUpdate,
 } from '@tai42/studio-sdk';
 import type { RefObject } from 'react';
@@ -100,9 +104,8 @@ type ImageSources = ReadonlyMap<string, string | null>;
 
 interface FormState {
   readonly value: unknown;
-  /** Lay the fields `names` of `next` over the current value, which may hold a change made
-   * since `next` was drawn. */
-  readonly setFields: (next: unknown, names: readonly string[]) => void;
+  /** Take the fields `names` of `next`, and give the value the form then holds. */
+  readonly change: (next: unknown, names: readonly string[]) => FormValueChange;
   readonly errors: SchemaFormErrors;
   readonly setErrors: (errors: SchemaFormErrors) => void;
   readonly reactionErrors: SchemaFormErrors;
@@ -127,7 +130,7 @@ const EMPTY_PAGE: FormPage = {
  * all of them. Display slots and image sources come from a reaction only, never from the send
  * values, so every value a slot draws went through the update parser's vetting. */
 function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormState {
-  const [value, setValue] = useState<unknown>(() => initialFormValue(schema, formData));
+  const formValue = useOpenFormValue(schema, () => initialFormValue(schema, formData));
   const [errors, setErrors] = useState<SchemaFormErrors>({});
   // Reaction messages are kept apart from the client validation bag so a reaction that
   // returns none clears its own without wiping a live validation error.
@@ -137,7 +140,7 @@ function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormSta
   const [imageSources, setImageSources] = useState<ImageSources>(() => new Map());
   const applyUpdate = (update: FormUpdate): void => {
     if (Object.keys(update.options).length > 0 || Object.keys(update.values).length > 0) {
-      setValue((current: unknown) => withFoldedUpdate(schema, current, update));
+      formValue.update(update);
     }
     if (Object.keys(update.options).length > 0)
       setOptions((cur) => ({ ...cur, ...update.options }));
@@ -146,8 +149,8 @@ function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormSta
     if (update.images.size > 0) setImageSources((cur) => new Map([...cur, ...update.images]));
   };
   return {
-    value,
-    setFields: (next, names) => setValue((current: unknown) => withFieldsOf(current, next, names)),
+    value: formValue.value,
+    change: formValue.change,
     errors,
     setErrors,
     reactionErrors,
@@ -290,14 +293,13 @@ function makeHandlers(
     setPageIndex((index) => index + 1);
   };
   const onChange = (next: unknown, names: readonly string[]): void => {
-    const changed = changedTopLevelKeys(st.value, next);
-    st.setFields(next, names);
+    const { value: held, changed } = st.change(next, names);
     if (reactions === null) return;
     const triggered = changed.find((key) => reactions.fieldChanged.includes(key));
     if (triggered !== undefined) {
       void runner.fireReaction(
         { kind: 'field_changed', field: triggered },
-        isRecord(next) ? next : {},
+        isRecord(held) ? held : {},
       );
     }
   };
