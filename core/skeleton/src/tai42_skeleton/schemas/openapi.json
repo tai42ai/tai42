@@ -4469,6 +4469,23 @@
         "title": "CompletedOrigin",
         "type": "object"
       },
+      "CompletionOwedError": {
+        "properties": {
+          "completion_owed": {
+            "const": true,
+            "description": "The request's change landed; a step it owes after the change is not done.",
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "completion_owed"
+        ],
+        "type": "object"
+      },
       "ConditionCheckResult": {
         "description": "A jq policy-condition validation verdict.\n\n``result`` is the sampled allow/deny boolean, or ``null`` when no sample context was evaluated.",
         "properties": {
@@ -30422,7 +30439,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/CompletionOwedError"
                 }
               }
             },
@@ -30720,7 +30737,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/CompletionOwedError"
                 }
               }
             },
@@ -30844,7 +30861,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/CompletionOwedError"
                 }
               }
             },
@@ -44722,7 +44739,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/CompletionOwedError"
                 }
               }
             },

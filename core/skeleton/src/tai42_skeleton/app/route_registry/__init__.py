@@ -31,7 +31,7 @@ records trivial defaults, since its behavioral metadata is never emitted.
 declared by a flag: the reload gate's constant-message reloading envelope with a
 ``Retry-After`` header (``reload_gated``), a leaving worker's refusal carrying its
 ``leaving`` reason (``answers_leaving``, which a route holding the writer's exit
-answers too), and a landed change's owed completion, a plain envelope that is no
+answers too), and a landed change's owed completion, marked ``completion_owed`` and no
 retriable refusal (``answers_completion_owed``). A route declaring ``503`` therefore
 says it answers a PLAIN retriable ``503`` too, and a route with several sources
 publishes a ``503`` admitting each of their bodies.

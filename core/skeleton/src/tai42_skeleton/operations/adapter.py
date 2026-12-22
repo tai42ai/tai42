@@ -217,9 +217,9 @@ def _declared_metadata(
     constant-message reloading envelope with a ``Retry-After`` header), declared by
     ``reload_gated``; the leaving refusal (``{"error": …, "leaving": …}``), declared by
     ``answers_leaving`` for an operation that names :class:`WorkerLeavingError` among its errors,
-    and implied for every route holding the writer's exit; and a landed change's owed completion,
-    declared by ``answers_completion_owed`` for an operation that names a
-    :class:`CompletionOwedError` among its errors.
+    and implied for every route holding the writer's exit; and a landed change's owed completion
+    (``{"error": …, "completion_owed": true}``), declared by ``answers_completion_owed`` for an
+    operation that names a :class:`CompletionOwedError` among its errors.
 
     ``request_model`` is the model published for THIS route, so ``reads_body`` follows
     the shape the route actually documents.

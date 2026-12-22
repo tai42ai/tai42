@@ -31,6 +31,7 @@ def test_completion_owed_error_names_what_landed_what_is_owed_and_its_cause():
     assert err.status == 503
     assert error_kind(err) is ErrorKind.UNAVAILABLE
     assert err.message == "record r landed; its reader is not yet told: store down"
+    assert err.extra == {"completion_owed": True}
 
 
 def test_completion_owed_error_names_a_cause_with_no_message_by_its_type():

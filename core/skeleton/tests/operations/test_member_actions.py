@@ -669,6 +669,7 @@ async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_unto
 
     assert response.status_code == 503
     assert json.loads(bytes(response.body)) == {
-        "error": "principal usr-2 was disabled; administrator A is not yet told: feed down"
+        "error": "principal usr-2 was disabled; administrator A is not yet told: feed down",
+        "completion_owed": True,
     }
     assert provider.later_steps == ["sessions of usr-2 deleted", "usr-2 marked disabled"]

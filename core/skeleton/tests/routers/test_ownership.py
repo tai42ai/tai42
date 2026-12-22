@@ -18,12 +18,13 @@ import tai42_skeleton.routers.ownership as router
 from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations import team_things as ops
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_transfer import TransferredThing
 from tai42_skeleton.ownership.team_things import TeamThingCursor, TeamThingPage
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.team_kinds import ADMIN, MAKER, Gadget, TeamKindStore, installed_team_kinds
+from .._fakes.team_kinds import ADMIN, GADGETS, MAKER, Gadget, TeamKindStore, installed_team_kinds
 
 _NESTED = "docs/report.pdf"
 
@@ -75,6 +76,23 @@ def test_each_act_route_reaches_a_record_whose_name_holds_a_slash(
     assert transferred == [("gadgets", _NESTED)]
     assert gadgets.writes == [(_NESTED, True)]
     assert gadgets.locked == [_NESTED, _NESTED]
+
+
+def test_a_transfer_whose_former_owner_is_not_told_answers_a_503_marked_as_owing_its_completion(
+    gadgets: TeamKindStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def landed_untold(caller: str, kind: str, name: str, to: str | None) -> TransferredThing:
+        raise FormerOwnerNotToldError(GADGETS, name, caller, ConnectionError("feed store down"))
+
+    monkeypatch.setattr(ops, "_transfer_team_thing", landed_untold)
+
+    answer = _client().post(f"/api/ownership/team-things/gadgets/{_NESTED}/transfer", json={})
+
+    assert answer.status_code == 503, answer.text
+    assert answer.json() == {
+        "error": f"gadget {_NESTED} is {ADMIN}'s now; its former owner is not yet told: feed store down",
+        "completion_owed": True,
+    }
 
 
 def _view_client() -> TestClient:

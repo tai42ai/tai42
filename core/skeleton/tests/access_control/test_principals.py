@@ -39,7 +39,7 @@ from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
 from .._http_requests import json_request
-from .._http_responses import response_data
+from .._http_responses import response_data, response_json
 from .conftest import FakeAccessControlPg, FakeRedis, SpyApiKeyProvider
 
 _LAST_ADMIN_TEXT = "the last enabled admin principal cannot be demoted, disabled or deleted"
@@ -833,6 +833,42 @@ async def test_a_role_write_whose_completion_is_owed_is_503_with_the_role_standi
     assert str(owed_error.value) == f"principal s was given the role viewer; {owed}: store down"
     assert pg.policy_body("s")["policy_data"]["role"] == "viewer"
     assert pg.principal("s")["display_name"] == "Renamed"
+
+
+async def test_the_update_and_delete_routes_answer_a_503_marked_as_owing_its_completion(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    await _seed_roles(pg)
+    pg.add_principal("s", kind="service", display_name="S")
+    pg.add_policy("s", scopes=["read"])
+
+    async def down() -> None:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", down)
+    update, delete = (
+        register_operation_route(
+            _SpecApp(),
+            operation_metadata_of(op),
+            path="/api/auth/principals/{user_id}",
+            method=method,
+            action="fenced",
+            door=TEST_ROUTES_DOOR.name,
+        )
+        for op, method in ((principals_ops.update_principal, "PUT"), (principals_ops.delete_principal, "DELETE"))
+    )
+
+    updated = await update(json_request("PUT", "/api/auth/principals/s", body={"role": "viewer"}, user_id="s"))
+    deleted = await delete(json_request("DELETE", "/api/auth/principals/s", body={}, user_id="s"))
+
+    owed = "its enforcement is not yet refreshed: redis down"
+    assert (updated.status_code, deleted.status_code) == (503, 503)
+    assert response_json(updated) == {
+        "error": f"principal s was given the role viewer; {owed}",
+        "completion_owed": True,
+    }
+    assert response_json(deleted) == {"error": f"principal s was removed; {owed}", "completion_owed": True}
+    assert pg.principal("s") is None
 
 
 async def test_a_role_write_s_503_with_disabled_in_the_call_leaves_the_disabled_state_unwritten(

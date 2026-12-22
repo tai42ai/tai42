@@ -13,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
-from pydantic import BaseModel, RootModel, computed_field
+from pydantic import BaseModel, RootModel, computed_field, create_model
 from tai42_cli import app as app_module
 from tai42_contract.interactions.models import AnswerFormat
 from tests._route_door import TEST_ROUTES_DOOR
@@ -52,15 +52,14 @@ def test_runs_export_documents_both_csv_and_json_download(spec: dict) -> None:
     assert "application/octet-stream" in content
 
 
-def test_a_model_claiming_a_reserved_envelope_name_raises() -> None:
+@pytest.mark.parametrize("name", ["Error", "ReloadingError", "LeavingError", "CompletionOwedError"])
+def test_a_model_claiming_a_reserved_envelope_name_raises(name: str) -> None:
     # A model whose component name would collide with a reserved response-envelope name
-    # (``Error`` / ``ReloadingError`` / ``LeavingError``) must not silently overwrite the envelope: the merge
-    # of its generated definition raises LOUDLY.
-    class Error(BaseModel):
-        detail: str
+    # must not silently overwrite the envelope: the merge of its generated definition raises LOUDLY.
+    model = create_model(name, detail=(str, ...))
 
     with pytest.raises(ValueError, match="reserved"):
-        _component_schemas([(Error, "serialization")], {})
+        _component_schemas([(model, "serialization")], {})
 
 
 def test_assign_component_rejects_a_conflicting_same_name_schema() -> None:

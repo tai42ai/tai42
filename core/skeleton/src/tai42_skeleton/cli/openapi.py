@@ -23,10 +23,10 @@ with the plain ``{"error": ...}`` envelope, so a declared ``503`` (an operation'
 declared by flags: the reload gate (``reload_gated``) answers the constant-message
 ``ReloadingError`` body plus the ``Retry-After`` header, and the leaving refusal
 (``answers_leaving``) answers the ``LeavingError`` body naming why the worker
-leaves, both retriable and their shapes owned by this module; a landed change's owed
-completion (``answers_completion_owed``) answers the plain envelope, described as
-served, not retriable. A route carrying several publishes one ``503`` admitting each
-of its bodies and naming each meaning.
+leaves, both retriable; a landed change's owed completion (``answers_completion_owed``)
+answers the ``CompletionOwedError`` body marked ``completion_owed``, described as
+served, not retriable. This module owns the three shapes. A route carrying several
+publishes one ``503`` admitting each of its bodies and naming each meaning.
 
 Emission is OFFLINE by construction: the registry is populated purely by
 importing the router modules, so no database, Redis, or live config/manifest is
@@ -66,6 +66,7 @@ _SERIALIZATION: JsonSchemaMode = "serialization"
 _ERROR_SCHEMA = "Error"
 _RELOADING_ERROR_SCHEMA = "ReloadingError"
 _LEAVING_ERROR_SCHEMA = "LeavingError"
+_COMPLETION_OWED_ERROR_SCHEMA = "CompletionOwedError"
 
 _PATH_PARAM = re.compile(r"\{([^}:]+)(?::([^}]+))?\}")
 
@@ -139,9 +140,11 @@ def _operation_id(method: str, path: str) -> str:
     return f"{method.lower()}_{slug}"
 
 
-# Envelope schema names the emitter reserves for the shared ``{"error": ...}`` and
-# reloading responses; a request/response model may never claim one.
-_RESERVED_SCHEMA_NAMES = frozenset({_ERROR_SCHEMA, _RELOADING_ERROR_SCHEMA, _LEAVING_ERROR_SCHEMA})
+# Envelope schema names the emitter reserves for the shared error responses; a
+# request/response model may never claim one.
+_RESERVED_SCHEMA_NAMES = frozenset(
+    {_ERROR_SCHEMA, _RELOADING_ERROR_SCHEMA, _LEAVING_ERROR_SCHEMA, _COMPLETION_OWED_ERROR_SCHEMA}
+)
 
 
 def _assign_component(components: dict[str, Any], name: str, schema: dict[str, Any]) -> None:
@@ -381,18 +384,19 @@ def _unavailable_response(meta: RouteMetadata) -> dict[str, Any] | None:
     ``Error`` envelope; the reload gate (``reload_gated``) the constant-message ``ReloadingError``
     body plus the ``Retry-After`` header it stamps; the leaving refusal (``answers_leaving``) the
     ``LeavingError`` body. A landed change's owed completion (``answers_completion_owed``) answers
-    the ``Error`` envelope too and is described apart, since its request was served. One shape
+    the ``CompletionOwedError`` body and is described apart, since its request was served. One shape
     publishes its body's ``$ref``; several publish ``anyOf`` — not ``oneOf``: ``Error`` is open (it
-    constrains only ``error``), so a reloading or leaving body satisfies two branches, and under
+    constrains only ``error``), so each other body satisfies two branches, and under
     ``oneOf``, which demands exactly one match, the route's own answer would fail its own spec.
     ``None`` for a route with no source.
     """
     shapes = [
         shape
         for shape, present in (
-            (_ERROR_SCHEMA, 503 in meta.error_statuses or meta.answers_completion_owed),
+            (_ERROR_SCHEMA, 503 in meta.error_statuses),
             (_RELOADING_ERROR_SCHEMA, meta.reload_gated),
             (_LEAVING_ERROR_SCHEMA, meta.answers_leaving),
+            (_COMPLETION_OWED_ERROR_SCHEMA, meta.answers_completion_owed),
         )
         if present
     ]
@@ -612,6 +616,18 @@ def build_openapi_spec() -> dict[str, Any]:
                 },
             },
             "required": ["error", "leaving"],
+        },
+        _COMPLETION_OWED_ERROR_SCHEMA: {
+            "type": "object",
+            "properties": {
+                "error": {"type": "string"},
+                "completion_owed": {
+                    "type": "boolean",
+                    "const": True,
+                    "description": "The request's change landed; a step it owes after the change is not done.",
+                },
+            },
+            "required": ["error", "completion_owed"],
         },
     }
 

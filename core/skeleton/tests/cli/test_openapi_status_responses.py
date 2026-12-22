@@ -1,4 +1,4 @@
-"""OpenAPI emission — status responses: the coverage gate, the three 503 sources and
+"""OpenAPI emission — status responses: the coverage gate, the 503 sources and
 their shapes, and per-door documented status sets."""
 
 from __future__ import annotations
@@ -55,26 +55,27 @@ def test_gated_routes_declare_the_retriable_503(spec: dict, api_routes: list[Rou
             assert response["headers"]["Retry-After"]["schema"]["type"] == "integer"
 
 
-# -- The three sources of a 503, and the SHAPE each publishes -----------------
+# -- The four sources of a 503, and the SHAPE each publishes -----------------
 #
-# A 503 reaches a route from three independent sources that answer DIFFERENT bodies, so
+# A 503 reaches a route from four independent sources that answer DIFFERENT bodies, so
 # the published shape has to follow the source rather than the status:
 #
 # * a declared ``503`` (an operation's ``UnavailableError``, or a native handler that
-#   declares one) answers the plain ``{"error": <message>}`` envelope — ``Error`` — and so does
-#   a landed change's owed completion (``answers_completion_owed``), which only its description
-#   tells apart;
+#   declares one) answers the plain ``{"error": <message>}`` envelope — ``Error``;
 # * the reload gate (``reload_gated``) answers the constant-message ``ReloadingError``
 #   body plus a ``Retry-After`` header;
 # * the leaving refusal (``answers_leaving``: every route holding the writer's exit, and run-tool,
 #   which relays a projected change's refusal) answers ``{"error": …, "leaving": <reason>}`` —
-#   ``LeavingError``: a worker that decided to leave refuses the change before it begins.
+#   ``LeavingError``: a worker that decided to leave refuses the change before it begins;
+# * a landed change's owed completion (``answers_completion_owed``) answers
+#   ``{"error": …, "completion_owed": true}`` — ``CompletionOwedError``: the request was served.
 #
 # Every route publishing a 503 is pinned into its class below, so a route changing
 # source — or a new one arriving — trips here and its shape is re-confirmed.
 _ERROR = "Error"
 _RELOADING = "ReloadingError"
 _LEAVING = "LeavingError"
+_COMPLETION_OWED = "CompletionOwedError"
 
 _EXPECTED_503_GATE_ONLY: set[tuple[str, str]] = {
     ("DELETE", "/api/presets/{name}"),
@@ -136,16 +137,6 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     # (``mcp-server-starting``) or while this worker has not loaded it (``mcp-server-not-loaded``);
     # it is not reload-gated, so it carries that 503 alone.
     ("GET", "/api/mcp-status/{title}/advertised-tools"),
-    # The transfer answers a 503 where the record landed and its former owner is not yet told; it is not
-    # reload-gated, so it carries that 503 alone.
-    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
-    # A principal's disable and removal answer a 503 where the end landed and its step failed or a
-    # reader of it is not yet told; neither is reload-gated, so each carries that 503 alone.
-    ("PUT", "/api/auth/principals/{user_id}"),
-    ("DELETE", "/api/auth/principals/{user_id}"),
-    # A member action whose end landed and its step failed or a reader of it is not yet told answers
-    # that 503 once the provider finished its steps; it is not reload-gated, so it carries that 503 alone.
-    ("POST", "/api/auth/member-actions/invoke"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
     # The send door declares the transient channel-delivery UnavailableError (503,
     # retryable, carrying the medium's retry_after); it is not reload-gated, so it
@@ -235,11 +226,25 @@ _EXPECTED_503_ALL_THREE: set[tuple[str, str]] = {
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"),
 }
 
+_EXPECTED_503_COMPLETION_OWED_ONLY: set[tuple[str, str]] = {
+    # The transfer answers a 503 where the record landed and its former owner is not yet told; it is not
+    # reload-gated, so it carries that 503 alone.
+    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
+    # A principal's disable and removal answer a 503 where the end landed and its step failed or a
+    # reader of it is not yet told; neither is reload-gated, so each carries that 503 alone.
+    ("PUT", "/api/auth/principals/{user_id}"),
+    ("DELETE", "/api/auth/principals/{user_id}"),
+    # A member action whose end landed and its step failed or a reader of it is not yet told answers
+    # that 503 once the provider finished its steps; it is not reload-gated, so it carries that 503 alone.
+    ("POST", "/api/auth/member-actions/invoke"),
+}
+
 # The shapes each class publishes, in the order the 503 slot lists them.
 _EXPECTED_503_CLASSES: dict[tuple[str, ...], set[tuple[str, str]]] = {
     (_RELOADING,): _EXPECTED_503_GATE_ONLY,
     (_ERROR,): _EXPECTED_503_DECLARED_ONLY,
     (_LEAVING,): _EXPECTED_503_LEAVING_ONLY,
+    (_COMPLETION_OWED,): _EXPECTED_503_COMPLETION_OWED_ONLY,
     (_ERROR, _RELOADING): _EXPECTED_503_DECLARED_AND_GATE,
     (_RELOADING, _LEAVING): _EXPECTED_503_GATE_AND_LEAVING,
     (_ERROR, _RELOADING, _LEAVING): _EXPECTED_503_ALL_THREE,
@@ -256,9 +261,10 @@ def _503_source_classes(api_routes: list[RouteMetadata]) -> dict[tuple[str, ...]
         shapes = tuple(
             shape
             for shape, present in (
-                (_ERROR, 503 in meta.error_statuses or meta.answers_completion_owed),
+                (_ERROR, 503 in meta.error_statuses),
                 (_RELOADING, meta.reload_gated),
                 (_LEAVING, meta.answers_leaving),
+                (_COMPLETION_OWED, meta.answers_completion_owed),
             )
             if present
         )
@@ -292,27 +298,13 @@ def test_a_declared_only_503_names_the_unavailable_reason(spec: dict) -> None:
     assert response["description"] == "The server cannot serve this request right now; retry shortly."
 
 
-# The routes answering a landed change's owed completion: its 503 says the request was served.
-_EXPECTED_COMPLETION_OWED: set[tuple[str, str]] = {
-    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
-    ("PUT", "/api/auth/principals/{user_id}"),
-    ("DELETE", "/api/auth/principals/{user_id}"),
-    ("POST", "/api/auth/member-actions/invoke"),
-}
-
-
-def test_the_routes_answering_an_owed_completion_match_ground_truth(api_routes: list[RouteMetadata]) -> None:
-    owed = {(method, meta.path) for meta in api_routes if meta.answers_completion_owed for method in meta.methods}
-    assert owed == _EXPECTED_COMPLETION_OWED
-
-
-@pytest.mark.parametrize(("method", "path"), sorted(_EXPECTED_COMPLETION_OWED))
+@pytest.mark.parametrize(("method", "path"), sorted(_EXPECTED_503_COMPLETION_OWED_ONLY))
 def test_an_owed_completion_503_is_described_as_served_not_retriable(spec: dict, method: str, path: str) -> None:
     response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
     assert response["description"] == _COMPLETION_OWED_DESCRIPTION
 
 
-def test_a_route_with_a_retriable_503_and_an_owed_completion_names_each_meaning_on_one_envelope(
+def test_a_route_with_a_retriable_503_and_an_owed_completion_admits_each_body_and_names_each_meaning(
     api_routes: list[RouteMetadata],
 ) -> None:
     owed = next(meta for meta in api_routes if meta.answers_completion_owed)
@@ -321,7 +313,27 @@ def test_a_route_with_a_retriable_503_and_an_owed_completion_names_each_meaning_
     assert response["description"] == (
         f"The server cannot serve this request right now; retry shortly. {_COMPLETION_OWED_DESCRIPTION}"
     )
-    assert response["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Error"}
+    assert response["content"]["application/json"]["schema"] == {
+        "anyOf": [{"$ref": "#/components/schemas/Error"}, {"$ref": "#/components/schemas/CompletionOwedError"}]
+    }
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param({"error": REJECT_MESSAGE, "reloading": True}, id="reloading"),
+        pytest.param({"error": "leaving — this worker is leaving", "leaving": "a restart"}, id="leaving"),
+        pytest.param({"error": "Service Unavailable", "detail": "Initializing..."}, id="starting"),
+        pytest.param({"error": "the api:tools door's identity cannot be bound: gone"}, id="unbound identity"),
+        pytest.param({"error": "principal p was disabled", "completion_owed": False}, id="marker not true"),
+    ],
+)
+def test_the_owed_completion_shape_admits_its_marked_body_and_no_refusal(spec: dict, refusal: dict) -> None:
+    components = {"components": spec["components"]}
+    owed = Draft202012Validator({"$ref": "#/components/schemas/CompletionOwedError", **components})
+    owed.validate({"error": "principal p was disabled; its end is not yet complete: down", "completion_owed": True})
+    with pytest.raises(ValidationError):
+        owed.validate(refusal)
 
 
 def test_the_leaving_shape_requires_the_message_and_the_reason(spec: dict) -> None:
