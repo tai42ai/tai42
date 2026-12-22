@@ -319,7 +319,7 @@ class _OutboxStore(_StoreBase):
             if has_calls:
                 await cur.execute(
                     "UPDATE state_outbox SET status = 'calls', records_applied_at = clock_timestamp(), attempts = 0, "
-                    "next_attempt_at = NULL WHERE id = %s",
+                    "next_attempt_at = NULL, last_error = NULL WHERE id = %s",
                     (row_id,),
                 )
             else:
@@ -438,11 +438,13 @@ class _OutboxStore(_StoreBase):
     async def outbox_call_done(self, row_id: int, claim: str) -> bool:
         """Count one call done under the claim; ``False`` when the claim was taken over.
 
-        The attempts are the current call's: the claim goes on into the next one, whose first attempt it is.
+        The attempts and the last error are the current call's: the claim goes on into the next one, whose
+        first attempt it is.
         """
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                "UPDATE state_outbox SET calls_done = calls_done + 1, attempts = 1 WHERE id = %s AND claimed_by = %s",
+                "UPDATE state_outbox SET calls_done = calls_done + 1, attempts = 1, last_error = NULL "
+                "WHERE id = %s AND claimed_by = %s",
                 (row_id, claim),
             )
             return bool(cur.rowcount)

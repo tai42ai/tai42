@@ -175,7 +175,10 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
     response_model=StateDeleteResult,
 )
 async def delete_state(name: str) -> dict[str, Any]:
-    """Delete a state with its records, attachments and aliases; refused while a consumer binds it."""
+    """Delete a state with its records, attachments and aliases.
+
+    Refused while a consumer binds it or a save on it is not applied.
+    """
     with states_door():
         await states_facet().delete_declaration(name)
     return {"deleted": True, "name": name}

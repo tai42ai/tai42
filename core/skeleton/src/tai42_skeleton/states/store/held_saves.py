@@ -1,7 +1,7 @@
 """The saves with unapplied records on a state, read under its declaration's lock.
 
 An act on a whole state drains its pending saves first; a save may be written between that drain and the act's
-transaction. The act looks again here once it holds the declaration's lock, and refuses what it finds written since.
+transaction. The act looks again here once it holds the declaration's lock, and refuses what its drain did not count.
 """
 
 from __future__ import annotations
@@ -22,12 +22,13 @@ class HeldUnderLock:
     """The saves with unapplied records on a state, read under its declaration's lock.
 
     ``saves`` are those the caller's drain counted and that are still outstanding, ``records`` the documents
-    they write, and ``written_since`` the ids of every other one: saves written after that drain.
+    they write, and ``uncounted`` the ids of every other one: written after that drain, or held for the reply of the
+    turn that asks, which its drain passes over.
     """
 
     saves: list[HeldPendingSave]
     records: list[HeldRecord]
-    written_since: list[int]
+    uncounted: list[int]
 
 
 async def held_under_lock(cur: Any, name: str, held_saves: Sequence[HeldPendingSave]) -> HeldUnderLock:
@@ -40,11 +41,11 @@ async def held_under_lock(cur: Any, name: str, held_saves: Sequence[HeldPendingS
         (name,),
     )
     known = {int(h.save_id): h for h in held_saves}
-    held = HeldUnderLock(saves=[], records=[], written_since=[])
+    held = HeldUnderLock(saves=[], records=[], uncounted=[])
     for row in await cur.fetchall():
         save = known.get(int(row["id"]))
         if save is None:
-            held.written_since.append(int(row["id"]))
+            held.uncounted.append(int(row["id"]))
             continue
         held.saves.append(save)
         for entry in row["subjects"]:
@@ -61,8 +62,8 @@ async def held_under_lock(cur: Any, name: str, held_saves: Sequence[HeldPendingS
     return held
 
 
-def saves_written_since(state: str, held: HeldUnderLock, *, meanwhile: str, act: str) -> DeclarationInUseError:
-    """The refusal of ``act`` for the saves written since its drain, while what ``meanwhile`` says went on."""
+def uncounted_saves_refusal(state: str, held: HeldUnderLock, *, act: str) -> DeclarationInUseError:
+    """The refusal of ``act`` for the saves its drain did not count."""
     return DeclarationInUseError(
-        f"state {state!r} has pending save(s) {held.written_since} written while {meanwhile}; retry the {act}"
+        f"state {state!r} has pending save(s) {held.uncounted} not applied yet; retry the {act} once they are applied"
     )

@@ -195,7 +195,7 @@ class FakeStatesStore:
             for state, _tk, _tn, sk, _key in self.records:
                 if state == name:
                     per_kind[sk] = per_kind.get(sk, 0) + 1
-            held = HeldUnderLock(saves=list(held_saves), records=[], written_since=[])
+            held = HeldUnderLock(saves=list(held_saves), records=[], uncounted=[])
             await decide(existing, per_kind, held, self.stream_state_records(joined, name))
             await write_row(joined)
             self.declarations[name]["effective_schema"] = effective_schema
@@ -477,9 +477,8 @@ class FakeStatesStore:
         ]
         return rows[:limit]
 
-    async def prune_expired(self, default, *, held_record_keys=()):
+    async def prune_expired(self, default):
         self.prune_default = default
-        self.prune_held_record_keys = list(held_record_keys)
         return {"alerts": 2} if self.records else {}
 
     # the pending-save outbox: always empty

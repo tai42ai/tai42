@@ -67,7 +67,7 @@ async def test_a_guarded_change_of_a_new_state_calls_decide_with_no_existing(
 
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
     await redeclare(store, "alerts", schema, decide=decide)
-    assert seen == [(None, {}, HeldUnderLock(saves=[], records=[], written_since=[]))]
+    assert seen == [(None, {}, HeldUnderLock(saves=[], records=[], uncounted=[]))]
     assert "alerts" in states_pg.declarations
 
 

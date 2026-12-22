@@ -127,8 +127,8 @@ class _DeclarationMixin(_StatesServiceBase):
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records, attachments, aliases and migration history.
 
-        Refuses while a registered consumer still binds it, or for a save written since its pending
-        saves were applied (:class:`DeclarationInUseError`).
+        Refuses while a registered consumer still binds it, or for a save its drain did not
+        count (:class:`DeclarationInUseError`).
         """
         self._ensure_available()
         if await self._store.declaration_version(name) is None:

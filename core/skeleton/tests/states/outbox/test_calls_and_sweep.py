@@ -347,6 +347,22 @@ async def test_a_second_call_cut_on_its_own_last_attempt_fails_the_save(
     assert len(notified) == 1
 
 
+async def test_a_second_call_on_its_first_attempt_reads_no_error_of_the_call_before_it(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = await _a_row_past_its_first_call(bed, probe, monkeypatch)
+    real = probe.apply
+    seen: dict[str, tuple[Any, ...]] = {}
+
+    async def _read_the_row(payload: dict[str, Any], *, idempotency_key: str) -> None:
+        await real(payload, idempotency_key=idempotency_key)
+        seen[payload["target"]] = await _attempts_and_failure(row)
+
+    monkeypatch.setattr(probe, "apply", _read_the_row)
+    await run_calls(bed.svc, row)
+    assert seen == {"first": ("running", 2, None, "TimeoutError: slow"), "second": ("running", 1, None, None)}
+
+
 async def test_a_second_call_that_times_out_once_backs_off_on_its_own_first_attempt(
     bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:

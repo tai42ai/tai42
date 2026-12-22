@@ -24,7 +24,7 @@ from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from ..._refused_characters import refused_characters
-from ..conftest import REAL_POSTGRES_FIXTURES
+from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
 from .conftest import OutboxBed, execute, set_states_env
 
 pytestmark = [
@@ -168,6 +168,25 @@ async def test_a_transient_failure_backs_off_and_the_last_attempt_fails_the_row(
         "records",
         2,
     )
+
+
+async def test_records_applied_after_a_failed_attempt_leave_no_error_on_the_calls(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = await bed.enqueue(bed.write(bed.subject(), [_set("n", 1)]), calls=(("echo", {}),))
+
+    async def _slow(*args: Any, **kwargs: Any) -> Any:
+        raise TimeoutError("records")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(bed.svc, "_commit_writes", _slow)
+        assert (await apply_row(bed.svc, row)).outcome == "retry"
+    state = "SELECT status, attempts, last_error FROM state_outbox WHERE id = %s"
+    assert await execute(state, (row,)) == [("pending", 1, "TimeoutError: records")]
+    await _make_due(row)
+    assert (await apply_row(bed.svc, row)).outcome == "applied"
+    assert await execute(state, (row,)) == [("calls", 0, None)]
+    assert probe.applied == []
 
 
 @refused_characters

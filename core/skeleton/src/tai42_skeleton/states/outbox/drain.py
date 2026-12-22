@@ -183,9 +183,9 @@ def _held_save(row: OutboxRow, state: str, held_by: int) -> HeldPendingSave:
     )
 
 
-async def drain_state_rows(
+async def drain_state(
     service: _StatesServiceBase, state: str, deadline: float, *, held: HeldMode, scan: str
-) -> list[tuple[HeldPendingSave, OutboxRow]]:
+) -> list[HeldPendingSave]:
     """Apply every row with unapplied records writing ``state``; meet each held save per ``held``.
 
     A save awaiting its reply's outcome, or held behind one, is waited for until the deadline and
@@ -194,7 +194,7 @@ async def drain_state_rows(
     records); ``count`` collects them for the caller. A row that fails while the scan
     runs, by its help-along or by another runner, is collected as held by itself.
     """
-    out: list[tuple[HeldPendingSave, OutboxRow]] = []
+    out: list[HeldPendingSave] = []
     for row in await service._store.outbox_unapplied_on_state(state):
         key = row.record_keys[0]
         held_by: int
@@ -213,15 +213,15 @@ async def drain_state_rows(
             if held_by == row.id:
                 raise _failed(key, row.id)
             raise _held_behind(key, row.id, held_by)
-        out.append((_held_save(row, state, held_by), row))
+        out.append(_held_save(row, state, held_by))
     if held == "skip" and out:
-        subjects = held_subjects([h for h, _ in out])
+        subjects = held_subjects(out)
         logger.warning(
             "states: %s on state %r skipped %d subject(s) held by pending save(s) %s: %s",
             scan,
             state,
             len(subjects),
-            sorted({h.held_by for h, _ in out}),
+            sorted({h.held_by for h in out}),
             subjects,
         )
     return out
@@ -234,13 +234,6 @@ def held_subjects(held: Sequence[HeldPendingSave]) -> list[dict[str, Any]]:
         for subject in save.subjects:
             seen.setdefault((subject.target_kind, subject.target_name, subject.kind, subject.key), subject.model_dump())
     return list(seen.values())
-
-
-async def drain_state(
-    service: _StatesServiceBase, state: str, deadline: float, *, held: HeldMode, scan: str
-) -> list[HeldPendingSave]:
-    """:func:`drain_state_rows`' held saves."""
-    return [h for h, _ in await drain_state_rows(service, state, deadline, held=held, scan=scan)]
 
 
 # -- the run side -----------------------------------------------------------

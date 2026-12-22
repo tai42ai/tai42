@@ -254,7 +254,7 @@ async def _check_records_rules(
         _restore_change(decl, effective), [], migrating=False, creates=True, check=removed_kinds_check(decl, [])
     )
     async with aclosing(_stored_records(service, decl.name)) as records:
-        await decide(existing, per_kind, HeldUnderLock(saves=[], records=[], written_since=[]), records)
+        await decide(existing, per_kind, HeldUnderLock(saves=[], records=[], uncounted=[]), records)
 
 
 def _restore_change(decl: StateDeclaration, effective: dict[str, Any]) -> SchemaChange:

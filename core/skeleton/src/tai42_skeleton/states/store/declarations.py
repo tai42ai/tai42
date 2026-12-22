@@ -17,7 +17,7 @@ from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
 from .connection import _pool, _settings
-from .held_saves import held_under_lock, saves_written_since
+from .held_saves import held_under_lock, uncounted_saves_refusal
 
 # Every attachment on one state with the attached template's version and stored body.
 _ATTACHMENT_ROWS = (
@@ -211,7 +211,7 @@ class _DeclarationStore(_StoreBase):
         """Delete a state with its records, attachments, aliases, write ledger and migration history in ONE locked txn.
 
         ``False`` when no declaration exists (nothing deleted). The caller has applied the state's
-        pending saves; one written since refuses the delete. The consumer-binding refusal
+        pending saves; one that drain did not count refuses the delete. The consumer-binding refusal
         is the service's (it consults the registered consumer listers before calling this).
         """
         async with (
@@ -224,8 +224,8 @@ class _DeclarationStore(_StoreBase):
             if await cur.fetchone() is None:
                 return False
             held = await held_under_lock(cur, name, ())
-            if held.written_since:
-                raise saves_written_since(name, held, meanwhile="it was being deleted", act="delete")
+            if held.uncounted:
+                raise uncounted_saves_refusal(name, held, act="delete")
             await cur.execute("DELETE FROM state_writes WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_migrations WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_subject_aliases WHERE state = %s", (name,))

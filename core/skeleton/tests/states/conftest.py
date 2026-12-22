@@ -34,6 +34,7 @@ The primary keys are enforced (a re-insert without ``ON CONFLICT`` raises a real
 from __future__ import annotations
 
 import copy
+import json
 import re
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -1330,22 +1331,22 @@ def _writes_cursor(cur, pg, norm, params):
 
 # -- retention sweep ---------------------------------------------------------
 @_on(
-    r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "
+    r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 a fake-store match pattern, never executed
     r"AND COALESCE\(d.retention_days, %\(default\)s\) IS NOT NULL "
     r"AND r.updated_at < now\(\) - make_interval\(days => COALESCE\(d.retention_days, %\(default\)s\)\) "
-    r"AND NOT EXISTS \(SELECT 1 FROM unnest\(%\(s\)s::text\[\], %\(tk\)s::text\[\], %\(tn\)s::text\[\], "
-    r"%\(k\)s::text\[\], %\(key\)s::text\[\]\) AS h\(s, tk, tn, k, key\) WHERE h.s = r.state "
-    r"AND h.tk = r.target_kind AND h.tn = r.target_name AND h.k = r.subject_kind AND h.key = r.subject_key\) "
+    r"AND NOT EXISTS \(SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest\(record_keys\) AS written "
+    rf"WHERE {re.escape(UNAPPLIED)} "
+    r"AND written::jsonb = jsonb_build_array\(r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key\)\) "
     r"RETURNING r.state$"
 )
 def _prune_expired(cur, pg, norm, params):
     default = params["default"]
-    held = set(zip(params["s"], params["tk"], params["tn"], params["k"], params["key"], strict=True))
+    kept = {tuple(json.loads(key)) for row in pg.outbox.values() if _unapplied(row) for key in row["record_keys"]}
     now = pg.now()
     victims = []
     for rkey, rec in pg.records.items():
         decl = pg.declarations.get(rec["state"])
-        if decl is None or rkey in held:
+        if decl is None or rkey in kept:
             continue
         eff = decl["retention_days"] if decl["retention_days"] is not None else default
         if eff is None:
@@ -1649,11 +1650,11 @@ def _outbox_row_by_id(cur, pg, norm, params):
 
 @_exact(
     "UPDATE state_outbox SET status = 'calls', records_applied_at = clock_timestamp(), attempts = 0, "
-    "next_attempt_at = NULL WHERE id = %s"
+    "next_attempt_at = NULL, last_error = NULL WHERE id = %s"
 )
 def _outbox_to_calls(cur, pg, norm, params):
     row = pg.outbox[params[0]]
-    row.update(status="calls", records_applied_at=pg.now(), attempts=0, next_attempt_at=None)
+    row.update(status="calls", records_applied_at=pg.now(), attempts=0, next_attempt_at=None, last_error=None)
     cur.rowcount = 1
 
 

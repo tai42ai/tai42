@@ -1,7 +1,8 @@
 """The read-side drains on real Postgres: a pending save lands before its subject is read; a held one refuses loudly.
 
 Covers the record reads and writes, a lock held past the timeout, a save held behind a failed one,
-every whole-state scan's raise/skip/count rule, the re-declare guard counting held saves, the write
+every whole-state scan's raise/skip/count rule, the records a retention prune keeps, the re-declare guard
+counting held saves, the refusal of a delete or a re-declare for a save its drain did not count, the write
 history, and the erase drain the conversation reset's forget runs on the subjects it clears.
 """
 
@@ -31,7 +32,7 @@ from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.keys import record_key
 
 from ..conftest import REAL_POSTGRES_FIXTURES
-from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, set_states_env
+from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
 pytestmark = [
     pytest.mark.integration,
@@ -177,6 +178,48 @@ async def test_retention_keeps_a_held_subjects_record_and_names_the_held_save(be
     assert [(h.save_id, h.held_by) for h in result.held if h.save_id == str(failed)] == [(str(failed), str(failed))]
     kept = await execute("SELECT subject_key FROM state_records WHERE state = %s", (bed.state,))
     assert kept == [("A",)]
+
+
+async def _expire_records(state: str) -> None:
+    await execute("UPDATE state_declarations SET retention_days = 1 WHERE name = %s", (state,))
+    await execute("UPDATE state_records SET updated_at = now() - interval '3 days' WHERE state = %s", (state,))
+
+
+@pytest.mark.parametrize("key", ["late", 'q"\\/\n\x01\x7fé\U0001f600 x'], ids=["plain", "escaped"])
+async def test_retention_keeps_the_record_a_save_enqueued_after_its_drains_writes(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    await bed.svc.replace(bed.state, bed.subject(key), {"n": 5, "note": "old"}, origin=_ORIGIN)
+    await bed.svc.replace(bed.state, bed.subject("gone"), {"n": 5}, origin=_ORIGIN)
+    await _expire_records(bed.state)
+    real_prune = bed.svc._store.prune_expired
+
+    async def _enqueue_then_prune(*args: Any, **kwargs: Any) -> Any:
+        await bed.enqueue(bed.write(bed.subject(key), [_set("n", 1)]))
+        return await real_prune(*args, **kwargs)
+
+    monkeypatch.setattr(bed.svc._store, "prune_expired", _enqueue_then_prune)
+    result = await bed.svc.prune_expired()
+    assert result.pruned.get(bed.state) == 1
+    assert result.held == []
+    record = await bed.svc.read(bed.state, bed.subject(key))
+    assert record is not None
+    assert record.data == {"n": 1, "note": "old"}
+    assert await bed.svc.read(bed.state, bed.subject("gone")) is None
+
+
+async def test_retention_inside_a_turn_keeps_the_record_the_turns_own_held_write_writes(marks: OutboxBed) -> None:
+    await marks.svc.replace(marks.state, marks.subject(), {"m": {"n": 7}}, origin=_ORIGIN)
+    await _expire_records(marks.state)
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    with on_turn(turn):
+        result = await marks.svc.prune_expired()
+    assert marks.state not in result.pruned
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    record = await marks.svc.read(marks.state, marks.subject())
+    assert record is not None
+    assert record.data == {"m": {"note": "asked:delivered", "n": 8}}
 
 
 _TEMPLATE = {
@@ -340,7 +383,7 @@ async def test_a_save_enqueued_between_the_drain_and_the_guard_refuses_the_re_de
         return out
 
     monkeypatch.setattr(declarations_mod, "drain_state", _drain_then_enqueue)
-    with pytest.raises(DeclarationInUseError, match=r"written while its schema was being changed; retry"):
+    with pytest.raises(DeclarationInUseError, match=r"not applied yet; retry the re-declare once they are applied"):
         await bed.svc.put_declaration(_decl(bed, {"type": ["integer", "string"]}))
     assert str(rows[0]) in str(await _message_of(bed))
 
@@ -363,13 +406,39 @@ async def test_a_save_enqueued_between_the_drain_and_the_delete_refuses_the_dele
         with pytest.raises(DeclarationInUseError) as raised:
             await bed.svc.delete_declaration(bed.state)
     assert str(raised.value) == (
-        f"state {bed.state!r} has pending save(s) {rows} written while it was being deleted; retry the delete"
+        f"state {bed.state!r} has pending save(s) {rows} not applied yet; retry the delete once they are applied"
     )
     record = await bed.svc.read(bed.state, bed.subject("late"))
     assert record is not None
     assert record.data == {"n": 1}
     await bed.svc.delete_declaration(bed.state)
     assert await execute("SELECT name FROM state_declarations WHERE name = %s", (bed.state,)) == []
+
+
+@pytest.mark.parametrize("act", ["delete", "re-declare"])
+async def test_a_turns_own_held_write_refuses_its_delete_and_its_re_declare_until_it_is_applied(
+    marks: OutboxBed, act: str
+) -> None:
+    async def _act() -> None:
+        if act == "delete":
+            await marks.svc.delete_declaration(marks.state)
+        else:
+            await marks.svc.put_declaration(_decl(marks, {"type": ["integer", "string"]}))
+
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    with on_turn(turn), pytest.raises(DeclarationInUseError) as raised:
+        await _act()
+    assert str(raised.value) == (
+        f"state {marks.state!r} has pending save(s) [{row}] not applied yet; retry the {act} once they are applied"
+    )
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    record = await marks.svc.read(marks.state, marks.subject())
+    assert record is not None
+    assert record.data == {"m": {"note": "asked:delivered", "n": 1}}
+    with on_turn(turn):
+        await _act()
 
 
 async def _message_of(bed: OutboxBed) -> str:

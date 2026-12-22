@@ -82,7 +82,9 @@ class AppStates(Protocol):
         failed save or by a reply's outcome counts as records present, so a re-declare that
         would refuse its document or remove a kind it writes raises
         :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one names it in
-        ``held``.
+        ``held``. A save the re-declare did not count, written meanwhile or held for the asking
+        turn's own reply, raises :class:`~tai42_contract.states.DeclarationInUseError`; retry once
+        it is applied.
 
         ``migration`` rewrites every stored document into the new shape in the re-declare's own
         transaction, so a schema that narrows is accepted: each result is validated against the new
@@ -99,7 +101,10 @@ class AppStates(Protocol):
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records and attachments.
 
-        Raises :class:`~tai42_contract.states.DeclarationInUseError` when a consumer still binds it.
+        Raises :class:`~tai42_contract.states.DeclarationInUseError` when a consumer still binds it, or
+        when a save on it is not applied yet. The state's pending saves are applied first; a failed one
+        raises :class:`~tai42_contract.states.StatePendingSaveFailedError`, and one still not applied
+        when the wait runs out raises :class:`~tai42_contract.states.StatePendingSaveTimeoutError`.
         """
         ...
 

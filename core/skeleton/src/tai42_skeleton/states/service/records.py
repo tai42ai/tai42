@@ -47,7 +47,6 @@ from tai42_skeleton.states.outbox.drain import (
     drain_for_erase,
     drain_records,
     drain_state,
-    drain_state_rows,
     drained,
 )
 from tai42_skeleton.states.outbox.keys import record_key
@@ -510,8 +509,7 @@ class _RecordMixin(_StatesServiceBase):
         scheduled sweep is the ledger's only prune, so a deployment that never runs it keeps a
         growing ``state_applied_ops`` exactly as it keeps un-pruned records. A misconfigured
         global default is refused loudly before any delete; a failing prune raises. Every state's
-        pending saves are applied first; a subject held by a failed save or by a reply's
-        outcome keeps its record.
+        pending saves are applied first; a record that a save not yet applied writes is kept.
 
         Returns the per-state record removal counts and the held saves it skipped.
         """
@@ -524,11 +522,10 @@ class _RecordMixin(_StatesServiceBase):
                 f"STATES_DEFAULT_RETENTION_DAYS must be a positive integer ≤ {MAX_RETENTION_DAYS} or unset, "
                 f"got {default!r}"
             )
-        held_rows = []
+        held: list[HeldPendingSave] = []
         for state in await self._store.outbox_unapplied_states():
-            held_rows.extend(await drain_state_rows(self, state, _deadline(), held="skip", scan="retention prune"))
-        held_records = sorted({k for _held, row in held_rows for k in row.record_keys})
-        counts = await self._store.prune_expired(default, held_record_keys=held_records)
+            held.extend(await drain_state(self, state, _deadline(), held="skip", scan="retention prune"))
+        counts = await self._store.prune_expired(default)
         op_pruned = await self._store.prune_ops(store_settings_retention())
         if counts or op_pruned:
             logger.info(
@@ -537,7 +534,7 @@ class _RecordMixin(_StatesServiceBase):
                 len(counts),
                 op_pruned,
             )
-        return PruneResult(pruned=counts, held=[held for held, _row in held_rows])
+        return PruneResult(pruned=counts, held=held)
 
     async def restore_records(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool

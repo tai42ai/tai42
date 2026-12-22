@@ -36,7 +36,7 @@ from tai42_skeleton.states.service.migration import (
     nothing_to_migrate,
     record_migrator,
 )
-from tai42_skeleton.states.store.held_saves import HeldUnderLock, saves_written_since
+from tai42_skeleton.states.store.held_saves import HeldUnderLock, uncounted_saves_refusal
 from tai42_skeleton.states.store.migrations import RecordMigration
 from tai42_skeleton.states.store.schema_change import ChangedDeclaration, Decide, WriteRow
 
@@ -133,8 +133,8 @@ def change_decision(
                 raise StateNotFoundError(f"no state declared as {change.state!r}")
             return
         changed = canonical(existing["effective_schema"]) != canonical(change.effective_schema)
-        if held.written_since and (changed or migrating or check is not None):
-            raise saves_written_since(change.state, held, meanwhile="its schema was being changed", act=change.act)
+        if held.uncounted and (changed or migrating or check is not None):
+            raise uncounted_saves_refusal(change.state, held, act=change.act)
         judged = changed and bool(per_kind) and not migrating
         if judged:
             change.refuse_lost_fields(existing["effective_schema"])

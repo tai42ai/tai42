@@ -50006,7 +50006,7 @@
     },
     "/api/states/{name}": {
       "delete": {
-        "description": "Delete a state with its records, attachments and aliases; refused while a consumer binds it.",
+        "description": "Delete a state with its records, attachments and aliases.\n\nRefused while a consumer binds it or a save on it is not applied.",
         "operationId": "delete_api_states_name",
         "parameters": [
           {
